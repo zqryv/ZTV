@@ -1,0 +1,9 @@
+{
+  "name": "entry",
+  "version": "2.6.0",
+  "description": "ZTV ArkTS Web shell entry module",
+  "main": "",
+  "author": "zqryv",
+  "license": "MIT",
+  "dependencies": {}
+}

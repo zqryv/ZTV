@@ -1,0 +1,13 @@
+{
+  "name": "ztv-harmony",
+  "version": "2.6.0",
+  "description": "ZTV HarmonyOS NEXT application (ArkTS Web hybrid shell)",
+  "main": "",
+  "author": "zqryv",
+  "license": "MIT",
+  "dependencies": {},
+  "devDependencies": {
+    "@ohos/hvigor": "^4.0.0",
+    "@ohos/hvigor-ohos-plugin": "^4.0.0"
+  }
+}

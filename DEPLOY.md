@@ -30,6 +30,7 @@ curl -X POST \
 | Android TV | `ZTV-v2.6.0-android-tv.apk` |
 | Android 手机/平板 / 鸿蒙 4.x | `ZTV-v2.6.0-android.apk` |
 | 鸿蒙 NEXT（离线 PWA） | `ZTV-v2.6.0-harmony-web.zip` |
+| 鸿蒙 NEXT（原生 App） | 仓库 `harmony/` 目录（DevEco 构建 `.hap`） |
 | Windows | `ZTV-v2.6.0-windows-setup.exe` |
 | Ubuntu | `ZTV-v2.6.0-linux-amd64.deb` |
 | macOS | `ZTV-v2.6.0-macos-universal.dmg` |
@@ -50,7 +51,7 @@ curl -X POST \
 
 - **Android TV**：U 盘拷贝 APK 安装，或 `adb install -r ZTV-v2.6.0-android-tv.apk`。
 - **Android 手机/平板 / 鸿蒙 4.x**：直接安装 APK，允许「未知来源」。
-- **鸿蒙 NEXT**：解压 `ZTV-v2.6.0-harmony-web.zip`，浏览器打开 `index.html` →「添加到桌面」；或直接访问上面的 Pages 网址。
+- **鸿蒙 NEXT**：解压 `ZTV-v2.6.0-harmony-web.zip`，浏览器打开 `index.html` →「添加到桌面」；或直接访问上面的 Pages 网址。若需要原生 `.hap`（可上架应用市场），用 DevEco Studio 5.0+ 打开仓库 `harmony/` 目录构建，步骤与限制见 `harmony/README.md`。
 - **Windows / Ubuntu / macOS**：双击安装包 / `sudo apt install ./ZTV-v2.6.0-linux-amd64.deb`。
 - **电视 / 投影仪浏览器**：打开 Pages 网址，方向键移动焦点、Enter/OK 确认、Escape 返回；媒体键可播放/暂停。
 

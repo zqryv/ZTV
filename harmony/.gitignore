@@ -1,0 +1,18 @@
+# HarmonyOS 构建产物（由 DevEco Studio / hvigor 生成）
+/oh_modules/
+/.cxx/
+/build/
+/entry/build/
+/entry/.cxx/
+/.preview/
+/node_modules/
+
+# 离线 Web 包：由 harmony/scripts/sync-web.js 从 Expo Web 导出生成，
+# 体积较大且随版本变化，不纳入版本控制。未生成时 App 自动走在线 Pages 兜底。
+/entry/src/main/resources/rawfile/www/
+
+# 本地签名与 IDE 配置
+*.p12
+*.cer
+*.p7b
+/local.properties

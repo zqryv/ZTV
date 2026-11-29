@@ -148,7 +148,8 @@ yarn typecheck       # TypeScript 类型检查
 | Android TV（联想/乐视等） | `ZTV-v{version}-android-tv.apk` | U 盘拷贝或 adb `install -r` 安装；长按桌面图标设为启动器 |
 | Android 手机/平板 | `ZTV-v{version}-android.apk` | 直接安装，允许「未知来源」 |
 | 华为鸿蒙 4.x / 荣耀 MagicOS | `ZTV-v{version}-android.apk` | 兼容 Android 应用，直接安装；应用内自动识别为鸿蒙兼容模式 |
-| 华为鸿蒙 NEXT | `ZTV-v{version}-harmony-web.zip` | 解压后用浏览器打开，菜单「添加到桌面」即可全屏使用 |
+| 华为鸿蒙 NEXT（PWA） | `ZTV-v{version}-harmony-web.zip` | 解压后用浏览器打开，菜单「添加到桌面」即可全屏使用 |
+| 华为鸿蒙 NEXT（原生 App） | 仓库 `harmony/` 目录 | 用 DevEco Studio 5.0+（SDK API 12）打开构建 `.hap`，复用全部功能与界面；详见 `harmony/README.md` |
 | Ubuntu（x86_64） | `ZTV-v{version}-linux-amd64.deb` | `sudo apt install ./ZTV-v{version}-linux-amd64.deb` |
 | Windows（x86_64） | `ZTV-v{version}-windows-setup.exe` | 双击安装 |
 | macOS（Intel / Apple Silicon 通用） | `ZTV-v{version}-macos-universal.dmg` | 双击挂载，拖入「应用程序」；首次打开若提示，右键→打开 |
@@ -156,6 +157,8 @@ yarn typecheck       # TypeScript 类型检查
 | iOS 真机 IPA（可选） | `ZTV-v{version}-ios.ipa` | 配置 `EXPO_TOKEN` 等 EAS 凭证后由 CI 自动签名构建 |
 
 > 说明：本项目为 React Native TVOS 应用，原生支持 Android TV / Apple TV。Windows / Ubuntu / macOS 安装包通过 Web 版（react-native-web）+ Electron 封装提供，用于在大屏/电脑上体验界面；直播播放能力以 Android TV 版为准。
+>
+> **鸿蒙 NEXT 原生 App**：`harmony/` 目录提供 ArkTS + ArkUI 原生壳，通过系统 Web 组件加载 Expo Web 产物，产出可安装/可上架的 `.hap`。选择混合模式是因为 React Native TVS / Expo 无鸿蒙 target、原生模块无鸿蒙实现，纯 ArkUI 重写等于重做整个应用；混合模式可 100% 复用现有功能与界面。构建需 DevEco Studio 5.0+（SDK API 12）；离线包由 `harmony/scripts/sync-web.js` 生成，未生成时自动走在线 Pages 兜底。完整说明见 `harmony/README.md`。
 >
 > **关于 iOS 真机包**：按 Apple 规定，iOS 应用必须由开发者证书签名才能安装到真机，无法像 Android 那样直接分发未签名 IPA。因此默认交付可直接编译的 Xcode 工程源码，你用自己的 Apple ID 即可免费签名安装（个人签名 7 天有效，需每 7 天重签）。若希望 CI 直接产出已签名的 `.ipa`，在仓库 Settings → Secrets and variables → Actions 中配置 `EXPO_TOKEN`（Expo 账号令牌），并将 Variables 中的 `ENABLE_IOS_EAS` 设为 `true`，构建流程会自动增加 EAS 真机 IPA 产物。构建脚本见 `.github/workflows/release.yml`。
 

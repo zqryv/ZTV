@@ -1,0 +1,16 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "ZTV 主模块"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "ZTV 全端影音"
+    },
+    {
+      "name": "app_name",
+      "value": "ZTV"
+    }
+  ]
+}
