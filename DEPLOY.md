@@ -1,4 +1,4 @@
-# ZTV 部署与发布指南（v2.5.0）
+# ZTV 部署与发布指南（v2.6.0）
 
 ## 1. 仓库与分支
 
@@ -10,7 +10,7 @@
 
 ```bash
 cd ZTV
-git add -A && git commit -m "feat: v2.5.0 大屏适配"
+git add -A && git commit -m "feat: v2.6.0 搜索与遥控器交互修复"
 git push origin main
 
 # 手动触发全平台 Release（auto-tag 已自动建好 tag）
@@ -21,19 +21,19 @@ curl -X POST \
   -d '{"ref":"main"}'
 ```
 
-在 **Actions** 页查看 `ZTV Release (all platforms)`；全部 job 成功后，**Releases** 页自动发布 `v2.5.0`。
+在 **Actions** 页查看 `ZTV Release (all platforms)`；全部 job 成功后，**Releases** 页自动发布 `v2.6.0`。
 
 ## 3. Release 产物（7 个）
 
 | 平台 | 资源文件 |
 | --- | --- |
-| Android TV | `ZTV-v2.5.0-android-tv.apk` |
-| Android 手机/平板 / 鸿蒙 4.x | `ZTV-v2.5.0-android.apk` |
-| 鸿蒙 NEXT（离线 PWA） | `ZTV-v2.5.0-harmony-web.zip` |
-| Windows | `ZTV-v2.5.0-windows-setup.exe` |
-| Ubuntu | `ZTV-v2.5.0-linux-amd64.deb` |
-| macOS | `ZTV-v2.5.0-macos-universal.dmg` |
-| iOS（iPhone / iPad） | `ZTV-v2.5.0-ios-xcode-project.zip` |
+| Android TV | `ZTV-v2.6.0-android-tv.apk` |
+| Android 手机/平板 / 鸿蒙 4.x | `ZTV-v2.6.0-android.apk` |
+| 鸿蒙 NEXT（离线 PWA） | `ZTV-v2.6.0-harmony-web.zip` |
+| Windows | `ZTV-v2.6.0-windows-setup.exe` |
+| Ubuntu | `ZTV-v2.6.0-linux-amd64.deb` |
+| macOS | `ZTV-v2.6.0-macos-universal.dmg` |
+| iOS（iPhone / iPad） | `ZTV-v2.6.0-ios-xcode-project.zip` |
 
 > 签名 IPA 为可选 job，需配置 `EXPO_TOKEN` 与 `ENABLE_IOS_EAS`，默认跳过。
 
@@ -48,10 +48,10 @@ curl -X POST \
 
 ## 5. 各平台安装方式
 
-- **Android TV**：U 盘拷贝 APK 安装，或 `adb install -r ZTV-v2.5.0-android-tv.apk`。
+- **Android TV**：U 盘拷贝 APK 安装，或 `adb install -r ZTV-v2.6.0-android-tv.apk`。
 - **Android 手机/平板 / 鸿蒙 4.x**：直接安装 APK，允许「未知来源」。
-- **鸿蒙 NEXT**：解压 `ZTV-v2.5.0-harmony-web.zip`，浏览器打开 `index.html` →「添加到桌面」；或直接访问上面的 Pages 网址。
-- **Windows / Ubuntu / macOS**：双击安装包 / `sudo apt install ./ZTV-v2.5.0-linux-amd64.deb`。
+- **鸿蒙 NEXT**：解压 `ZTV-v2.6.0-harmony-web.zip`，浏览器打开 `index.html` →「添加到桌面」；或直接访问上面的 Pages 网址。
+- **Windows / Ubuntu / macOS**：双击安装包 / `sudo apt install ./ZTV-v2.6.0-linux-amd64.deb`。
 - **电视 / 投影仪浏览器**：打开 Pages 网址，方向键移动焦点、Enter/OK 确认、Escape 返回；媒体键可播放/暂停。
 
 > Windows / Ubuntu / macOS 安装包由 `desktop/` 下的 Electron 外壳封装 Web 导出物生成，视频解码能力弱于 Android TV 版，主要用于大屏浏览与设置体验。
@@ -70,13 +70,13 @@ node scripts/buildModulePacks.js    # 重建模块资源包与清单
 npx expo export --platform web      # Web/PWA 静态导出
 ```
 
-## 7. v2.5.0 验证结果
+## 7. v2.6.0 验证结果
 
 - `tsc --noEmit`：**0 错误**。
 - Jest：**10 suites / 106 tests / 1 snapshot 全通过**（新增拼音输入、音乐雷达 / 熔断、模块校验和、内置资源包 4 组测试）。
-- `verifyRefactor.js`：**54/54**（含三处版本号统一 2.5.0、路由薄壳化、焦点修复）。
+- `verifyRefactor.js`：**54/54**（含三处版本号统一 2.6.0、路由薄壳化、搜索框焦点 / 遥控器交互修复、在线音乐更名）。
 - `verifyLargeScreenMatrix.js`：**248/248**，8 分辨率 × 3 平台。
-- `verifyModules.js`：**57/57**（清单校验和一致性、CRLF 代理换行兼容、单模块重建、中文输入语义、离线节目、双通道 + Pages 兜底）。
+- `verifyModules.js`：**65/65**（新增遥控器焦点高亮 / 键盘重新唤起 / 在线音乐更名断言；清单校验和一致性、CRLF 代理换行兼容、单模块重建、中文输入语义、离线节目、双通道 + Pages 兜底）。
 - `verifyAudioSources.js`：**18/18**。
 - Web 静态导出与线上多视口 headless 渲染通过。
 - 完整说明：`docs/MODULAR_ARCHITECTURE.md`、`docs/OFFLINE_RADIO.md`、`docs/LARGE_SCREEN_ADAPTATION.md`。
@@ -103,5 +103,5 @@ node scripts/buildModulePacks.js --only music
 - 成功端点的耗时写入 AsyncStorage，下次优先；用户也可在「设置 → 模块独立更新」手动切换自动 / 国内优先 / 海外优先。
 - 所有 URL 带请求时时间戳，避免 CDN 返回旧版本；模块包独立走 jsDelivr + GitHub raw + Pages 三通道。
 - `scripts/preparePages.js` 会把 `version.json`、模块清单与资源包一并发布到 Pages；当 `cdn.jsdelivr.net` 或 `raw.githubusercontent.com` 在本地网络被 TLS 阻断时，客户端仍能完成版本检查与模块升级。
-- v2.5.0 线上实测：Pages 站点首页及 `search` / `music` / `radio` / `settings` 深链、`manifest.json`、`module-registry.json`、`module-packs/radio.json` 全部 **HTTP 200**；jsDelivr 的 Fastly / Gcore 节点与 `ghproxy.net` 返回 `version=2.5.0`。
+- v2.6.0 线上实测：Pages 站点首页及 `search` / `music` / `radio` / `settings` 深链、`manifest.json`、`module-registry.json`、`module-packs/search.json` 全部 **HTTP 200**，`version.json` 返回 `2.6.0`；jsDelivr 的 Fastly / Gcore 节点与 `ghproxy.net` 返回 `version=2.6.0`。
 - `app.json` 的 `extra` 声明 `moduleRegistry` / `modulePackDir` / `updateChannels`，便于换仓库或自建镜像时统一改配置。
