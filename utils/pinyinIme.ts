@@ -43,7 +43,7 @@ const PINYIN_WORDS: Array<[string, string, string]> = [
   ["爵士", "jueshi", "JS"],
   ["轻音乐", "qingyinyue", "QYY"],
   ["电子", "dianzi", "DZ"],
-  ["音乐在线", "yinyuezaixian", "YYZX"],
+  ["在线音乐", "zaiyinyue", "ZYY"],
   ["收音机", "shouyinji", "SYJ"],
   ["搜索", "sousuo", "SS"],
   ["电视", "dianshi", "DS"],

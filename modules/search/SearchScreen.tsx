@@ -56,6 +56,7 @@ import {
 } from "@/constants/HotSearch";
 import { matchesInitials, isInitialsQuery } from "@/utils/pinyin";
 import { SearchInput } from "@/components/SearchInput";
+import { FocusablePressable } from "@/components/FocusablePressable";
 import { moduleManager } from "@/modules/ModuleManager";
 import {
   EMPTY_IME,
@@ -115,6 +116,12 @@ export default function SearchScreen() {
   } = responsiveConfig;
   const { isWide, isTVLike } = metrics;
 
+  /** 收起键盘后把遥控器焦点交还输入框，保证再次按 OK 可唤起（v2.6.0） */
+  const closeKeyboardAndRefocus = useCallback(() => {
+    setShowKeyboard(false);
+    setTimeout(() => textInputRef.current?.focus(), 0);
+  }, []);
+
   /** 返回键：先取消拼音组合 → 再收键盘 → 最后退回上一页（不抢占焦点导航） */
   const handleTVEvent = useCallback((event: any) => {
     if (event?.eventType !== "back") return;
@@ -123,11 +130,11 @@ export default function SearchScreen() {
       return;
     }
     if (showKeyboard) {
-      setShowKeyboard(false);
+      closeKeyboardAndRefocus();
       return;
     }
     router.back();
-  }, [ime.composing, showKeyboard, router]);
+  }, [ime.composing, showKeyboard, router, closeKeyboardAndRefocus]);
   useSafeTVEventHandler(handleTVEvent);
 
   useEffect(() => {
@@ -286,6 +293,7 @@ export default function SearchScreen() {
         }}
         onSubmit={onSearchPress}
         onClear={handleClear}
+        onActivate={() => setShowKeyboard(true)}
         composing={ime.composing}
         placeholder="输入片名或拼音（如 qing / QYN）"
         style={{ flex: 1 }}
@@ -328,7 +336,7 @@ export default function SearchScreen() {
       onDelete={handleDelete}
       onSearch={onSearchPress}
       onClear={handleClear}
-      onClose={() => setShowKeyboard(false)}
+      onClose={closeKeyboardAndRefocus}
     />
   ) : null;
 
@@ -337,14 +345,14 @@ export default function SearchScreen() {
       <ThemedText style={dyn.suggestLabel}>匹配影片 · 点击直接搜索</ThemedText>
       <ScrollView horizontal showsHorizontalScrollIndicator={false}>
         {suggestions.map((item) => (
-          <TouchableOpacity
+          <FocusablePressable
             key={item.title}
             style={dyn.suggestChip}
             onPress={() => quickSearch(item.title)}
           >
             <ThemedText style={dyn.suggestChipText}>{item.title}</ThemedText>
             <ThemedText style={dyn.suggestInitials}>{item.initials}</ThemedText>
-          </TouchableOpacity>
+          </FocusablePressable>
         ))}
       </ScrollView>
     </View>
@@ -372,11 +380,11 @@ export default function SearchScreen() {
       {!isWide && (
         <View style={dyn.hotWordsRow}>
           {HOT_TOP_ITEMS.slice(0, 3).map((item) => (
-            <TouchableOpacity key={item.title} style={dyn.hotWordChip} onPress={() => quickSearch(item.title)}>
+            <FocusablePressable key={item.title} style={dyn.hotWordChip} onPress={() => quickSearch(item.title)}>
               <ThemedText style={dyn.hotWordText} numberOfLines={1}>
                 {`热门: ${item.title}`}
               </ThemedText>
-            </TouchableOpacity>
+            </FocusablePressable>
           ))}
         </View>
       )}
@@ -393,17 +401,16 @@ export default function SearchScreen() {
       </View>
       <View style={dyn.topGrid}>
         {HOT_TOP_ITEMS.slice(0, 5).map((item) => (
-          <TouchableOpacity
+          <FocusablePressable
             key={`top-${item.title}`}
             style={dyn.topItem}
             onPress={() => quickSearch(item.title)}
-            activeOpacity={0.7}
           >
             <ThemedText style={[dyn.topRank, item.rank <= 3 && dyn.topRankHot]}>
               {String(item.rank).padStart(2, "0")}
             </ThemedText>
             <ThemedText style={dyn.topName} numberOfLines={1}>{item.title}</ThemedText>
-          </TouchableOpacity>
+          </FocusablePressable>
         ))}
       </View>
     </View>
@@ -412,17 +419,17 @@ export default function SearchScreen() {
   const fullHotList = (
     <ScrollView style={dyn.scrollPanel} contentContainerStyle={dyn.scrollContent} showsVerticalScrollIndicator={false}>
       <View style={dyn.letterRow}>
-        <TouchableOpacity
+        <FocusablePressable
           onPress={() => setActiveLetter(null)}
           style={[dyn.letterChip, !activeLetter && dyn.letterChipActive]}
         >
           <ThemedText style={[dyn.letterText, !activeLetter && dyn.letterTextActive]}>全部</ThemedText>
-        </TouchableOpacity>
+        </FocusablePressable>
         {LETTERS.map((letter) => {
           const available = HOT_LETTERS.includes(letter);
           const active = activeLetter === letter;
           return (
-            <TouchableOpacity
+            <FocusablePressable
               key={letter}
               disabled={!available}
               onPress={() => setActiveLetter(active ? null : letter)}
@@ -433,7 +440,7 @@ export default function SearchScreen() {
               ]}
             >
               <ThemedText style={[dyn.letterText, active && dyn.letterTextActive]}>{letter}</ThemedText>
-            </TouchableOpacity>
+            </FocusablePressable>
           );
         })}
       </View>
@@ -444,11 +451,10 @@ export default function SearchScreen() {
       )}
       <View style={dyn.hotList}>
         {visibleHot.map((item, idx) => (
-          <TouchableOpacity
+          <FocusablePressable
             key={item.title}
             style={dyn.hotItem}
             onPress={() => quickSearch(item.title)}
-            activeOpacity={0.7}
           >
             <ThemedText style={[dyn.hotRank, item.rank <= 3 && dyn.hotRankTop]}>
               {String(idx + 1).padStart(2, "0")}
@@ -463,7 +469,7 @@ export default function SearchScreen() {
               </View>
             )}
             <ChevronRight size={14} color={Colors.text.tertiary} />
-          </TouchableOpacity>
+          </FocusablePressable>
         ))}
       </View>
     </ScrollView>
@@ -493,9 +499,9 @@ export default function SearchScreen() {
       <ThemedText style={dyn.guessTitle}>猜你想搜 · 热门搜索词</ThemedText>
       <View style={dyn.guessRow}>
         {HOT_TOP_ITEMS.slice(3, 13).map((item) => (
-          <TouchableOpacity key={`guess-${item.title}`} style={dyn.guessChip} onPress={() => quickSearch(item.title)}>
+          <FocusablePressable key={`guess-${item.title}`} style={dyn.guessChip} onPress={() => quickSearch(item.title)}>
             <ThemedText style={dyn.guessChipText} numberOfLines={1}>{item.title}</ThemedText>
-          </TouchableOpacity>
+          </FocusablePressable>
         ))}
       </View>
     </View>

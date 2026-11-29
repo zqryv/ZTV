@@ -4,11 +4,20 @@
 
 ## ✨ ZTV 功能
 
+### v2.6.0 遥控器交互修复 / 焦点高亮 / 分类更名
+
+- **搜索框可被遥控器准确选中并激活**：`components/SearchInput.tsx` 新增 `onActivate`，遥控器 OK 键落到输入框即展开屏幕键盘；聚焦时容器翡翠绿描边 + 底色高亮并显示「按 OK 输入」提示。搜索页与在线音乐页均已接线。
+- **退出键盘后可再次唤起**：收起键盘时把真实焦点交还输入框（`closeKeyboardAndRefocus`），再次按 OK 或方向键即可重新调出电视 / 投影仪屏幕键盘，不再需要鼠标点击图标。
+- **软键盘排版与高亮重构**：所有按键（字母 / 数字 / 功能 / 中英 / 关闭 / 热词 / 候选）统一用 `components/FocusablePressable.tsx`，遥控器选中态为翡翠绿描边 + 发光；热词改横向单行滚动、行距统一、首个字母键 `hasTVPreferredFocus`，彻底消除布局错位与「选中区域不明显」。
+- **四界面响应提速并补齐选中提示**：新增统一焦点高亮组件，搜索 / 在线音乐 / 收音机的可选列表项均接入；设置页移除与原生焦点冲突的手动 `currentFocusIndex` 双轨导航，方向键 / OK 交由焦点引擎单轨处理，选中即时可见。
+- **分类更名**：「音乐在线」统一更名为「在线音乐」（首页分类 / 标题 / 侧边栏 / 底部导航 / PWA 元信息 / 模块标题 / 拼音词库同步）。
+- **验证**：`tsc --noEmit` 0 错误、Jest 10 suites / 106 tests、`verifyRefactor` 54/54、`verifyLargeScreenMatrix` 248/248、`verifyModules` 65/65、`verifyAudioSources` 18/18、Web 导出通过。
+
 ### v2.5.0 中文输入 / 离线广播 / 模块化独立升级
 
-- **搜索框焦点修复**：新增 `components/SearchInput.tsx` 统一可聚焦输入组件，去掉包裹 `TextInput` 的 `TouchableOpacity`（它抢走了指针事件）、移除音乐页 TV 上的 `focusable={false}`、`onFocus` 不再收起屏幕键盘；清空按钮移到输入框外层，所有平台一律 `editable` / `focusable`。搜索页与音乐在线页共用。
+- **搜索框焦点修复**：新增 `components/SearchInput.tsx` 统一可聚焦输入组件，去掉包裹 `TextInput` 的 `TouchableOpacity`（它抢走了指针事件）、移除音乐页 TV 上的 `focusable={false}`、`onFocus` 不再收起屏幕键盘；清空按钮移到输入框外层，所有平台一律 `editable` / `focusable`。搜索页与在线音乐页共用。
 - **内置键盘支持中文**：`utils/pinyinIme.ts` 提供拼音组合串、全拼 / 首字母 / 单字三路候选召回、候选点选、中文码点安全删除；键盘新增「中 / En」切换、拼音显示区与候选栏。删除键先退拼音再退文字，清空键一次复位正文 / 组合 / 结果，返回键按「取消组合 → 收键盘 → 退页」依次回退。
-- **音乐在线融合 Solara 思路**：有效结果缓存（空结果 / 错误响应不入库）、关键词无感记忆、多榜单去重 + 随机注入雷达、请求熔断与切换曲库不误触发；保留「在线检索 → 音乐电台 → 内置曲库」三级降级。仅借鉴设计，未复制其代码（Solara 为 CC BY-NC-SA，出处见 `docs/MODULAR_ARCHITECTURE.md`）。
+- **在线音乐融合 Solara 思路**：有效结果缓存（空结果 / 错误响应不入库）、关键词无感记忆、多榜单去重 + 随机注入雷达、请求熔断与切换曲库不误触发；保留「在线检索 → 音乐电台 → 内置曲库」三级降级。仅借鉴设计，未复制其代码（Solara 为 CC BY-NC-SA，出处见 `docs/MODULAR_ARCHITECTURE.md`）。
 - **收音机离线可听**：新增 12 条公版离线节目与预缓存能力，原生用 `expo-file-system`、Web 用 Cache API；播放器支持 `file://` / `blob:`；直播失败自动回退到已缓存节目。详见 [`docs/OFFLINE_RADIO.md`](docs/OFFLINE_RADIO.md)。
 - **模块化独立升级**：三个屏幕迁入 `modules/<id>/`，`app/` 只留 3 行路由薄壳；每个模块有独立版本清单与几 KB 的 JSON 资源包，可单独检查 / 更新 / 回滚，无需重新下载安装整个 App（整包 67~165 MB vs 单模块 0.5~6 KB）。设置页新增「模块独立更新」入口。详见 [`docs/MODULAR_ARCHITECTURE.md`](docs/MODULAR_ARCHITECTURE.md)。
 - **国内 / 海外都能检查并安装更新**：`services/updateChannels.ts` 把版本检查、模块清单、安装包下载分成国内通道（jsDelivr 三节点 + 四个 GitHub 加速代理）与海外通道（GitHub raw / Releases 直连），并发竞速、按成功耗时记忆优选通道，设置页可手动切换；模块清单与资源包同样双通道下发。另有 GitHub Pages 站点作为第三兜底通道，`version.json`、模块清单与资源包随站点一同发布。
@@ -17,7 +26,7 @@
 ### v2.4.0 电视 / 投影仪大屏适配与 GitHub Pages 站点
 
 - **响应式标尺重构**：新增 `utils/LargeScreen.ts` 纯计算层，尺寸同时受宽、高、宽高比与相对 1080p 的分辨率缩放约束，并扣除 200px 侧栏 / 顶栏占用；`utils/DesignTokens.ts` 显式监听 Dimensions change、window resize、orientationchange 与 visualViewport，投影仪切换分辨率、横竖屏旋转、浏览器缩放都会即时重排。低可用高度与竖屏自动降级单列。
-- **三屏不再被裁剪**：搜索 / 音乐在线 / 收音机左栏改为独立 `ScrollView` 兜底（`contentContainerStyle` + `maxHeight: contentHeight`），解决 Web 端 `body{overflow:hidden}` 造成的「内容显示不完整」；音乐右栏按扣除侧栏后的 `contentWidth` 推导；4K 放大字号与控件，720p / 4:3 投影收紧行高与键盘。
+- **三屏不再被裁剪**：搜索 / 在线音乐 / 收音机左栏改为独立 `ScrollView` 兜底（`contentContainerStyle` + `maxHeight: contentHeight`），解决 Web 端 `body{overflow:hidden}` 造成的「内容显示不完整」；音乐右栏按扣除侧栏后的 `contentWidth` 推导；4K 放大字号与控件，720p / 4:3 投影收紧行高与键盘。
 - **按钮可选中、可操作**：`ThemedText` 关闭系统字体缩放，`useScale` 固定为 1，消除原生 TV 上 `lineHeight` 被放大 2~4 倍的「界面被放大」；统一大屏 60px 最小点击区与 hitSlop；移除音乐 / 收音机全局遥控器里与原生焦点冲突的 `select/up/down`，焦点改由 `onFocus` + `hasTVPreferredFocus` 单轨驱动；`useSafeTVEventHandler` 补 Web / 投影浏览器键盘桥接（方向键几何焦点导航、Enter/Space 触发、Escape 返回、媒体键）。
 - **屏幕键盘不再溢出**：功能键按面板实际宽度做权重分配，取消 `Math.max(48/64)` 硬下限，任意分辨率下总宽都不超过面板。
 - **网页访问地址**：Web/PWA 已部署到 GitHub Pages（**https://zqryv.github.io/ZTV/**）。`scripts/preparePages.js` 负责导出时临时注入 `/ZTV` base path、生成 `404.html` / `.nojekyll` 与相对路径 PWA manifest，并为八个路由生成显式入口使深链直接返回 200；产物发布在 `gh-pages` 分支。仓库内 `docs/pages-workflow.yml` 是可选的 CI 自动部署模板（当前 PAT 无 `workflow` scope，故采用分支部署）。
@@ -25,10 +34,10 @@
 
 ### v2.3.0 三界面紧凑重构 / 分地区免费音源 / 更新链路提速
 
-- **按设备设计稿统一收紧布局**：参考工作区「ZTV 多端界面设计预览」（3 界面 × 4 设备：393 / 1024 / 1440 / 1920），新增 `utils/DesignTokens.ts` 统一紧凑标尺。搜索、收音机、音乐在线三页在平板 / 桌面 / 电视改为左右分栏（左栏约 38~40%），控件尺寸由「栏宽」而非整屏宽度推导；电视保留 10-foot 字号与遥控器提示，但不再整屏铺开、不再出现下半屏空白。
+- **按设备设计稿统一收紧布局**：参考工作区「ZTV 多端界面设计预览」（3 界面 × 4 设备：393 / 1024 / 1440 / 1920），新增 `utils/DesignTokens.ts` 统一紧凑标尺。搜索、收音机、在线音乐三页在平板 / 桌面 / 电视改为左右分栏（左栏约 38~40%），控件尺寸由「栏宽」而非整屏宽度推导；电视保留 10-foot 字号与遥控器提示，但不再整屏铺开、不再出现下半屏空白。
 - **搜索**：屏幕键盘收进左栏独立面板（电视仅占约 40% 宽），当前字母翡翠绿填充 + 发光描边；右栏为热搜 TOP5、搜索结果 / 完整榜单、猜你想搜胶囊；手机单列且键盘可收起。
 - **收音机**：左栏调谐器焦点卡 + 分类胶囊 + 折叠筛选，右栏「探索电台」列表（电视单列 5 张填满、桌面双列网格）。
-- **音乐在线**：分类「音乐播放」更名为「音乐在线」（首页 / 侧边栏 / 底部导航 / PWA 元信息同步）。左栏正在播放（封面按栏宽收紧）+ 五键控制，右栏发现音乐 + 曲目网格 + 精选歌单；常驻可输入搜索框、屏幕键盘与中文热词均保留。
+- **在线音乐**：分类「音乐播放」更名为「在线音乐」（首页 / 侧边栏 / 底部导航 / PWA 元信息同步）。左栏正在播放（封面按栏宽收紧）+ 五键控制，右栏发现音乐 + 曲目网格 + 精选歌单；常驻可输入搜索框、屏幕键盘与中文热词均保留。
 - **分地区免费音源**：内置 **35 个实测可直连电台**与 **25 首内置曲目**，按 中国大陆 / 中国台湾 / 美国 / 日本 / 韩国 / 欧洲 分类。中国大陆 11 台（蜻蜓 FM 公开流等）、中国台湾 5 台（飛碟聯播網、AsiaFM 亞洲電台、Radio ICRT、高雄廣播電台、栗子的輕音樂）、美国 7 台（KEXP、NPR、Radio Paradise、MSNBC、Your Classical 等）；另有 9 条 24h 音乐流覆盖中国大陆 / 中国台湾 / 美国。来源为 radio-browser.info 公开目录、各电台官方公开流、SoundHelix 公版器乐与 iTunes 官方 30~90s 试听，仅做链接聚合；已剔除明确禁止二次流的 SomaFM 与本次复测失效的 SRG SSR。台湾统一表述为「中国台湾」地区标签。
 - **更新链路修复（参考 2.1.0 流畅实现定位根因）**：v2.1.0 的 Releases API + 平台资源映射 + 浏览器兜底设计正确，但版本检查是串行回退（8s API + 3×6s 镜像，最坏 26s），raw 镜像路径写成 `/refs/heads/main/`（恒 404），时间戳在模块加载时就固定；下载中断只能从头重下且仅重试 2 次。本版改为 API 与 4 个镜像**并发竞速**（4.5s 超时 + 1.2s API 优先窗口）、正确镜像地址与请求时时间戳、5 分钟结果缓存与并发去重；下载增加多源换线、进度停滞看门狗、`pauseAsync` 断点续传、文件完整性校验与 4 次退避重试。
 - **在线请求并发化**：iTunes 多地区检索与 radio-browser 多镜像由串行改为并发，最坏耗时从 36s 降到单次请求超时；自动检查更新等待 AsyncStorage 初始化完成，消除启动竞态。

@@ -1,5 +1,5 @@
 /**
- * 音乐在线页（分类「音乐在线」，v2.3.0 按「3 界面 × 4 设备」设计稿收紧布局）。
+ * 在线音乐页（分类「在线音乐」，v2.3.0 按「3 界面 × 4 设备」设计稿收紧布局）。
  *
  * - 宽屏：左栏约 38~40% 为「正在播放」卡（封面按栏宽推导，不再撑满整屏）；
  *   右栏为「发现音乐」——音源 / 风格 / 地区 / 歌单胶囊 + 曲目网格 + 精选歌单；
@@ -53,6 +53,7 @@ import { ThemedText } from "@/components/ThemedText";
 import { StyledButton } from "@/components/StyledButton";
 import { SearchKeyboard } from "@/components/SearchKeyboard";
 import { SearchInput } from "@/components/SearchInput";
+import { FocusablePressable } from "@/components/FocusablePressable";
 import { moduleManager } from "@/modules/ModuleManager";
 import { loadMusicCore, recordMusicFailure, restoreMusicQuery } from "./musicCore";
 import {
@@ -141,7 +142,6 @@ export default function MusicScreen() {
   const [newTitle, setNewTitle] = useState("");
   const [newArtist, setNewArtist] = useState("");
   const [newUrl, setNewUrl] = useState("");
-  const [focusIndex, setFocusIndex] = useState(0);
   const [progressWidth, setProgressWidth] = useState(0);
 
   const [sourceMode, setSourceMode] = useState<MusicSourceId>("latest");
@@ -387,6 +387,12 @@ export default function MusicScreen() {
     searchRef.current?.focus();
   }, []);
 
+  /** 收起键盘后把遥控器焦点交还输入框，保证再次按 OK 可唤起（v2.6.0） */
+  const closeKeyboardAndRefocus = useCallback(() => {
+    setKeyboardVisible(false);
+    setTimeout(() => searchRef.current?.focus(), 0);
+  }, []);
+
   /**
    * 大屏遥控器 / 键盘：方向键与 OK 统一交给原生 / DOM 焦点引擎，
    * 只保留媒体播放键与返回键，避免全局事件与 onPress 双重消费
@@ -401,7 +407,7 @@ export default function MusicScreen() {
           return;
         }
         if (keyboardVisible) {
-          setKeyboardVisible(false);
+          closeKeyboardAndRefocus();
           return;
         }
         router.back();
@@ -410,7 +416,7 @@ export default function MusicScreen() {
       if (keyboardVisible || addModalVisible) return;
       if (type === "playPause") void audioPlayer.toggle();
     },
-    [keyboardVisible, addModalVisible, router]
+    [keyboardVisible, addModalVisible, router, closeKeyboardAndRefocus]
   );
   useSafeTVEventHandler(handleTVEvent);
 
@@ -472,17 +478,15 @@ export default function MusicScreen() {
 
     if (isGrid) {
       return (
-        <TouchableOpacity
+        <FocusablePressable
           style={[
             dyn.gridCard,
             isCurrent && dyn.gridCardActive,
-            isTVLike && focusIndex === index && dyn.gridCardFocused,
           ]}
           onPress={() => void startTrack(item.id)}
-          onFocus={() => setFocusIndex(index)}
           hasTVPreferredFocus={isTVLike && index === 0}
-            hitSlop={{ top: 8, bottom: 8, left: 4, right: 4 }}
-          activeOpacity={0.75}
+          hitSlop={{ top: 8, bottom: 8, left: 4, right: 4 }}
+          focusStyle={dyn.gridCardFocused}
         >
           {artwork}
           <ThemedText style={[dyn.gridTitle, isCurrent && dyn.gridTitleActive]} numberOfLines={1}>
@@ -494,22 +498,20 @@ export default function MusicScreen() {
               <Trash2 size={13} color={Colors.text.tertiary} />
             </TouchableOpacity>
           )}
-        </TouchableOpacity>
+        </FocusablePressable>
       );
     }
 
     return (
-      <TouchableOpacity
+      <FocusablePressable
         style={[
           dyn.trackRow,
           isCurrent && dyn.trackRowActive,
-          isTVLike && focusIndex === index && dyn.trackRowFocused,
         ]}
         onPress={() => void startTrack(item.id)}
-        onFocus={() => setFocusIndex(index)}
         hasTVPreferredFocus={isTVLike && index === 0}
         hitSlop={{ top: 8, bottom: 8, left: 4, right: 4 }}
-        activeOpacity={0.7}
+        focusStyle={dyn.trackRowFocused}
       >
         {artwork}
         <View style={dyn.trackInfo}>
@@ -530,7 +532,7 @@ export default function MusicScreen() {
             <Trash2 size={14} color={Colors.text.tertiary} />
           </TouchableOpacity>
         )}
-      </TouchableOpacity>
+      </FocusablePressable>
     );
   };
 
@@ -540,7 +542,7 @@ export default function MusicScreen() {
     ? "该筛选条件下暂无曲目"
     : "暂无在线内容，试试切换音源或关键词";
 
-  // ── 页头：标题「音乐在线」+ 常驻搜索框 + 圆形操作 ──────────────────────
+  // ── 页头：标题「在线音乐」+ 常驻搜索框 + 圆形操作 ──────────────────────
   const pageHeader = (
     <View style={dyn.pageHeader}>
       <View style={dyn.pageTitleRow}>
@@ -548,29 +550,27 @@ export default function MusicScreen() {
           <Music2 size={metrics.body + 4} color={Colors.brand.onAccent} />
         </LinearGradient>
         <View style={dyn.pageTitleText}>
-          <ThemedText style={dyn.pageTitle}>音乐在线</ThemedText>
+          <ThemedText style={dyn.pageTitle}>在线音乐</ThemedText>
           <ThemedText style={dyn.pageSubtitle} numberOfLines={1}>
             ZTV MUSIC · {sourceDescription}
           </ThemedText>
         </View>
       </View>
       <View style={dyn.headerActions}>
-        <TouchableOpacity
+        <FocusablePressable
           style={dyn.roundButton}
           onPress={discoverOpen ? () => setDiscoverOpen(false) : openDiscover}
           accessibilityLabel={discoverOpen ? "收起发现音乐" : "展开发现音乐"}
-          activeOpacity={0.75}
         >
           <MoreHorizontal size={metrics.body + 4} color={Colors.text.primary} />
-        </TouchableOpacity>
-        <TouchableOpacity
+        </FocusablePressable>
+        <FocusablePressable
           style={[dyn.roundButton, dyn.roundButtonAccent]}
           onPress={() => setAddModalVisible(true)}
           accessibilityLabel="添加音源"
-          activeOpacity={0.75}
         >
           <Plus size={metrics.body + 4} color={Colors.brand.onAccent} />
-        </TouchableOpacity>
+        </FocusablePressable>
       </View>
     </View>
   );
@@ -617,6 +617,7 @@ export default function MusicScreen() {
         }}
         onSubmit={handleSearch}
         onClear={handleKeyboardClear}
+        onActivate={() => setKeyboardVisible(true)}
         composing={ime.composing}
         placeholder="搜索歌曲 / 歌手（支持拼音中文）"
         style={{ flex: 1 }}
@@ -660,7 +661,7 @@ export default function MusicScreen() {
       onDelete={handleKeyboardDelete}
       onClear={handleKeyboardClear}
       onSearch={handleSearch}
-      onClose={() => setKeyboardVisible(false)}
+      onClose={closeKeyboardAndRefocus}
     />
   ) : null;
 
@@ -824,7 +825,7 @@ export default function MusicScreen() {
         <View style={dyn.lyricsBox}>
           <ThemedText style={dyn.lyricsTitle}>歌词 / 说明</ThemedText>
           <ScrollView showsVerticalScrollIndicator={false}>
-            {(currentTrack?.lyrics ?? ["选择曲目后显示歌词", "—— ZTV 音乐在线"]).map((line, i) => (
+            {(currentTrack?.lyrics ?? ["选择曲目后显示歌词", "—— ZTV 在线音乐"]).map((line, i) => (
               <ThemedText key={i} style={dyn.lyricsLine}>{line}</ThemedText>
             ))}
           </ScrollView>
@@ -1000,7 +1001,7 @@ export default function MusicScreen() {
   if (metrics.deviceType === "tv") return content;
   return (
     <ResponsiveNavigation>
-      <ResponsiveHeader title="音乐在线" showBackButton />
+      <ResponsiveHeader title="在线音乐" showBackButton />
       {content}
     </ResponsiveNavigation>
   );
@@ -1179,7 +1180,12 @@ const createStyles = (m: CompactMetrics, spacing: number, rightWidth: number) =>
       position: "relative",
     },
     gridCardActive: { borderColor: Colors.brand.accent, backgroundColor: "rgba(0,230,168,0.10)" },
-    gridCardFocused: { borderWidth: 2, borderColor: Colors.brand.accent },
+    gridCardFocused: {
+      borderWidth: m.focusBorderWidth, borderColor: Colors.brand.accent,
+      backgroundColor: "rgba(0,230,168,0.18)",
+      shadowColor: Colors.brand.accent, shadowOpacity: 0.7, shadowRadius: 10,
+      shadowOffset: { width: 0, height: 0 }, elevation: 7,
+    },
     gridCover: {
       width: "100%", aspectRatio: 1, borderRadius: m.radiusSm - 3,
       alignItems: "center", justifyContent: "center", overflow: "hidden", marginBottom: 6,
@@ -1194,7 +1200,12 @@ const createStyles = (m: CompactMetrics, spacing: number, rightWidth: number) =>
       minHeight: Math.max(44, Math.round(m.minTouchTarget * 0.9)),
     },
     trackRowActive: { backgroundColor: "rgba(0,230,168,0.12)" },
-    trackRowFocused: { borderWidth: 2, borderColor: Colors.brand.accent },
+    trackRowFocused: {
+      borderWidth: m.focusBorderWidth, borderColor: Colors.brand.accent,
+      backgroundColor: "rgba(0,230,168,0.18)",
+      shadowColor: Colors.brand.accent, shadowOpacity: 0.6, shadowRadius: 8,
+      shadowOffset: { width: 0, height: 0 }, elevation: 6,
+    },
     trackCover: {
       width: m.roundControl - 4, height: m.roundControl - 4, borderRadius: 7,
       alignItems: "center", justifyContent: "center", overflow: "hidden",

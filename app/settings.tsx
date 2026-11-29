@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from "react";
 import { View, StyleSheet, Alert, Platform } from "react-native";
+import { useRouter } from "expo-router";
 import { useSafeTVEventHandler } from "@/hooks/useSafeTVEventHandler";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { ThemedText } from "@/components/ThemedText";
@@ -47,9 +48,9 @@ export default function SettingsScreen() {
   const commonStyles = getCommonResponsiveStyles(responsiveConfig);
   const { deviceType, spacing } = responsiveConfig;
 
+  const router = useRouter();
   const [hasChanges, setHasChanges] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
-  const [currentFocusIndex, setCurrentFocusIndex] = useState(0);
   const [currentSection, setCurrentSection] = useState<string | null>(null);
 
   const saveButtonRef = useRef<any>(null);
@@ -165,10 +166,7 @@ export default function SettingsScreen() {
       component: (
         <RemoteInputSection
           onChanged={markAsChanged}
-          onFocus={() => {
-            setCurrentFocusIndex(0);
-            setCurrentSection("remote");
-          }}
+          onFocus={() => setCurrentSection("remote")}
         />
       ),
       key: "remote",
@@ -179,10 +177,7 @@ export default function SettingsScreen() {
           ref={apiSectionRef}
           onChanged={markAsChanged}
           hideDescription={deviceType === "mobile"}
-          onFocus={() => {
-            setCurrentFocusIndex(1);
-            setCurrentSection("api");
-          }}
+          onFocus={() => setCurrentSection("api")}
         />
       ),
       key: "api",
@@ -192,10 +187,7 @@ export default function SettingsScreen() {
         <TVSourcesSection
           ref={tvSourcesSectionRef}
           onChanged={markAsChanged}
-          onFocus={() => {
-            setCurrentFocusIndex(2);
-            setCurrentSection("tvsources");
-          }}
+          onFocus={() => setCurrentSection("tvsources")}
         />
       ),
       key: "tvsources",
@@ -209,7 +201,7 @@ export default function SettingsScreen() {
       component: <UpdateSection />,
       key: "update",
     },
-    // v2.5.0：搜索 / 音乐在线 / 收音机可各自独立检查与升级
+    // v2.5.0：搜索 / 在线音乐 / 收音机可各自独立检查与升级
     {
       component: <ModuleUpdateSection />,
       key: "modules",
@@ -219,26 +211,21 @@ export default function SettingsScreen() {
   const sections: SectionItem[] = rawSections.filter(isSectionItem);
 
 
-  // TV遥控器事件处理 - 仅在TV设备上启用
+  /**
+   * v2.6.0：移除「手动 currentFocusIndex up/down 导航」双轨逻辑。
+   * 旧实现用假焦点索引驱动 section 切换，同时原生 TV / Web 方向键桥接又移动
+   * 真实焦点，两者冲突，表现为「选择响应迟缓、无选中提示」。现在方向键 / OK
+   * 完全交由焦点引擎单轨处理（各 section 内控件自带焦点态），这里只保留返回键。
+   */
   const handleTVEvent = React.useCallback(
     (event: any) => {
-      if (deviceType !== "tv") return;
-
-      if (event.eventType === "down") {
-        const nextIndex = Math.min(currentFocusIndex + 1, sections.length);
-        setCurrentFocusIndex(nextIndex);
-        if (nextIndex === sections.length) {
-          saveButtonRef.current?.focus();
-        }
-      } else if (event.eventType === "up") {
-        const prevIndex = Math.max(currentFocusIndex - 1, 0);
-        setCurrentFocusIndex(prevIndex);
-      }
+      if (event?.eventType !== "back") return;
+      if (typeof router.back === "function") router.back();
     },
-    [currentFocusIndex, sections.length, deviceType]
+    []
   );
 
-  useSafeTVEventHandler(deviceType === "tv" ? handleTVEvent : () => { });
+  useSafeTVEventHandler(handleTVEvent);
 
   // 动态样式
   const dynamicStyles = createResponsiveStyles(deviceType, spacing, insets);

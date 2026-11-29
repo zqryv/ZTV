@@ -4,7 +4,7 @@
  *
  * 覆盖四组不变式：
  *  1) 三界面按新设计稿落地（统一紧凑标尺 + 大屏左右分栏 + 键盘独立面板）；
- *  2) 「音乐播放」统一更名为「音乐在线」，且入口 / 导航 / 元信息一致；
+ *  2) 「音乐播放」统一更名为「在线音乐」，且入口 / 导航 / 元信息一致；
  *  3) 更新链路修复（并发竞速 / 缓存 / 多源下载 / 断点续传 / 停滞检测）；
  *  4) 内置音源按地区覆盖、地址合法、业务功能未被界面重构破坏。
  */
@@ -66,14 +66,14 @@ check("搜索页 TOP5 与猜你想搜", has("modules/search/SearchScreen.tsx", "
 check("收音机电视单列 / 桌面双列", has("modules/radio/RadioScreen.tsx", "isTVLike ? 1 : isWide ? 2 : 1"));
 
 // ── 2. 更名 ───────────────────────────────────────────────────────────────
-check("首页分类改为音乐在线", has("stores/homeStore.ts", 'title: "音乐在线"') &&
+check("首页分类改为在线音乐", has("stores/homeStore.ts", 'title: "在线音乐"') &&
   !has("stores/homeStore.ts", 'title: "音乐播放"'));
-check("音乐页标题改为音乐在线", has("modules/music/MusicScreen.tsx", 'title="音乐在线"') &&
-  has("modules/music/MusicScreen.tsx", "音乐在线</ThemedText>"));
-check("侧边栏导航同步更名", has("components/navigation/TabletSidebarNavigator.tsx", "音乐在线"));
-check("底部/Tab 导航同步更名", has("components/MobileBottomNavigation.tsx", "音乐在线") &&
-  has("components/navigation/MobileTabContainer.tsx", "音乐在线"));
-check("PWA 与 HTML 元信息同步", has("public/manifest.json", "音乐在线") && has("app/+html.tsx", "音乐在线"));
+check("音乐页标题改为在线音乐", has("modules/music/MusicScreen.tsx", 'title="在线音乐"') &&
+  has("modules/music/MusicScreen.tsx", "在线音乐</ThemedText>"));
+check("侧边栏导航同步更名", has("components/navigation/TabletSidebarNavigator.tsx", "在线音乐"));
+check("底部/Tab 导航同步更名", has("components/MobileBottomNavigation.tsx", "在线音乐") &&
+  has("components/navigation/MobileTabContainer.tsx", "在线音乐"));
+check("PWA 与 HTML 元信息同步", has("public/manifest.json", "在线音乐") && has("app/+html.tsx", "在线音乐"));
 
 // ── 3. 更新链路 ───────────────────────────────────────────────────────────
 check("版本源并发竞速", has("services/updateService.ts", "firstFulfilled") &&
@@ -133,7 +133,7 @@ check("收音机保留失焦停止与资源释放", has("modules/radio/RadioScre
   has("modules/radio/RadioScreen.tsx", "audioPlayer.stop()"));
 check("收音机保留自定义电台与遥控器", has("modules/radio/RadioScreen.tsx", "addCustomStation") &&
   has("modules/radio/RadioScreen.tsx", "useSafeTVEventHandler"));
-check("音乐在线保留失焦停止与三级降级", has("modules/music/MusicScreen.tsx", "useFocusEffect") &&
+check("在线音乐保留失焦停止与三级降级", has("modules/music/MusicScreen.tsx", "useFocusEffect") &&
   has("modules/music/MusicScreen.tsx", "fetchMusicChannels") && has("modules/music/MusicScreen.tsx", "browseMusicByGenre"));
 check("三屏搜索框焦点修复（统一可聚焦输入组件）",
   has("components/SearchInput.tsx", "editable={true}") &&
@@ -142,7 +142,7 @@ check("三屏搜索框焦点修复（统一可聚焦输入组件）",
   !has("modules/search/SearchScreen.tsx", "if (!isTVLike) setShowKeyboard(false)") &&
   has("modules/search/SearchScreen.tsx", "<SearchInput") &&
   has("modules/music/MusicScreen.tsx", "<SearchInput"));
-check("音乐在线保留屏幕键盘与热词", has("modules/music/MusicScreen.tsx", "SearchKeyboard") &&
+check("在线音乐保留屏幕键盘与热词", has("modules/music/MusicScreen.tsx", "SearchKeyboard") &&
   has("modules/music/MusicScreen.tsx", "MUSIC_QUICK_TERMS"));
 check("搜索保留拼音首字母与远程输入", has("modules/search/SearchScreen.tsx", "matchesInitials") &&
   has("modules/search/SearchScreen.tsx", "RemoteControlModal"));
@@ -152,7 +152,7 @@ const versions = ["package.json", "app.json", "desktop/package.json"].map((f) =>
   const match = read(f).match(/"version"\s*:\s*"([\d.]+)"/);
   return match ? match[1] : "?";
 });
-check("三处版本号统一为 2.5.0", versions.every((v) => v === "2.5.0"), versions.join("/"));
+check("三处版本号统一为 2.6.0", versions.every((v) => v === "2.6.0"), versions.join("/"));
 check("模块化路由薄壳", ["app/search.tsx", "app/music.tsx", "app/radio.tsx"].every((f) =>
   has(f, "export default Screen") && has(f, "@/modules/")));
 check("中文拼音键盘与离线缓存接入",

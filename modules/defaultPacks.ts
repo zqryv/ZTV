@@ -7,7 +7,7 @@
  *
  * 注意：本文件被 Node 构建脚本直接转译加载，请勿 import 其他模块。
  */
-export const APP_VERSION = "2.5.0";
+export const APP_VERSION = "2.6.0";
 
 export const BUNDLED_MODULE_META = {
   search: {
@@ -20,7 +20,7 @@ export const BUNDLED_MODULE_META = {
   music: {
     version: "2.5.0",
     minAppVersion: "2.5.0",
-    title: "音乐在线",
+    title: "在线音乐",
     entry: "modules/music/MusicScreen",
     changelog: ["输入框焦点修复", "有效结果缓存与关键词记忆", "榜单雷达与请求熔断"],
   },

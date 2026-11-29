@@ -50,7 +50,7 @@ if (!html.includes('name="theme-color"')) {
   html = html.replace("</head>", '  <meta name="theme-color" content="#0B0E13" />\n  </head>');
 }
 if (!html.includes('name="description"')) {
-  html = html.replace("</head>", '  <meta name="description" content="ZTV 全端视频直播、音乐在线与网络收音机，适配电视与投影仪大屏" />\n  </head>');
+  html = html.replace("</head>", '  <meta name="description" content="ZTV 全端视频直播、在线音乐与网络收音机，适配电视与投影仪大屏" />\n  </head>');
 }
 writeFile("index.html", html);
 writeFile("404.html", html);

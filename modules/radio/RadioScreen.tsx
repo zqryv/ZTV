@@ -4,7 +4,7 @@
  * - 宽屏：左栏约 38~40% 放「调谐器焦点卡」+ 分类胶囊 + 折叠筛选；
  *   右栏放「探索电台」与完整电台卡片列表（电视单列 5 张填满、桌面双列）；
  * - 手机：调谐器卡压缩后置于顶部，下方为紧凑电台列表；
- * - 全部尺寸来自 useCompactLayout，与搜索 / 音乐在线共用同一标尺。
+ * - 全部尺寸来自 useCompactLayout，与搜索 / 在线音乐共用同一标尺。
  *
  * 功能与数据接口零改动：内置电台 + 在线目录补充、地区 / 分类双维筛选、
  * 自定义电台增删、音量档位、TV 遥控器、明确的「停止」、
@@ -43,6 +43,7 @@ import { useRouter } from "expo-router";
 import { ThemedView } from "@/components/ThemedView";
 import { ThemedText } from "@/components/ThemedText";
 import { StyledButton } from "@/components/StyledButton";
+import { FocusablePressable } from "@/components/FocusablePressable";
 import { Colors } from "@/constants/Colors";
 import { useResponsiveLayout } from "@/hooks/useResponsiveLayout";
 import { useCompactLayout, CompactMetrics } from "@/utils/DesignTokens";
@@ -117,7 +118,6 @@ export default function RadioScreen() {
   const [newName, setNewName] = useState("");
   const [newCategory, setNewCategory] = useState("");
   const [newUrl, setNewUrl] = useState("");
-  const [focusIndex, setFocusIndex] = useState(0);
   const [filtersOpen, setFiltersOpen] = useState(isWide);
   const bootstrapped = useRef(false);
   /** v2.5.0 离线节目 / 缓存状态（节目单来自模块资源包，可独立升级） */
@@ -379,7 +379,6 @@ export default function RadioScreen() {
       }
       setOnlineStations(results);
       setOnlineCount(results.length);
-      setFocusIndex(0);
       Toast.show({ type: "success", text1: `已加载 ${results.length} 个在线电台` });
     } catch {
       setOnlineError("在线目录暂时不可用，已保留内置电台，可正常收听");
@@ -392,7 +391,6 @@ export default function RadioScreen() {
   const showAllStations = useCallback(() => {
     setCountry("全部");
     setCategory("全部");
-    setFocusIndex(0);
   }, []);
 
   const dyn = useMemo(() => createStyles(metrics, spacing), [metrics, spacing]);
@@ -403,18 +401,16 @@ export default function RadioScreen() {
     const isBuiltin = BUILTIN_RADIO_STATIONS.some((b) => b.id === item.id);
     const isDeletable = !isBuiltin && !item.id.startsWith("online-") && !isOfflineStationId(item.id);
     return (
-      <TouchableOpacity
+      <FocusablePressable
         style={[
           dyn.stationCard,
           numColumns > 1 && dyn.stationCardGrid,
           isCurrent && dyn.stationCardActive,
-          deviceTypeTV(metrics) && focusIndex === index && dyn.stationCardFocused,
         ]}
         onPress={() => void startStation(item.id)}
-        onFocus={() => setFocusIndex(index)}
         hasTVPreferredFocus={isTVLike && index === 0}
         hitSlop={{ top: 8, bottom: 8, left: 4, right: 4 }}
-        activeOpacity={0.75}
+        focusStyle={dyn.stationCardFocused}
       >
         <LinearGradient
           colors={[`${item.accent}66`, `${item.accent}18`]}
@@ -458,7 +454,7 @@ export default function RadioScreen() {
             ? <Pause size={14} color={Colors.brand.onAccent} />
             : <Play size={14} color={Colors.text.primary} />}
         </View>
-      </TouchableOpacity>
+      </FocusablePressable>
     );
   };
 
@@ -868,7 +864,12 @@ const createStyles = (m: CompactMetrics, spacing: number) =>
     },
     stationCardGrid: { flex: 1, marginRight: 0 },
     stationCardActive: { borderColor: Colors.brand.accent, backgroundColor: "rgba(0,230,168,0.08)" },
-    stationCardFocused: { borderWidth: 2, borderColor: Colors.brand.accent },
+    stationCardFocused: {
+      borderWidth: m.focusBorderWidth, borderColor: Colors.brand.accent,
+      backgroundColor: "rgba(0,230,168,0.18)",
+      shadowColor: Colors.brand.accent, shadowOpacity: 0.7, shadowRadius: 10,
+      shadowOffset: { width: 0, height: 0 }, elevation: 7,
+    },
     stationIcon: {
       width: m.roundControl, height: m.roundControl, borderRadius: m.radiusSm - 2,
       alignItems: "center", justifyContent: "center",

@@ -152,8 +152,9 @@ check("窗口 / 分辨率变化监听齐全", has("utils/DesignTokens.ts", 'addE
 check("Web 大屏键盘 / 遥控器桥接", has("hooks/useSafeTVEventHandler.ts", 'addEventListener("keydown"') &&
   has("hooks/useSafeTVEventHandler.ts", "moveDomFocus"));
 check("焦点由原生 / DOM 驱动（onFocus 同步视觉焦点）",
-  has("modules/music/MusicScreen.tsx", "onFocus={() => setFocusIndex(index)}") &&
-  has("modules/radio/RadioScreen.tsx", "onFocus={() => setFocusIndex(index)}"));
+  has("components/FocusablePressable.tsx", "onFocus={(event)") &&
+  has("modules/music/MusicScreen.tsx", "focusStyle={dyn.gridCardFocused}") &&
+  has("modules/radio/RadioScreen.tsx", "focusStyle={dyn.stationCardFocused}"));
 check("TV 焦点单轨：不再有 select/up/down 全局消费",
   !has("modules/music/MusicScreen.tsx", 'case "select"') && !has("modules/music/MusicScreen.tsx", 'case "up"') &&
   !has("modules/radio/RadioScreen.tsx", 'case "select"') && !has("modules/radio/RadioScreen.tsx", 'case "down"'));

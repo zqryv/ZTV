@@ -87,7 +87,7 @@ npx expo export --platform web      # Web/PWA 静态导出
 # 1. 只改 modules/defaultPacks.ts 中目标模块的 config 与版本
 node scripts/buildModulePacks.js --only music
 # 2. 把 module-packs/music.json 与 module-registry.json 推到 main 分支
-# 3. 客户端：设置 → 模块独立更新 → 检查模块更新 → 更新「音乐在线」
+# 3. 客户端：设置 → 模块独立更新 → 检查模块更新 → 更新「在线音乐」
 ```
 
 只需推送两个小 JSON（约 1~2 KB + 清单），**不需要打包 APK / dmg / exe，也不需要用户重装 App**。其它模块包的 checksum 保持不变，不会被误更新。校验和与体积由构建脚本计算，客户端下载后复核，失败自动保留旧版本；设置页可一键回滚到内置包。

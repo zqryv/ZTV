@@ -2,7 +2,7 @@
 
 ## 一、要解决的问题
 
-v2.4.0 及以前，搜索 / 音乐在线 / 收音机的界面、逻辑、音源常量散落在 `app/`、`components/`、`constants/`、`services/` 四处。改一个模块往往要动多个目录，任何小改动都必须重新构建并下载安装整个 App（几十 MB ~ 165 MB）。
+v2.4.0 及以前，搜索 / 在线音乐 / 收音机的界面、逻辑、音源常量散落在 `app/`、`components/`、`constants/`、`services/` 四处。改一个模块往往要动多个目录，任何小改动都必须重新构建并下载安装整个 App（几十 MB ~ 165 MB）。
 
 v2.5.0 的目标：**模块可独立升级，后续更新单个模块无需重新下载安装整个 App，也无需大范围修改代码。**
 
@@ -23,7 +23,7 @@ ZTV/
 │   ├── search/
 │   │   └── SearchScreen.tsx      # 搜索 UI + 中文键盘接入 + 模块配置读取
 │   ├── music/
-│   │   ├── MusicScreen.tsx       # 音乐在线 UI
+│   │   ├── MusicScreen.tsx       # 在线音乐 UI
 │   │   ├── musicCore.ts          # 检索主链路（缓存 / 雷达 / 熔断 / 降级入口）
 │   │   ├── musicCache.ts         # 有效结果缓存 + 关键词记忆
 │   │   └── musicDiscovery.ts     # 榜单雷达去重注入 + 请求熔断
@@ -64,7 +64,7 @@ ZTV/
 2. 只重建该模块的资源包：`node scripts/buildModulePacks.js --only music`；
    - 其它两个包的 checksum 与内容保持不变，客户端不会误下载；
 3. 把 `module-packs/music.json` 与 `module-registry.json` 推送到 `main`；
-4. 客户端在「设置 → 模块独立更新」点「检查模块更新」，会看到仅音乐在线有新版本；
+4. 客户端在「设置 → 模块独立更新」点「检查模块更新」，会看到仅在线音乐有新版本；
 5. 点「更新」：并发竞速下载几 KB 的 JSON → 校验 checksum / 体积 → 写入本地缓存 → 该模块下次进入生效；
 6. 出问题点「回滚」：删除缓存包，立即回到随 App 发布的内置版本。
 

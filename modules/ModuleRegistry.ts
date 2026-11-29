@@ -16,7 +16,7 @@ export const CURRENT_APP_VERSION = APP_VERSION;
 
 export const MODULE_TITLES: Record<ModuleId, string> = {
   search: "搜索",
-  music: "音乐在线",
+  music: "在线音乐",
   radio: "收音机",
 };
 

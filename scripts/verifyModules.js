@@ -184,7 +184,42 @@ const versions = ["package.json", "app.json", "desktop/package.json"].map((f) =>
   const m = read(f).match(/"version"\s*:\s*"([\d.]+)"/);
   return m ? m[1] : "?";
 });
-check("三处版本号统一 2.5.0", versions.every((v) => v === "2.5.0"), versions.join("/"));
+check("三处版本号统一 2.6.0", versions.every((v) => v === "2.6.0"), versions.join("/"));
+
+// ── 6. v2.6.0 遥控器焦点 / 键盘重新唤起 / 分类更名 ─────────────────────────
+check("统一焦点高亮组件存在", exists("components/FocusablePressable.tsx") &&
+  has("components/FocusablePressable.tsx", "onFocus") &&
+  has("components/FocusablePressable.tsx", "onBlur") &&
+  has("components/FocusablePressable.tsx", "focusBorderWidth"));
+check("输入框聚焦即可唤起键盘（两页接线 onActivate）",
+  has("components/SearchInput.tsx", "onActivate?.()") &&
+  has("modules/search/SearchScreen.tsx", "onActivate={() => setShowKeyboard(true)}") &&
+  has("modules/music/MusicScreen.tsx", "onActivate={() => setKeyboardVisible(true)}"));
+check("收起键盘后焦点交还输入框（再次可唤起）",
+  has("modules/search/SearchScreen.tsx", "closeKeyboardAndRefocus") &&
+  has("modules/music/MusicScreen.tsx", "closeKeyboardAndRefocus") &&
+  has("modules/search/SearchScreen.tsx", "textInputRef.current?.focus()") &&
+  has("modules/music/MusicScreen.tsx", "searchRef.current?.focus()"));
+check("键盘所有按键统一焦点高亮",
+  has("components/SearchKeyboard.tsx", "FocusablePressable") &&
+  has("components/SearchKeyboard.tsx", "keyHighlighted") &&
+  has("components/SearchKeyboard.tsx", "hasTVPreferredFocus") &&
+  has("components/SearchKeyboard.tsx", "方向键移动"));
+check("四界面遥控器选择项接入焦点高亮",
+  has("modules/search/SearchScreen.tsx", "FocusablePressable") &&
+  has("modules/music/MusicScreen.tsx", "FocusablePressable") &&
+  has("modules/radio/RadioScreen.tsx", "FocusablePressable"));
+check("设置页移除手动焦点双轨导航",
+  !has("app/settings.tsx", "event.eventType === \"down\"") &&
+  has("app/settings.tsx", "event?.eventType !== \"back\"") &&
+  has("app/settings.tsx", "useSafeTVEventHandler(handleTVEvent)"));
+check("分类统一更名为在线音乐",
+  has("stores/homeStore.ts", 'title: "在线音乐"') &&
+  has("modules/ModuleRegistry.ts", 'music: "在线音乐"') &&
+  has("components/MobileBottomNavigation.tsx", "在线音乐") &&
+  has("public/manifest.json", "在线音乐") &&
+  !has("stores/homeStore.ts", "音乐在线"));
+check("拼音词库同步在线音乐", has("utils/pinyinIme.ts", '["在线音乐", "zaiyinyue", "ZYY"]'));
 
 const passed = results.filter(Boolean).length;
 console.log(`\nRESULT ${passed}/${results.length}`);

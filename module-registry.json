@@ -1,7 +1,7 @@
 {
   "schema": 1,
-  "appVersion": "2.5.0",
-  "updatedAt": "2026-11-28T12:22:47.903Z",
+  "appVersion": "2.6.0",
+  "updatedAt": "2026-11-29T03:17:55.240Z",
   "modules": [
     {
       "id": "search",
@@ -22,7 +22,7 @@
       "id": "music",
       "version": "2.5.0",
       "minAppVersion": "2.5.0",
-      "title": "音乐在线",
+      "title": "在线音乐",
       "entry": "modules/music/MusicScreen",
       "pack": "module-packs/music.json",
       "checksum": "a4ef099e24b102df",
