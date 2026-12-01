@@ -29,12 +29,9 @@ import {
   Search,
   QrCode,
   Flame,
-  X,
   ChevronRight,
-  Keyboard as KeyboardIcon,
 } from "lucide-react-native";
 import { StyledButton } from "@/components/StyledButton";
-import { SearchKeyboard } from "@/components/SearchKeyboard";
 import { useRemoteControlStore } from "@/stores/remoteControlStore";
 import { RemoteControlModal } from "@/components/RemoteControlModal";
 import { useSettingsStore } from "@/stores/settingsStore";
@@ -57,25 +54,6 @@ import {
 import { matchesInitials, isInitialsQuery } from "@/utils/pinyin";
 import { SearchInput } from "@/components/SearchInput";
 import { FocusablePressable } from "@/components/FocusablePressable";
-import { moduleManager } from "@/modules/ModuleManager";
-import {
-  EMPTY_IME,
-  ImeState,
-  pushLetter,
-  backspaceIme,
-  deleteLastCodePoint,
-  selectCandidate,
-  commitComposition,
-  clearIme,
-} from "@/utils/pinyinIme";
-
-interface SearchModuleConfig {
-  maxKeywordLength: number;
-  imeEnabledByDefault: boolean;
-  candidateLimit: number;
-  commitCompositionOnSearch: boolean;
-  quickTerms: string[];
-}
 
 const logger = Logger.withTag("SearchScreen");
 const LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ".split("");
@@ -86,20 +64,7 @@ export default function SearchScreen() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [activeLetter, setActiveLetter] = useState<string | null>(null);
-  const [showKeyboard, setShowKeyboard] = useState(true);
   const textInputRef = useRef<TextInput>(null);
-  /** v2.5.0 中文输入法状态与模块资源包（可独立升级） */
-  const [ime, setIme] = useState<ImeState>(EMPTY_IME);
-  const [imeEnabled, setImeEnabled] = useState(true);
-  const [moduleConfig, setModuleConfig] = useState<SearchModuleConfig | null>(null);
-  useEffect(() => {
-    void moduleManager.getConfig<SearchModuleConfig>("search").then((config) => {
-      setModuleConfig(config);
-      setImeEnabled(config.imeEnabledByDefault !== false);
-    });
-  }, []);
-  const maxLength = moduleConfig?.maxKeywordLength ?? 40;
-  const candidateLimit = moduleConfig?.candidateLimit ?? 8;
   const { showModal: showRemoteModal, lastMessage, targetPage, clearMessage } = useRemoteControlStore();
   const { remoteInputEnabled } = useSettingsStore();
   const router = useRouter();
@@ -116,25 +81,11 @@ export default function SearchScreen() {
   } = responsiveConfig;
   const { isWide, isTVLike } = metrics;
 
-  /** 收起键盘后把遥控器焦点交还输入框，保证再次按 OK 可唤起（v2.6.0） */
-  const closeKeyboardAndRefocus = useCallback(() => {
-    setShowKeyboard(false);
-    setTimeout(() => textInputRef.current?.focus(), 0);
-  }, []);
-
-  /** 返回键：先取消拼音组合 → 再收键盘 → 最后退回上一页（不抢占焦点导航） */
+  /** 返回键交给导航；输入框与原生 / TV 系统键盘自行处理焦点 */
   const handleTVEvent = useCallback((event: any) => {
     if (event?.eventType !== "back") return;
-    if (ime.composing) {
-      setIme(clearIme());
-      return;
-    }
-    if (showKeyboard) {
-      closeKeyboardAndRefocus();
-      return;
-    }
     router.back();
-  }, [ime.composing, showKeyboard, router, closeKeyboardAndRefocus]);
+  }, [router]);
   useSafeTVEventHandler(handleTVEvent);
 
   useEffect(() => {
@@ -166,16 +117,7 @@ export default function SearchScreen() {
   }, [activeLetter]);
 
   const handleSearch = async (searchText?: string) => {
-    let term = typeof searchText === "string" ? searchText : keyword;
-    // 搜索时把未选候选的拼音串作为英文字母提交，避免用户输入「丢失」
-    if (typeof searchText !== "string" && ime.composing &&
-        (moduleConfig?.commitCompositionOnSearch ?? true)) {
-      const committed = commitComposition(ime);
-      term = `${term}${committed.text}`;
-      setKeyword(term);
-      setIme(committed.state);
-    }
-    term = term.trim();
+    let term = (typeof searchText === "string" ? searchText : keyword).trim();
     if (!term) {
       Keyboard.dismiss();
       return;
@@ -215,42 +157,12 @@ export default function SearchScreen() {
     handleSearch(title);
   };
 
-  /** 字母进入拼音组合区；非字母（数字/符号）直接写入并结束组合 */
-  const handleKeyPress = (key: string) => {
-    if (!imeEnabled || !/^[a-zA-Z]$/.test(key)) {
-      const pending = imeEnabled && ime.composing ? commitComposition(ime).text : "";
-      setKeyword((prev) =>
-        prev.length + pending.length + 1 > maxLength ? prev : `${prev}${pending}${key}`
-      );
-      setIme(clearIme());
-      return;
-    }
-    setIme((prev) => pushLetter(prev, key, true, candidateLimit));
-  };
-  /** 删除：先退拼音组合最后一个字母，组合为空才删正文最后一个码点 */
-  const handleDelete = () => {
-    const { state, removeText } = backspaceIme(ime, candidateLimit);
-    setIme(state);
-    if (removeText) setKeyword((prev) => deleteLastCodePoint(prev));
-  };
-  /** 清空：正文、拼音组合、候选、结果、错误、字母筛选一次性复位 */
+  /** 清空：正文、结果、错误、字母筛选一次性复位 */
   const handleClear = () => {
     setKeyword("");
-    setIme(clearIme());
     setResults([]);
     setError(null);
     setActiveLetter(null);
-  };
-  const handleSelectCandidate = (index: number) => {
-    const { state, text } = selectCandidate(ime, index);
-    if (!text) return;
-    setKeyword((prev) => (prev.length + text.length > maxLength ? prev : prev + text));
-    setIme(state);
-  };
-  const handleCommitComposition = () => {
-    const { state, text } = commitComposition(ime);
-    if (text) setKeyword((prev) => (prev.length + text.length > maxLength ? prev : prev + text));
-    setIme(state);
   };
 
   const handleQrPress = () => {
@@ -280,33 +192,21 @@ export default function SearchScreen() {
   const hasResults = results.length > 0;
   const formLabel = DeviceUtils.getFormLabel(deviceForm ?? DeviceUtils.getDeviceForm());
 
-  // ── 左栏：搜索框 + 屏幕键盘面板 + 首字母匹配 ────────────────────────────
+  // ── 左栏：搜索框 + 首字母匹配 ──────────────────────────────────────────
   const searchRow = (
     <View style={dyn.searchContainer}>
-      {/* v2.5.0：统一可聚焦输入组件，修复父层 Touchable 拦截与 TV 禁止聚焦 */}
       <SearchInput
         inputRef={textInputRef}
         value={keyword}
-        onChangeText={(text) => {
-          setKeyword(text);
-          setIme(clearIme());
-        }}
+        onChangeText={setKeyword}
         onSubmit={onSearchPress}
         onClear={handleClear}
-        onActivate={() => setShowKeyboard(true)}
-        composing={ime.composing}
         placeholder="输入片名或拼音（如 qing / QYN）"
         style={{ flex: 1 }}
       />
 
       <StyledButton style={dyn.iconSquare} onPress={onSearchPress}>
         <Search size={metrics.body + 4} color="white" />
-      </StyledButton>
-      <StyledButton
-        style={[dyn.iconSquare, showKeyboard && dyn.iconSquareActive]}
-        onPress={() => setShowKeyboard((value) => !value)}
-      >
-        <KeyboardIcon size={metrics.body + 4} color="white" />
       </StyledButton>
       {deviceType !== "mobile" && (
         <StyledButton style={dyn.iconSquare} onPress={handleQrPress}>
@@ -315,30 +215,6 @@ export default function SearchScreen() {
       )}
     </View>
   );
-
-  const keyboard = showKeyboard ? (
-    <SearchKeyboard
-      visible
-      panelWidth={isWide ? metrics.leftWidth : undefined}
-      hint="拼音选中文 · 首字母直达 · 删除先退拼音再退文字"
-      quickTerms={moduleConfig?.quickTerms}
-      onQuickTerm={quickSearch}
-      imeEnabled={imeEnabled}
-      onToggleIme={() => {
-        setImeEnabled((value) => !value);
-        setIme(clearIme());
-      }}
-      composing={ime.composing}
-      candidates={ime.candidates}
-      onSelectCandidate={handleSelectCandidate}
-      onCommitComposition={handleCommitComposition}
-      onKeyPress={handleKeyPress}
-      onDelete={handleDelete}
-      onSearch={onSearchPress}
-      onClear={handleClear}
-      onClose={closeKeyboardAndRefocus}
-    />
-  ) : null;
 
   const suggestionBox = suggestions.length > 0 ? (
     <View style={dyn.suggestBox}>
@@ -371,11 +247,8 @@ export default function SearchScreen() {
         <ThemedText style={dyn.formText} numberOfLines={1}>
           {`${formLabel}${foldState !== "single" ? ` · ${foldState}` : ""}${isHarmonyOS ? " · 鸿蒙" : ""} · ${metrics.width}px`}
         </ThemedText>
-        <ThemedText style={dyn.keyboardHint}>
-          {showKeyboard ? "键盘已展开" : "点键盘图标输入"}
-        </ThemedText>
+        <ThemedText style={dyn.keyboardHint}>使用键盘输入</ThemedText>
       </View>
-      {keyboard}
       {suggestionBox}
       {!isWide && (
         <View style={dyn.hotWordsRow}>
@@ -488,7 +361,7 @@ export default function SearchScreen() {
   ) : error ? (
     <View style={dyn.placeholder}>
       <ThemedText style={dyn.errorText}>{error}</ThemedText>
-      <ThemedText style={dyn.placeholderHint}>可点击热搜词条，或使用屏幕键盘重新输入</ThemedText>
+      <ThemedText style={dyn.placeholderHint}>可点击热搜词条，或使用键盘重新输入</ThemedText>
     </View>
   ) : (
     fullHotList

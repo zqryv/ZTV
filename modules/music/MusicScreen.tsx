@@ -51,27 +51,9 @@ import { useRouter } from "expo-router";
 import { ThemedView } from "@/components/ThemedView";
 import { ThemedText } from "@/components/ThemedText";
 import { StyledButton } from "@/components/StyledButton";
-import { SearchKeyboard } from "@/components/SearchKeyboard";
 import { SearchInput } from "@/components/SearchInput";
 import { FocusablePressable } from "@/components/FocusablePressable";
-import { moduleManager } from "@/modules/ModuleManager";
 import { loadMusicCore, recordMusicFailure, restoreMusicQuery } from "./musicCore";
-import {
-  EMPTY_IME,
-  ImeState,
-  pushLetter,
-  backspaceIme,
-  deleteLastCodePoint,
-  selectCandidate,
-  commitComposition,
-  clearIme,
-} from "@/utils/pinyinIme";
-
-interface MusicModuleConfig {
-  quickTerms: string[];
-  sourceSwitchAutoSearch: boolean;
-  candidateLimit: number;
-}
 import { Colors } from "@/constants/Colors";
 import { useResponsiveLayout } from "@/hooks/useResponsiveLayout";
 import { useCompactLayout, CompactMetrics } from "@/utils/DesignTokens";
@@ -87,7 +69,6 @@ import {
   MUSIC_GENRES,
   MUSIC_COUNTRIES,
   MUSIC_SOURCES,
-  MUSIC_QUICK_TERMS,
 } from "@/constants/AudioLibrary";
 import {
   searchLatestMusic,
@@ -150,21 +131,12 @@ export default function MusicScreen() {
   const [country, setCountry] = useState<string>("全部");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [keyboardVisible, setKeyboardVisible] = useState(false);
   const [discoverOpen, setDiscoverOpen] = useState(isWide);
   // 四工具：列表 / 歌词 / 音量 / 刷新，均为真实功能开关
   const [listVisible, setListVisible] = useState(true);
   const [lyricsVisible, setLyricsVisible] = useState(false);
   const [volumeVisible, setVolumeVisible] = useState(false);
-  const bootstrapped = useRef(false);
-  const searchRef = useRef<TextInput>(null);
-  /** v2.5.0：中文输入组合区 + 模块资源包（曲库配置可独立升级） */
-  const [ime, setIme] = useState<ImeState>(EMPTY_IME);
-  const [imeEnabled, setImeEnabled] = useState(true);
-  const [musicConfig, setMusicConfig] = useState<MusicModuleConfig | null>(null);
-  const candidateLimit = musicConfig?.candidateLimit ?? 8;
   useEffect(() => {
-    void moduleManager.getConfig<MusicModuleConfig>("music").then(setMusicConfig);
     // Solara 式无感记忆：重进页面恢复上次检索词
     void restoreMusicQuery().then((query) => {
       if (query) setSearchText(query);
@@ -237,7 +209,7 @@ export default function MusicScreen() {
         }
       } catch {
         recordMusicFailure();
-        // 主音源不可用时：先直连 browseMusicByGenre，再切音乐电台，最后内置曲库
+        // 主音源不可用时：先直连 browseMusicByGenre，再切音乐电台，最后回到我的音源
         if (mode === "latest") {
           try {
             const direct = await browseMusicByGenre(g, c, 40);
@@ -256,26 +228,18 @@ export default function MusicScreen() {
               void audioPlayer.pause();
               return;
             }
-          } catch { /* 继续降级到内置曲库 */ }
+          } catch { /* 继续降级到我的音源 */ }
         }
         setOnlineTracks([]);
         setActivePlaylist("playlist-all");
         setSourceMode("builtin");
-        setError("在线音源暂不可用，已切换到内置曲库（仍可正常播放）");
+        setError("在线音源暂不可用，已切换到我的音源");
       } finally {
         setLoading(false);
       }
     },
     [setOnlineTracks, setActivePlaylist]
   );
-
-  // 首次进入自动加载「最新单曲」，无需先输入关键词即可浏览和播放
-  useEffect(() => {
-    if (bootstrapped.current) return;
-    bootstrapped.current = true;
-    void loadSource("latest", "", "全部", "全部", true);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
 
   const startTrack = useCallback(
     async (trackId: string | null) => {
@@ -336,30 +300,12 @@ export default function MusicScreen() {
   };
 
   const handleSearch = useCallback(() => {
-    // 搜索前把未选候选的拼音串作为英文字母提交，避免输入丢失
-    let term = searchText;
-    if (ime.composing) {
-      const committed = commitComposition(ime);
-      term = `${term}${committed.text}`.slice(0, 40);
-      setSearchText(term);
-      setIme(committed.state);
-    }
     if (sourceMode === "builtin") {
-      Toast.show({ type: "info", text1: "已在内置曲库中筛选" });
+      Toast.show({ type: "info", text1: "已在我的音源中筛选" });
       return;
     }
-    void loadSource(sourceMode, term.trim(), genre, country);
-  }, [sourceMode, searchText, ime, genre, country, loadSource]);
-
-  const handleQuickTerm = useCallback(
-    (term: string) => {
-      setSearchText(term);
-      const mode: MusicSourceId = sourceMode === "builtin" ? "latest" : sourceMode;
-      if (mode !== sourceMode) setSourceMode(mode);
-      void loadSource(mode, term, genre, country);
-    },
-    [sourceMode, genre, country, loadSource]
-  );
+    void loadSource(sourceMode, searchText.trim(), genre, country);
+  }, [sourceMode, searchText, genre, country, loadSource]);
 
   const switchSource = useCallback(
     (mode: MusicSourceId) => {
@@ -381,18 +327,6 @@ export default function MusicScreen() {
     [sourceMode, searchText, loadSource]
   );
 
-  /** 展开「发现音乐」面板并把焦点交给搜索框，保证搜索始终可输入 */
-  const openDiscover = useCallback(() => {
-    setDiscoverOpen(true);
-    searchRef.current?.focus();
-  }, []);
-
-  /** 收起键盘后把遥控器焦点交还输入框，保证再次按 OK 可唤起（v2.6.0） */
-  const closeKeyboardAndRefocus = useCallback(() => {
-    setKeyboardVisible(false);
-    setTimeout(() => searchRef.current?.focus(), 0);
-  }, []);
-
   /**
    * 大屏遥控器 / 键盘：方向键与 OK 统一交给原生 / DOM 焦点引擎，
    * 只保留媒体播放键与返回键，避免全局事件与 onPress 双重消费
@@ -406,19 +340,25 @@ export default function MusicScreen() {
           setAddModalVisible(false);
           return;
         }
-        if (keyboardVisible) {
-          closeKeyboardAndRefocus();
-          return;
-        }
         router.back();
         return;
       }
-      if (keyboardVisible || addModalVisible) return;
+      if (addModalVisible) return;
       if (type === "playPause") void audioPlayer.toggle();
     },
-    [keyboardVisible, addModalVisible, router, closeKeyboardAndRefocus]
+    [addModalVisible, router]
   );
   useSafeTVEventHandler(handleTVEvent);
+
+  /** 添加源弹窗的三个输入框：打开后把焦点交给原生 TextInput */
+  const titleInputRef = useRef<TextInput>(null);
+  const artistInputRef = useRef<TextInput>(null);
+  const urlInputRef = useRef<TextInput>(null);
+
+  const openAddModal = useCallback(() => {
+    setAddModalVisible(true);
+    setTimeout(() => titleInputRef.current?.focus(), 0);
+  }, []);
 
   const handleAddSource = async () => {
     const raw = newUrl.trim();
@@ -539,7 +479,7 @@ export default function MusicScreen() {
   const emptyText = loading
     ? "正在加载在线音源…"
     : sourceMode === "builtin"
-    ? "该筛选条件下暂无曲目"
+    ? "暂无自定义音源，可点右上角添加"
     : "暂无在线内容，试试切换音源或关键词";
 
   // ── 页头：标题「在线音乐」+ 常驻搜索框 + 圆形操作 ──────────────────────
@@ -559,14 +499,14 @@ export default function MusicScreen() {
       <View style={dyn.headerActions}>
         <FocusablePressable
           style={dyn.roundButton}
-          onPress={discoverOpen ? () => setDiscoverOpen(false) : openDiscover}
+          onPress={() => setDiscoverOpen((v) => !v)}
           accessibilityLabel={discoverOpen ? "收起发现音乐" : "展开发现音乐"}
         >
           <MoreHorizontal size={metrics.body + 4} color={Colors.text.primary} />
         </FocusablePressable>
         <FocusablePressable
           style={[dyn.roundButton, dyn.roundButtonAccent]}
-          onPress={() => setAddModalVisible(true)}
+          onPress={openAddModal}
           accessibilityLabel="添加音源"
         >
           <Plus size={metrics.body + 4} color={Colors.brand.onAccent} />
@@ -575,59 +515,16 @@ export default function MusicScreen() {
     </View>
   );
 
-  /** v2.5.0 中文键盘：字母进拼音组合区，删除先退拼音再退正文 */
-  const handleKeyboardKey = (key: string) => {
-    if (!imeEnabled || !/^[a-zA-Z]$/.test(key)) {
-      const pending = imeEnabled && ime.composing ? commitComposition(ime).text : "";
-      setSearchText((prev) => `${prev}${pending}${key}`.slice(0, 40));
-      setIme(clearIme());
-      return;
-    }
-    setIme((prev) => pushLetter(prev, key, true, candidateLimit));
-  };
-  const handleKeyboardDelete = () => {
-    const { state, removeText } = backspaceIme(ime, candidateLimit);
-    setIme(state);
-    if (removeText) setSearchText((prev) => deleteLastCodePoint(prev));
-  };
-  const handleKeyboardClear = () => {
-    setSearchText("");
-    setIme(clearIme());
-  };
-  const handleSelectCandidate = (index: number) => {
-    const { state, text } = selectCandidate(ime, index);
-    if (text) setSearchText((prev) => `${prev}${text}`.slice(0, 40));
-    setIme(state);
-  };
-  const handleCommitComposition = () => {
-    const { state, text } = commitComposition(ime);
-    if (text) setSearchText((prev) => `${prev}${text}`.slice(0, 40));
-    setIme(state);
-  };
-
-  // ── 常驻搜索栏：统一可聚焦组件，修复 TV / 大屏上「搜索框无法选中」 ───────
+  // ── 常驻搜索栏：原生输入 / TV 系统键盘，不再有自绘键盘 ─────────────────
   const searchRow = (
     <View style={dyn.searchRow}>
       <SearchInput
-        inputRef={searchRef}
         value={searchText}
-        onChangeText={(text) => {
-          setSearchText(text);
-          setIme(clearIme());
-        }}
+        onChangeText={setSearchText}
         onSubmit={handleSearch}
-        onClear={handleKeyboardClear}
-        onActivate={() => setKeyboardVisible(true)}
-        composing={ime.composing}
-        placeholder="搜索歌曲 / 歌手（支持拼音中文）"
+        onClear={() => setSearchText("")}
+        placeholder="搜索歌曲 / 歌手"
         style={{ flex: 1 }}
-      />
-      <StyledButton
-        text="键盘"
-        variant={keyboardVisible ? "primary" : "default"}
-        onPress={() => setKeyboardVisible((v) => !v)}
-        style={dyn.smallButton}
-        textStyle={dyn.pillText}
       />
       <StyledButton
         text={loading ? "…" : "搜索"}
@@ -639,31 +536,6 @@ export default function MusicScreen() {
       />
     </View>
   );
-
-  const keyboard = keyboardVisible ? (
-    <SearchKeyboard
-      visible
-      panelWidth={rightWidth}
-      title="音乐搜索键盘"
-      hint="拼音选中文歌手 · 也可点热词一键搜索"
-      quickTerms={musicConfig?.quickTerms ?? MUSIC_QUICK_TERMS}
-      onQuickTerm={handleQuickTerm}
-      imeEnabled={imeEnabled}
-      onToggleIme={() => {
-        setImeEnabled((value) => !value);
-        setIme(clearIme());
-      }}
-      composing={ime.composing}
-      candidates={ime.candidates}
-      onSelectCandidate={handleSelectCandidate}
-      onCommitComposition={handleCommitComposition}
-      onKeyPress={handleKeyboardKey}
-      onDelete={handleKeyboardDelete}
-      onClear={handleKeyboardClear}
-      onSearch={handleSearch}
-      onClose={closeKeyboardAndRefocus}
-    />
-  ) : null;
 
   const errorBanner = error ? (
     <View style={dyn.errorBanner}>
@@ -886,7 +758,7 @@ export default function MusicScreen() {
     <View style={dyn.panelHeader}>
       <ThemedText style={dyn.panelTitle}>发现音乐</ThemedText>
       <ThemedText style={dyn.panelHint}>
-        {sourceMode === "builtin" ? "内置曲库" : sourceMode === "channels" ? "音乐电台" : "最新单曲"} · {displayTracks.length} 项
+        {sourceMode === "builtin" ? "我的音源" : sourceMode === "channels" ? "音乐电台" : "最新单曲"} · {displayTracks.length} 项
       </ThemedText>
       <ThemedText style={dyn.panelHint}>{loading ? "加载中…" : "每日推荐 · 点击即播"}</ThemedText>
     </View>
@@ -938,7 +810,6 @@ export default function MusicScreen() {
 
   const rightColumn = (
     <View style={[dyn.rightColumn, isWide && dyn.rightColumnWide]}>
-      {keyboard}
       {errorBanner}
       {discoverPanel}
       {listTitle}
@@ -954,24 +825,78 @@ export default function MusicScreen() {
         <View style={dyn.modalCard}>
           <View style={dyn.modalHeader}>
             <ThemedText style={dyn.modalTitle}>添加在线音源</ThemedText>
-            <TouchableOpacity onPress={() => setAddModalVisible(false)}>
+            <FocusablePressable
+              onPress={() => setAddModalVisible(false)}
+              accessibilityLabel="关闭添加音源弹窗"
+              focusStyle={dyn.modalIconFocused}
+            >
               <X size={18} color={Colors.text.secondary} />
-            </TouchableOpacity>
+            </FocusablePressable>
           </View>
           <ThemedText style={dyn.modalHint}>填入可直连的 mp3 / m4a / m3u8 音频地址</ThemedText>
-          <TextInput style={dyn.modalInput} placeholder="名称（如：我的歌单 01）"
-            placeholderTextColor="#888" value={newTitle} onChangeText={setNewTitle} />
-          <TextInput style={dyn.modalInput} placeholder="艺术家（选填）"
-            placeholderTextColor="#888" value={newArtist} onChangeText={setNewArtist} />
+          <TextInput
+            ref={titleInputRef}
+            style={dyn.modalInput}
+            placeholder="名称（如：我的歌单 01）"
+            placeholderTextColor="#888"
+            value={newTitle}
+            onChangeText={setNewTitle}
+            editable={true}
+            focusable={true}
+            showSoftInputOnFocus={true}
+            autoFocus={addModalVisible}
+            selectTextOnFocus
+            onSubmitEditing={() => artistInputRef.current?.focus()}
+          />
+          <TextInput
+            ref={artistInputRef}
+            style={dyn.modalInput}
+            placeholder="艺术家（选填）"
+            placeholderTextColor="#888"
+            value={newArtist}
+            onChangeText={setNewArtist}
+            editable={true}
+            focusable={true}
+            showSoftInputOnFocus={true}
+            onSubmitEditing={() => urlInputRef.current?.focus()}
+          />
           <View style={dyn.urlPrefixRow}>
             <ThemedText style={dyn.urlPrefix}>https://</ThemedText>
-            <TextInput style={[dyn.modalInput, dyn.urlInput]} placeholder="example.com/music.mp3"
-              placeholderTextColor="#888" value={newUrl} onChangeText={setNewUrl}
-              autoCapitalize="none" autoCorrect={false} keyboardType="url" />
+            <TextInput
+              ref={urlInputRef}
+              style={[dyn.modalInput, dyn.urlInput]}
+              placeholder="example.com/music.mp3"
+              placeholderTextColor="#888"
+              value={newUrl}
+              onChangeText={setNewUrl}
+              editable={true}
+              focusable={true}
+              showSoftInputOnFocus={true}
+              autoCapitalize="none"
+              autoCorrect={false}
+              keyboardType="url"
+              returnKeyType="done"
+              onSubmitEditing={() => void handleAddSource()}
+            />
           </View>
           <View style={dyn.modalActions}>
-            <StyledButton text="取消" variant="ghost" onPress={() => setAddModalVisible(false)} style={dyn.modalBtn} />
-            <StyledButton text="添加并播放" variant="primary" onPress={() => void handleAddSource()} style={dyn.modalBtn} />
+            <FocusablePressable
+              onPress={() => setAddModalVisible(false)}
+              accessibilityLabel="取消添加音源"
+              style={dyn.modalBtn}
+              focusStyle={dyn.modalBtnFocused}
+            >
+              <ThemedText style={dyn.modalBtnText}>取消</ThemedText>
+            </FocusablePressable>
+            <FocusablePressable
+              onPress={() => void handleAddSource()}
+              accessibilityLabel="保存并播放新音源"
+              style={[dyn.modalBtn, dyn.modalBtnPrimary]}
+              focusStyle={dyn.modalBtnFocused}
+              hasTVPreferredFocus
+            >
+              <ThemedText style={dyn.modalBtnPrimaryText}>添加并播放</ThemedText>
+            </FocusablePressable>
           </View>
         </View>
       </View>
@@ -1259,6 +1184,28 @@ const createStyles = (m: CompactMetrics, spacing: number, rightWidth: number) =>
       paddingHorizontal: 8, height: 42, textAlignVertical: "center",
     },
     urlInput: { flex: 1, borderTopLeftRadius: 0, borderBottomLeftRadius: 0, borderLeftWidth: 0 },
+    modalIconFocused: {
+      borderRadius: 8,
+      borderWidth: m.focusBorderWidth,
+      borderColor: Colors.brand.accent,
+      backgroundColor: "rgba(0,230,168,0.14)",
+    },
     modalActions: { flexDirection: "row", justifyContent: "flex-end", gap: 8, marginTop: 4 },
-    modalBtn: { borderRadius: 18, paddingHorizontal: 16 },
+    modalBtn: {
+      borderRadius: 18, paddingHorizontal: 16, minHeight: Math.round(m.minTouchTarget * 0.8),
+      justifyContent: "center", alignItems: "center",
+      borderWidth: 1, borderColor: Colors.surface.border,
+    },
+    modalBtnPrimary: { backgroundColor: Colors.brand.accent, borderColor: Colors.brand.accent },
+    modalBtnFocused: {
+      borderWidth: m.focusBorderWidth,
+      borderColor: Colors.brand.accent,
+      backgroundColor: "rgba(0,230,168,0.18)",
+      shadowColor: Colors.brand.accent,
+      shadowOpacity: 0.7,
+      shadowRadius: 8,
+      elevation: 6,
+    },
+    modalBtnText: { fontSize: m.body, color: Colors.text.primary },
+    modalBtnPrimaryText: { fontSize: m.body, color: Colors.brand.onAccent, fontWeight: "700" },
   });

@@ -57,7 +57,7 @@ export default function LiveScreen() {
     setActiveSlot(isLiveSourceSlot(params.slot) ? params.slot : "tv");
   }, [params.slot]);
 
-  // 确保多源配置已加载（旧版 m3uUrl 迁移也在此完成）
+  // 确保多源配置已加载；无内置源时保持空列表，由用户在设置页添加
   useEffect(() => {
     loadLiveSources();
   }, [loadLiveSources]);

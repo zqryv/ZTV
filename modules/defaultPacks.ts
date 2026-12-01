@@ -3,9 +3,9 @@
  *
  * 这是「随 App 发布」的兜底配置；线上同名文件在 module-packs/<id>.json，
  * 由 scripts/buildModulePacks.js 从本文件生成，保证两者的字段与取值一致。
- * 单独升级某个模块时，只需修改本文件中该模块的 config 并重建该模块的包。
  *
  * 注意：本文件被 Node 构建脚本直接转译加载，请勿 import 其他模块。
+ * 内置节目 / 音源数据已全部清空，仅保留模块配置框架。
  */
 export const APP_VERSION = "2.6.0";
 
@@ -32,29 +32,6 @@ export const BUNDLED_MODULE_META = {
     changelog: ["离线节目单", "预缓存与断网回退播放", "缓存容量管理"],
   },
 };
-
-const OFFLINE_BASE = "https://www.soundhelix.com/examples/mp3/SoundHelix-Song-";
-const program = (
-  n: number,
-  id: string,
-  name: string,
-  category: string,
-  country: string,
-  minutes: number,
-  description: string,
-) => ({
-  id,
-  name,
-  category,
-  country,
-  description,
-  url: `${OFFLINE_BASE}${n}.mp3`,
-  license: "SoundHelix 公开演示音频（公版器乐，允许离线缓存）",
-  source: "SoundHelix 公版器乐",
-  durationSec: minutes * 60,
-  estimatedMB: Math.round(minutes * 1.1),
-  kind: "offline",
-});
 
 export const BUNDLED_PACKS = {
   search: {
@@ -98,21 +75,8 @@ export const BUNDLED_PACKS = {
       autoFallbackToCached: true,
       maxConcurrentDownloads: 2,
       categories: ["全部", "直播", "离线"],
-      /** 离线节目：可预下载到本地，断网后从 file:// 播放 */
-      offlinePrograms: [
-        program(1, "offline-cn-1", "晨间轻音乐", "轻音乐", "中国大陆", 6, "公版器乐 · 适合晨间收听"),
-        program(2, "offline-cn-2", "午后爵士", "爵士", "中国大陆", 7, "公版器乐 · 松弛的午后时段"),
-        program(3, "offline-cn-3", "城市夜航", "电子", "中国大陆", 6, "公版器乐 · 夜间氛围"),
-        program(4, "offline-tw-1", "海峡旋律", "音乐", "中国台湾", 7, "公版器乐 · 华语轻音乐选段"),
-        program(5, "offline-us-1", "蓝调公路", "爵士", "美国", 6, "公版器乐 · 公路电台风格"),
-        program(6, "offline-us-2", "古典时刻", "古典", "美国", 8, "公版器乐 · 古典选段"),
-        program(7, "offline-jp-1", "樱色音景", "轻音乐", "日本", 6, "公版器乐 · 环境音景"),
-        program(8, "offline-eu-1", "欧陆晨曲", "古典", "欧洲", 7, "公版器乐 · 晨间古典"),
-        program(9, "offline-eu-2", "深夜电台", "音乐", "欧洲", 6, "公版器乐 · 深夜陪伴"),
-        program(10, "offline-kr-1", "首尔慢调", "流行", "韩国", 5, "公版器乐 · 慢调节目"),
-        program(11, "offline-cn-4", "文化讲堂", "文化", "中国大陆", 8, "公版器乐 · 文化节目底乐"),
-        program(12, "offline-cn-5", "周末精选", "音乐", "中国大陆", 7, "公版器乐 · 周末合辑"),
-      ],
+      /** 内置离线节目已清空：首次启动为空列表，不注入任何预置节目 */
+      offlinePrograms: [],
     },
   },
 };

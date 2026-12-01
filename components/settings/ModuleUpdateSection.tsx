@@ -1,13 +1,14 @@
 /**
- * 模块级独立更新设置区（v2.5.0）。
+ * 模块级独立更新设置区。
  *
  * 搜索 / 在线音乐 / 收音机各自显示版本与来源，可单独检查、更新、回滚；
- * 更新只下载几 KB 的模块资源包，不需要重新下载安装整个 App。
- * 同时提供国内 / 海外更新通道切换，供网络环境特殊时手动指定。
+ * 同时提供国内 / 海外 / 自动三条更新通道切换，供网络环境特殊时手动指定。
+ * 所有可选项统一使用 FocusablePressable，遥控器可明确聚焦并 OK 选中。
  */
 import React, { useCallback, useEffect, useState } from "react";
-import { View, StyleSheet, TouchableOpacity } from "react-native";
+import { View, StyleSheet } from "react-native";
 import { ThemedText } from "@/components/ThemedText";
+import { FocusablePressable } from "@/components/FocusablePressable";
 import { Colors } from "@/constants/Colors";
 import updateService from "@/services/updateService";
 import { MODULE_TITLES } from "@/modules/ModuleRegistry";
@@ -100,46 +101,64 @@ export function ModuleUpdateSection() {
             </View>
             <View style={styles.actions}>
               {!!update && (
-                <TouchableOpacity
+                <FocusablePressable
                   onPress={() => void apply(id)}
                   disabled={busy}
-                  style={[styles.button, styles.buttonPrimary]}
                   accessibilityLabel={`更新${MODULE_TITLES[id]}`}
+                  style={[styles.button, styles.buttonPrimary]}
+                  focusStyle={styles.buttonFocused}
                 >
                   <ThemedText style={styles.buttonPrimaryText}>更新</ThemedText>
-                </TouchableOpacity>
+                </FocusablePressable>
               )}
               {state?.source === "cached" && (
-                <TouchableOpacity
+                <FocusablePressable
                   onPress={() => void rollback(id)}
                   disabled={busy}
-                  style={styles.button}
                   accessibilityLabel={`回滚${MODULE_TITLES[id]}`}
+                  style={styles.button}
+                  focusStyle={styles.buttonFocused}
                 >
                   <ThemedText style={styles.buttonText}>回滚</ThemedText>
-                </TouchableOpacity>
+                </FocusablePressable>
               )}
             </View>
           </View>
         );
       })}
 
-      <TouchableOpacity onPress={() => void check()} disabled={busy} style={styles.checkButton}>
+      <FocusablePressable
+        onPress={() => void check()}
+        disabled={busy}
+        accessibilityLabel="检查模块更新"
+        style={styles.checkButton}
+        focusStyle={styles.buttonFocused}
+      >
         <ThemedText style={styles.checkText}>{busy ? "处理中…" : "检查模块更新"}</ThemedText>
-      </TouchableOpacity>
+      </FocusablePressable>
 
       <View style={styles.regionRow}>
         <ThemedText style={styles.regionLabel}>更新通道</ThemedText>
-        {REGIONS.map((item) => (
-          <TouchableOpacity
+        {REGIONS.map((item, index) => (
+          <FocusablePressable
             key={item.id}
             onPress={() => void changeRegion(item.id)}
+            accessibilityLabel={`更新通道：${item.label}`}
+            hasTVPreferredFocus={index === 0}
             style={[styles.regionChip, region === item.id && styles.regionChipActive]}
+            focusStyle={styles.regionChipFocused}
           >
-            <ThemedText style={region === item.id ? styles.regionTextActive : styles.regionText}>
-              {item.label}
-            </ThemedText>
-          </TouchableOpacity>
+            {({ focused }) => (
+              <ThemedText
+                style={[
+                  styles.regionText,
+                  (region === item.id || focused) && styles.regionTextActive,
+                ]}
+              >
+                {item.label}
+              </ThemedText>
+            )}
+          </FocusablePressable>
         ))}
       </View>
     </View>
@@ -182,6 +201,16 @@ const styles = StyleSheet.create({
   buttonPrimary: { backgroundColor: Colors.brand.accent, borderColor: Colors.brand.accent },
   buttonText: { fontSize: 12, color: Colors.text.secondary },
   buttonPrimaryText: { fontSize: 12, color: Colors.brand.onAccent, fontWeight: "700" },
+  buttonFocused: {
+    borderWidth: 2,
+    borderColor: Colors.brand.accent,
+    backgroundColor: "rgba(0,230,168,0.18)",
+    shadowColor: Colors.brand.accent,
+    shadowOpacity: 0.7,
+    shadowRadius: 9,
+    shadowOffset: { width: 0, height: 0 },
+    elevation: 6,
+  },
   checkButton: {
     minHeight: 40,
     marginTop: 10,
@@ -196,14 +225,25 @@ const styles = StyleSheet.create({
   regionRow: { flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 6, marginTop: 12 },
   regionLabel: { fontSize: 12, color: Colors.text.tertiary, marginRight: 4 },
   regionChip: {
-    minHeight: 32,
-    paddingHorizontal: 10,
+    minHeight: 36,
+    paddingHorizontal: 12,
     justifyContent: "center",
-    borderRadius: 16,
+    alignItems: "center",
+    borderRadius: 18,
     borderWidth: 1,
     borderColor: Colors.surface.border,
   },
   regionChipActive: { backgroundColor: Colors.brand.accent, borderColor: Colors.brand.accent },
-  regionText: { fontSize: 11, color: Colors.text.secondary },
-  regionTextActive: { fontSize: 11, color: Colors.brand.onAccent, fontWeight: "700" },
+  regionChipFocused: {
+    borderWidth: 2,
+    borderColor: Colors.brand.accent,
+    backgroundColor: "rgba(0,230,168,0.18)",
+    shadowColor: Colors.brand.accent,
+    shadowOpacity: 0.7,
+    shadowRadius: 9,
+    shadowOffset: { width: 0, height: 0 },
+    elevation: 6,
+  },
+  regionText: { fontSize: 12, color: Colors.text.secondary },
+  regionTextActive: { fontSize: 12, color: Colors.brand.onAccent, fontWeight: "700" },
 });

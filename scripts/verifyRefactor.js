@@ -54,12 +54,9 @@ for (const page of ["modules/search/SearchScreen.tsx", "modules/radio/RadioScree
   check(`${page} 使用统一标尺`, has(page, "useCompactLayout"));
   check(`${page} 大屏左右分栏`, has(page, "columnsWide") && has(page, "leftColumnWide"));
 }
-check("搜索键盘收进左栏独立面板", has("modules/search/SearchScreen.tsx", "panelWidth={isWide ? metrics.leftWidth : undefined}"));
-check("音乐页键盘按右栏宽度收紧", has("modules/music/MusicScreen.tsx", "panelWidth={rightWidth}"));
-check("键盘支持面板宽度", has("components/SearchKeyboard.tsx", "panelWidth"));
-check("键盘焦点键翡翠绿高亮", has("components/SearchKeyboard.tsx", "keyHighlighted"));
-check("电视端遥控器提示", has("utils/LargeScreen.ts", "showRemoteHint") &&
-  has("components/SearchKeyboard.tsx", "方向键移动"));
+check("自绘屏幕键盘已删除", !has("modules/search/SearchScreen.tsx", "SearchKeyboard") &&
+  !has("modules/music/MusicScreen.tsx", "SearchKeyboard"));
+check("搜索框使用原生 / TV 系统键盘", has("components/SearchInput.tsx", "showSoftInputOnFocus={true}"));
 check("音乐封面尺寸取自标尺", has("modules/music/MusicScreen.tsx", "const coverSize = metrics.coverSize"));
 check("右栏曲目网格与精选歌单", has("modules/music/MusicScreen.tsx", "gridColumns") && has("modules/music/MusicScreen.tsx", "精选歌单"));
 check("搜索页 TOP5 与猜你想搜", has("modules/search/SearchScreen.tsx", "HOT_TOP_ITEMS.slice(0, 5)") && has("modules/search/SearchScreen.tsx", "猜你想搜"));
@@ -109,25 +106,9 @@ check("地区检索码包含新标签",
   REQUIRED_REGIONS.every((r) => !!service.RADIO_COUNTRY_CODES[r] && !!service.ITUNES_COUNTRY_CODES[r]));
 check("旧地区标签保持兼容", !!service.RADIO_COUNTRY_CODES["中国"] && !!service.ITUNES_COUNTRY_CODES["欧美"]);
 
-const stationRegions = new Set(library.BUILTIN_RADIO_STATIONS.map((s) => s.country));
-const trackRegions = new Set(library.BUILTIN_TRACKS.map((t) => t.country));
-for (const region of REQUIRED_REGIONS) {
-  const count = library.BUILTIN_RADIO_STATIONS.filter((s) => s.country === region).length;
-  check(`内置电台覆盖 ${region} >= 3`, count >= 3, `${count} 个`);
-}
-check("内置音乐流覆盖三地区", REQUIRED_REGIONS.every((r) => trackRegions.has(r)), [...trackRegions].join("/"));
-
-const allIds = [
-  ...library.BUILTIN_TRACKS.map((t) => t.id),
-  ...library.BUILTIN_RADIO_STATIONS.map((s) => s.id),
-];
-check("内置库 ID 唯一", new Set(allIds).size === allIds.length, `${allIds.length} 项`);
-check("内置电台均为 https", library.BUILTIN_RADIO_STATIONS.every((s) => HTTPS(s.url) &&
-  (!s.fallbackUrls || s.fallbackUrls.every(HTTPS))));
-check("内置曲目均为 https", library.BUILTIN_TRACKS.every((t) => HTTPS(t.url) &&
-  (!t.fallbackUrls || t.fallbackUrls.every(HTTPS))));
-check("内置电台标注来源", library.BUILTIN_RADIO_STATIONS.every((s) => !!s.source),
-  `${library.BUILTIN_RADIO_STATIONS.filter((s) => !!s.source).length}/${library.BUILTIN_RADIO_STATIONS.length}`);
+check("内置曲目 / 电台 / 直播源均已清空",
+  library.BUILTIN_TRACKS.length === 0 && library.BUILTIN_RADIO_STATIONS.length === 0 &&
+  loadTs("constants/LiveSources.ts").DEFAULT_LIVE_SOURCES.sources.length === 0);
 
 check("收音机保留失焦停止与资源释放", has("modules/radio/RadioScreen.tsx", "useFocusEffect") &&
   has("modules/radio/RadioScreen.tsx", "audioPlayer.stop()"));
@@ -135,15 +116,17 @@ check("收音机保留自定义电台与遥控器", has("modules/radio/RadioScre
   has("modules/radio/RadioScreen.tsx", "useSafeTVEventHandler"));
 check("在线音乐保留失焦停止与三级降级", has("modules/music/MusicScreen.tsx", "useFocusEffect") &&
   has("modules/music/MusicScreen.tsx", "fetchMusicChannels") && has("modules/music/MusicScreen.tsx", "browseMusicByGenre"));
-check("三屏搜索框焦点修复（统一可聚焦输入组件）",
+check("两页搜索框使用原生输入且可聚焦",
   has("components/SearchInput.tsx", "editable={true}") &&
   has("components/SearchInput.tsx", "focusable={true}") &&
-  has("components/SearchInput.tsx", "showSoftInputOnFocus={!isTVLike}") &&
-  !has("modules/search/SearchScreen.tsx", "if (!isTVLike) setShowKeyboard(false)") &&
+  has("components/SearchInput.tsx", "showSoftInputOnFocus={true}") &&
   has("modules/search/SearchScreen.tsx", "<SearchInput") &&
   has("modules/music/MusicScreen.tsx", "<SearchInput"));
-check("在线音乐保留屏幕键盘与热词", has("modules/music/MusicScreen.tsx", "SearchKeyboard") &&
-  has("modules/music/MusicScreen.tsx", "MUSIC_QUICK_TERMS"));
+check("添加源弹窗输入框与保存按钮可聚焦",
+  has("modules/radio/RadioScreen.tsx", "autoFocus={addModalVisible}") &&
+  has("modules/music/MusicScreen.tsx", "autoFocus={addModalVisible}") &&
+  has("modules/radio/RadioScreen.tsx", "添加并播放") &&
+  has("modules/music/MusicScreen.tsx", "添加并播放"));
 check("搜索保留拼音首字母与远程输入", has("modules/search/SearchScreen.tsx", "matchesInitials") &&
   has("modules/search/SearchScreen.tsx", "RemoteControlModal"));
 
@@ -155,8 +138,7 @@ const versions = ["package.json", "app.json", "desktop/package.json"].map((f) =>
 check("三处版本号统一为 2.6.0", versions.every((v) => v === "2.6.0"), versions.join("/"));
 check("模块化路由薄壳", ["app/search.tsx", "app/music.tsx", "app/radio.tsx"].every((f) =>
   has(f, "export default Screen") && has(f, "@/modules/")));
-check("中文拼音键盘与离线缓存接入",
-  has("modules/search/SearchScreen.tsx", "pushLetter") &&
+check("在线音乐核心与离线缓存框架保留",
   has("modules/music/MusicScreen.tsx", "loadMusicCore") &&
   has("modules/radio/RadioScreen.tsx", "cacheProgram"));
 check("国内/海外双通道更新",

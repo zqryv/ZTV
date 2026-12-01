@@ -160,10 +160,12 @@ check("TV 焦点单轨：不再有 select/up/down 全局消费",
   !has("modules/radio/RadioScreen.tsx", 'case "select"') && !has("modules/radio/RadioScreen.tsx", 'case "down"'));
 check("首项有 TV 初始焦点", has("modules/music/MusicScreen.tsx", "hasTVPreferredFocus") &&
   has("modules/radio/RadioScreen.tsx", "hasTVPreferredFocus"));
-check("键盘功能行按面板权重分配", has("components/SearchKeyboard.tsx", "getKeyboardActionWidths") &&
-  !has("components/SearchKeyboard.tsx", "Math.max(48, letterKeyWidth"));
-check("键盘按键可收缩且带 hitSlop", has("components/SearchKeyboard.tsx", "flexShrink: 1") &&
-  has("components/SearchKeyboard.tsx", "hitSlop"));
+check("自绘屏幕键盘已移除", !exists("components/SearchKeyboard.tsx") &&
+  !has("modules/search/SearchScreen.tsx", "SearchKeyboard") &&
+  !has("modules/music/MusicScreen.tsx", "SearchKeyboard"));
+check("添加源弹窗保存按钮有焦点态",
+  has("modules/radio/RadioScreen.tsx", "modalBtnFocused") &&
+  has("modules/music/MusicScreen.tsx", "modalBtnFocused"));
 
 // ── 5. GitHub Pages 站点配置 ──────────────────────────────────────────────
 check(

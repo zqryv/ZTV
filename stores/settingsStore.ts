@@ -107,7 +107,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
 
   loadSettings: async () => {
     const settings = await SettingsManager.get();
-    // 加载多直播源（内部会自动完成旧 m3uUrl 迁移）
+    // 加载用户多直播源；无本地配置时为空，不再回填内置源
     await get().loadLiveSources();
     set({
       apiBaseUrl: settings.apiBaseUrl,

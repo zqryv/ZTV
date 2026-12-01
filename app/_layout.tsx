@@ -104,6 +104,7 @@ export default function RootLayout() {
             <Stack.Screen name="music" options={{ headerShown: false }} />
             <Stack.Screen name="radio" options={{ headerShown: false }} />
             <Stack.Screen name="settings" options={{ headerShown: false }} />
+            <Stack.Screen name="update" options={{ headerShown: false }} />
             <Stack.Screen name="favorites" options={{ headerShown: false }} />
             <Stack.Screen name="+not-found" />
           </Stack>

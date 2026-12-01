@@ -6,7 +6,7 @@ import { ThemedText } from "@/components/ThemedText";
 import { api } from "@/services/api";
 import VideoCard from "@/components/VideoCard";
 import { useFocusEffect, useRouter } from "expo-router";
-import { Search, Settings, LogOut, Heart, Music2, Radio, Zap } from "lucide-react-native";
+import { Search, Settings, LogOut, Heart, Music2, Radio, Zap, RefreshCw } from "lucide-react-native";
 import { LinearGradient } from "expo-linear-gradient";
 import { StyledButton } from "@/components/StyledButton";
 import useHomeStore, { RowItem, Category, isEntryCategory } from "@/stores/homeStore";
@@ -249,6 +249,9 @@ export default function HomeScreen() {
           </StyledButton>
           <StyledButton style={dynamicStyles.iconButton} onPress={() => router.push({ pathname: "/search" })} variant="ghost">
             <Search color={Colors.text.secondary} size={22} />
+          </StyledButton>
+          <StyledButton style={dynamicStyles.iconButton} onPress={() => router.push("/update")} variant="ghost">
+            <RefreshCw color={Colors.brand.accent} size={22} />
           </StyledButton>
           <StyledButton style={dynamicStyles.iconButton} onPress={() => router.push("/settings")} variant="ghost">
             <Settings color={Colors.text.secondary} size={22} />

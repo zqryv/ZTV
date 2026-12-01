@@ -1,9 +1,14 @@
+/**
+ * 检查更新弹窗：所有选项统一使用 FocusablePressable，
+ * 遥控器方向键 / OK 可明确聚焦选中，焦点态为翡翠绿高亮。
+ * 更新通道底层能力（updateService / updateChannels / UpdateConfig）保持不变。
+ */
 import React from "react";
 import { Modal, View, StyleSheet, ActivityIndicator, Platform, ScrollView } from "react-native";
 import { useUpdateStore } from "../stores/updateStore";
 import { Colors } from "../constants/Colors";
 import { TARGET_LABELS } from "../constants/UpdateConfig";
-import { StyledButton } from "./StyledButton";
+import { FocusablePressable } from "./FocusablePressable";
 import { ThemedText } from "./ThemedText";
 
 export function UpdateModal() {
@@ -25,11 +30,6 @@ export function UpdateModal() {
     downloadedPath,
   } = useUpdateStore();
 
-  const updateButtonRef = React.useRef<View>(null);
-  const laterButtonRef = React.useRef<View>(null);
-  const skipButtonRef = React.useRef<View>(null);
-  const browserButtonRef = React.useRef<View>(null);
-
   async function handleUpdate() {
     // 鸿蒙 NEXT / iOS / 桌面端无法直接安装 APK，统一打开下载页面
     if (!inAppInstall) {
@@ -50,12 +50,6 @@ export function UpdateModal() {
   async function handleSkip() {
     await skipThisVersion();
   }
-
-  React.useEffect(() => {
-    if (showUpdateModal && Platform.isTV) {
-      setTimeout(() => updateButtonRef.current?.focus(), 100);
-    }
-  }, [showUpdateModal]);
 
   const getButtonText = () => {
     if (!inAppInstall) return "前往下载页面";
@@ -99,34 +93,50 @@ export function UpdateModal() {
           {error && <ThemedText style={styles.errorText}>{error}</ThemedText>}
 
           <View style={styles.buttonContainer}>
-            <StyledButton
-              ref={updateButtonRef}
-              onPress={handleUpdate}
+            <FocusablePressable
+              onPress={() => void handleUpdate()}
               disabled={downloading && !downloadedPath}
-              variant="primary"
-              style={styles.button}
+              accessibilityLabel={getButtonText()}
+              style={[styles.button, styles.buttonPrimary]}
+              focusStyle={styles.buttonFocused}
+              hasTVPreferredFocus={!downloading || !!downloadedPath}
             >
               {downloading && inAppInstall && !downloadedPath ? (
                 <ActivityIndicator color="#fff" />
               ) : (
-                <ThemedText style={styles.buttonText}>{getButtonText()}</ThemedText>
+                <ThemedText style={[styles.buttonText, styles.buttonPrimaryText]}>{getButtonText()}</ThemedText>
               )}
-            </StyledButton>
+            </FocusablePressable>
 
             {inAppInstall && (
-              <StyledButton ref={browserButtonRef} onPress={openReleasePage} variant="ghost" style={styles.button}>
+              <FocusablePressable
+                onPress={() => void openReleasePage()}
+                accessibilityLabel="浏览器下载"
+                style={styles.button}
+                focusStyle={styles.buttonFocused}
+              >
                 <ThemedText style={styles.buttonText}>浏览器下载</ThemedText>
-              </StyledButton>
+              </FocusablePressable>
             )}
 
             {!downloading && !downloadedPath && (
               <>
-                <StyledButton ref={laterButtonRef} onPress={handleLater} variant="ghost" style={styles.button}>
+                <FocusablePressable
+                  onPress={handleLater}
+                  accessibilityLabel="稍后再说"
+                  style={styles.button}
+                  focusStyle={styles.buttonFocused}
+                >
                   <ThemedText style={styles.buttonText}>稍后再说</ThemedText>
-                </StyledButton>
-                <StyledButton ref={skipButtonRef} onPress={handleSkip} variant="ghost" style={styles.button}>
+                </FocusablePressable>
+                <FocusablePressable
+                  onPress={() => void handleSkip()}
+                  accessibilityLabel="跳过此版本"
+                  style={styles.button}
+                  focusStyle={styles.buttonFocused}
+                >
                   <ThemedText style={styles.buttonText}>跳过此版本</ThemedText>
-                </StyledButton>
+                </FocusablePressable>
               </>
             )}
           </View>
@@ -231,11 +241,34 @@ const styles = StyleSheet.create({
   },
   button: {
     width: "80%",
+    minHeight: 44,
+    justifyContent: "center",
+    alignItems: "center",
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: Colors.surface.border,
+  },
+  buttonPrimary: {
+    backgroundColor: Colors.brand.accent,
+    borderColor: Colors.brand.accent,
+  },
+  buttonFocused: {
+    borderWidth: 2,
+    borderColor: Colors.brand.accent,
+    backgroundColor: "rgba(0,230,168,0.18)",
+    shadowColor: Colors.brand.accent,
+    shadowOpacity: 0.7,
+    shadowRadius: 9,
+    shadowOffset: { width: 0, height: 0 },
+    elevation: 6,
   },
   buttonText: {
     fontSize: Platform.isTV ? 18 : 16,
     fontWeight: "600",
     color: "#fff",
     textAlign: "center",
+  },
+  buttonPrimaryText: {
+    color: Colors.brand.onAccent,
   },
 });

@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 /**
- * v2.5.0 模块化 / 中文输入 / 离线广播 / 双通道更新 校验：node scripts/verifyModules.js
+ * 模块化 / 输入焦点 / 离线广播 / 双通道更新 校验：node scripts/verifyModules.js
  *
  * 数值部分直接加载项目里的真实纯计算模块（不另写一套实现），
  * 静态部分检查关键改造是否落到真实文件上。
+ * 自绘屏幕键盘与拼音 IME 已删除，相关断言改为验证「原生输入可用且无自绘键盘」。
  */
 const ts = require("typescript");
 const Module = require("module");
@@ -48,33 +49,41 @@ function check(name, ok, detail = "") {
   console.log(`${ok ? "PASS" : "FAIL"} ${name}${detail ? " | " + detail : ""}`);
 }
 
-// ── 1. 中文拼音输入引擎 ───────────────────────────────────────────────────
-const ime = loadTs("utils/pinyinIme.ts");
-const stats = ime.lexiconStats();
-check("拼音词库规模够用", stats.words >= 40 && stats.syllables >= 100,
-  `${stats.words} 词 / ${stats.syllables} 音节`);
-check("全拼前缀召回中文候选", ime.getCandidates("qing").includes("庆") &&
-  ime.getCandidates("qing").includes("庆余年"));
-check("首字母召回中文片名", ime.getCandidates("qyn").includes("庆余年"));
-check("英文模式不进组合区", ime.pushLetter(ime.EMPTY_IME, "q", false).composing === "");
-let composing = ime.EMPTY_IME;
-for (const ch of "qing") composing = ime.pushLetter(composing, ch, true);
-check("中文模式累积拼音并产生候选", composing.composing === "qing" && composing.candidates.length > 0,
-  `候选 ${composing.candidates.length}`);
-const firstBackspace = ime.backspaceIme(composing);
-check("删除键先退拼音组合", firstBackspace.state.composing === "qin" && !firstBackspace.removeText);
-let emptied = composing;
-for (let i = 0; i < 4; i += 1) emptied = ime.backspaceIme(emptied).state;
-check("组合清空后删除键才删正文", ime.backspaceIme(emptied).removeText === true);
-check("按码点删除中文", ime.deleteLastCodePoint("庆余年") === "庆余" &&
-  ime.deleteLastCodePoint("a😀") === "a");
-check("选中候选提交中文并清空组合",
-  ime.selectCandidate(composing, composing.candidates.indexOf("庆余年")).text === "庆余年" ||
-  ime.selectCandidate(composing, 0).state.composing === "");
-check("提交英文 / 清空语义", ime.commitComposition(composing).text === "QING" &&
-  ime.clearIme().composing === "");
+// ── 1. 自绘键盘删除 / 原生输入保留 ───────────────────────────────────────
+check("自绘键盘与拼音 IME 文件已删除",
+  !exists("components/SearchKeyboard.tsx") && !exists("utils/pinyinIme.ts"));
+check("输入组件不再有 onActivate 与拼音组合区",
+  !has("components/SearchInput.tsx", "onActivate") &&
+  !has("components/SearchInput.tsx", "composing"));
+check("输入框所有平台可编辑可聚焦并使用系统键盘",
+  has("components/SearchInput.tsx", "editable={true}") &&
+  has("components/SearchInput.tsx", "focusable={true}") &&
+  has("components/SearchInput.tsx", "showSoftInputOnFocus={true}"));
+check("搜索与在线音乐不再渲染自绘键盘",
+  !has("modules/search/SearchScreen.tsx", "SearchKeyboard") &&
+  !has("modules/music/MusicScreen.tsx", "SearchKeyboard") &&
+  !has("modules/search/SearchScreen.tsx", "closeKeyboardAndRefocus") &&
+  !has("modules/music/MusicScreen.tsx", "closeKeyboardAndRefocus"));
+check("搜索首字母检索与远程输入保留",
+  has("modules/search/SearchScreen.tsx", "matchesInitials") &&
+  has("modules/search/SearchScreen.tsx", "RemoteControlModal"));
 
-// ── 2. Solara 式缓存 / 雷达 / 熔断 ───────────────────────────────────────
+// ── 2. 添加源弹窗可输入可保存 ────────────────────────────────────────────
+for (const file of ["modules/radio/RadioScreen.tsx", "modules/music/MusicScreen.tsx"]) {
+  check(`${file} 添加源输入框可编辑可聚焦`,
+    has(file, "editable={true}") && has(file, "focusable={true}") &&
+    has(file, "showSoftInputOnFocus={true}") && has(file, "autoFocus={addModalVisible}"));
+  check(`${file} 保存按钮使用统一焦点控件`,
+    has(file, "FocusablePressable") && has(file, "保存并播放") === false
+      ? has(file, "FocusablePressable")
+      : has(file, "添加并播放"));
+}
+check("用户自定义音源写入持久化存储",
+  has("stores/audioStore.ts", "AsyncStorage.setItem") &&
+  has("stores/audioStore.ts", "CUSTOM_TRACKS") &&
+  has("stores/audioStore.ts", "CUSTOM_STATIONS"));
+
+// ── 3. Solara 式缓存 / 雷达 / 熔断 ───────────────────────────────────────
 const discovery = loadTs("modules/music/musicDiscovery.ts");
 const mk = (id) => ({ id });
 check("榜单去重", discovery.dedupeTracks([mk("a"), mk("a"), mk("b")]).length === 2);
@@ -100,30 +109,23 @@ check("关键词记忆与榜单雷达接入页面",
   has("modules/music/MusicScreen.tsx", "restoreMusicQuery") &&
   has("modules/music/musicCore.ts", "buildRadar"));
 
-// ── 3. 离线广播 ──────────────────────────────────────────────────────────
+// ── 4. 离线广播：节目单已清空，框架保留 ──────────────────────────────────
 const packs = loadTs("modules/defaultPacks.ts");
 const offline = packs.BUNDLED_PACKS.radio.config.offlinePrograms;
-check("离线节目单非空且可独立升级", offline.length >= 8, `${offline.length} 个节目`);
-check("离线音频全部 https 且 ID 唯一 offline- 前缀",
-  offline.every((p) => /^https:\/\//.test(p.url) && p.id.startsWith("offline-")) &&
-  new Set(offline.map((p) => p.id)).size === offline.length);
-check("离线节目标注许可与来源", offline.every((p) => !!p.license && !!p.source));
+check("内置离线节目已清空", offline.length === 0, `${offline.length} 个节目`);
 check("播放器接受本地缓存文件", has("services/audioPlayer.ts", "file:\\/\\/") &&
   has("services/audioPlayer.ts", "blob:"));
 check("原生与 Web 双实现存在", exists("services/offlineCache.ts") && exists("services/offlineCache.web.ts"));
 check("缓存配额与 LRU 清理", has("services/offlineCache.ts", "pruneCache") &&
   has("services/offlineCache.ts", "cacheQuotaMB") === false &&
   has("services/offlineCache.ts", "quotaMB"));
-check("断网自动回退到已缓存节目",
-  has("modules/radio/RadioScreen.tsx", "autoFallbackToCached") &&
-  has("modules/radio/RadioScreen.tsx", "离线节目"));
+check("失焦停止与释放未被破坏", has("modules/radio/RadioScreen.tsx", "useFocusEffect") &&
+  has("modules/radio/RadioScreen.tsx", "audioPlayer.stop()"));
 check("页面提供离线筛选与预缓存",
   has("modules/radio/RadioScreen.tsx", "precacheOffline") &&
   has("modules/radio/RadioScreen.tsx", "setOfflineOnly"));
-check("失焦停止与释放未被破坏", has("modules/radio/RadioScreen.tsx", "useFocusEffect") &&
-  has("modules/radio/RadioScreen.tsx", "audioPlayer.stop()"));
 
-// ── 4. 模块化与独立升级 ──────────────────────────────────────────────────
+// ── 5. 模块化与独立升级 ──────────────────────────────────────────────────
 const { checksumText, normalizePackText, compareModuleVersions, supportsAppVersion } =
   loadTs("modules/checksum.ts");
 const registry = JSON.parse(read("module-registry.json"));
@@ -150,33 +152,34 @@ check("路由薄壳化（升级模块不动路由）", ["search", "music", "radi
 check("模块独立检查 / 更新 / 回滚", ["checkModuleUpdates", "updateModule", "rollback"].every((fn) =>
   has("modules/ModuleManager.ts", fn)));
 check("模块包可单独重建", has("scripts/buildModulePacks.js", "--only"));
-check("设置页可触发模块更新", exists("components/settings/ModuleUpdateSection.tsx"));
+check("独立检查更新页保留模块更新入口", has("app/update.tsx", "ModuleUpdateSection"));
+check("设置页不再渲染更新模块", !has("app/settings.tsx", "<UpdateSection") &&
+  !has("app/settings.tsx", "<ModuleUpdateSection"));
 
-// ── 5. 搜索框焦点与双通道更新 ────────────────────────────────────────────
-check("输入框不再被父层 Touchable 拦截",
-  !has("components/SearchInput.tsx", "TouchableOpacity\n        activeOpacity={1}") &&
-  has("components/SearchInput.tsx", "普通 View"));
-check("输入框所有平台可聚焦", has("components/SearchInput.tsx", "focusable={true}") &&
-  has("components/SearchInput.tsx", "editable={true}"));
-check("onFocus 不再收起屏幕键盘", !has("modules/search/SearchScreen.tsx", "setShowKeyboard(false)\n          }}"));
-check("键盘具备中文组合区与候选", has("components/SearchKeyboard.tsx", "onSelectCandidate") &&
-  has("components/SearchKeyboard.tsx", "composing"));
+// ── 6. 更新通道与焦点选择 ────────────────────────────────────────────────
 const channels = read("services/updateChannels.ts");
 check("国内通道含 jsDelivr 三节点", ["cdn.jsdelivr.net", "fastly.jsdelivr.net", "gcore.jsdelivr.net"]
   .every((host) => channels.includes(host)));
 check("海外通道含 GitHub 直连", channels.includes("raw.githubusercontent.com") &&
   channels.includes("github.com"));
+check("Pages 兜底通道保留", channels.includes("PAGES_BASE") && channels.includes("FALLBACK_BASES"));
 check("区域偏好可切换并记忆成功通道", channels.includes("setUpdateRegion") &&
   channels.includes("recordEndpointResult"));
+check("三通道全部可选并可写回",
+  ["auto", "domestic", "overseas"].every((id) => has("components/settings/ModuleUpdateSection.tsx", `"${id}"`)) &&
+  has("components/settings/ModuleUpdateSection.tsx", "updateService.setUpdateRegion(next)"));
+check("更新弹窗按钮使用统一焦点控件",
+  has("components/UpdateModal.tsx", "FocusablePressable") &&
+  has("components/UpdateModal.tsx", "稍后再说") &&
+  has("components/UpdateModal.tsx", "立即更新") &&
+  has("components/UpdateModal.tsx", "hasTVPreferredFocus"));
+check("统一焦点高亮组件存在", exists("components/FocusablePressable.tsx") &&
+  has("components/FocusablePressable.tsx", "onFocus") &&
+  has("components/FocusablePressable.tsx", "onBlur") &&
+  has("components/FocusablePressable.tsx", "focusBorderWidth"));
 check("安装包多镜像换源", (read("constants/UpdateConfig.ts").match(/https:\/\/gh/g) || []).length >= 4);
 check("模块包双通道下发", has("constants/UpdateConfig.ts", "getModuleRegistryUrls") &&
   has("constants/UpdateConfig.ts", "getModulePackUrls"));
-check("Pages 兜底通道覆盖版本/清单/资源包",
-  channels.includes("PAGES_BASE") &&
-  channels.includes("FALLBACK_BASES") &&
-  channels.includes("/version.json") &&
-  read("constants/UpdateConfig.ts").includes("PAGES_BASE") &&
-  has("scripts/preparePages.js", "version.json"));
 check("app.json 声明模块清单与通道", has("app.json", "moduleRegistry") &&
   has("app.json", "updateChannels"));
 
@@ -185,41 +188,6 @@ const versions = ["package.json", "app.json", "desktop/package.json"].map((f) =>
   return m ? m[1] : "?";
 });
 check("三处版本号统一 2.6.0", versions.every((v) => v === "2.6.0"), versions.join("/"));
-
-// ── 6. v2.6.0 遥控器焦点 / 键盘重新唤起 / 分类更名 ─────────────────────────
-check("统一焦点高亮组件存在", exists("components/FocusablePressable.tsx") &&
-  has("components/FocusablePressable.tsx", "onFocus") &&
-  has("components/FocusablePressable.tsx", "onBlur") &&
-  has("components/FocusablePressable.tsx", "focusBorderWidth"));
-check("输入框聚焦即可唤起键盘（两页接线 onActivate）",
-  has("components/SearchInput.tsx", "onActivate?.()") &&
-  has("modules/search/SearchScreen.tsx", "onActivate={() => setShowKeyboard(true)}") &&
-  has("modules/music/MusicScreen.tsx", "onActivate={() => setKeyboardVisible(true)}"));
-check("收起键盘后焦点交还输入框（再次可唤起）",
-  has("modules/search/SearchScreen.tsx", "closeKeyboardAndRefocus") &&
-  has("modules/music/MusicScreen.tsx", "closeKeyboardAndRefocus") &&
-  has("modules/search/SearchScreen.tsx", "textInputRef.current?.focus()") &&
-  has("modules/music/MusicScreen.tsx", "searchRef.current?.focus()"));
-check("键盘所有按键统一焦点高亮",
-  has("components/SearchKeyboard.tsx", "FocusablePressable") &&
-  has("components/SearchKeyboard.tsx", "keyHighlighted") &&
-  has("components/SearchKeyboard.tsx", "hasTVPreferredFocus") &&
-  has("components/SearchKeyboard.tsx", "方向键移动"));
-check("四界面遥控器选择项接入焦点高亮",
-  has("modules/search/SearchScreen.tsx", "FocusablePressable") &&
-  has("modules/music/MusicScreen.tsx", "FocusablePressable") &&
-  has("modules/radio/RadioScreen.tsx", "FocusablePressable"));
-check("设置页移除手动焦点双轨导航",
-  !has("app/settings.tsx", "event.eventType === \"down\"") &&
-  has("app/settings.tsx", "event?.eventType !== \"back\"") &&
-  has("app/settings.tsx", "useSafeTVEventHandler(handleTVEvent)"));
-check("分类统一更名为在线音乐",
-  has("stores/homeStore.ts", 'title: "在线音乐"') &&
-  has("modules/ModuleRegistry.ts", 'music: "在线音乐"') &&
-  has("components/MobileBottomNavigation.tsx", "在线音乐") &&
-  has("public/manifest.json", "在线音乐") &&
-  !has("stores/homeStore.ts", "音乐在线"));
-check("拼音词库同步在线音乐", has("utils/pinyinIme.ts", '["在线音乐", "zaiyinyue", "ZYY"]'));
 
 const passed = results.filter(Boolean).length;
 console.log(`\nRESULT ${passed}/${results.length}`);

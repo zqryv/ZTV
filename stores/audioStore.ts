@@ -78,9 +78,8 @@ const isCustomTrack = (t: MusicTrack) => !BUILTIN_TRACKS.some((b) => b.id === t.
 const isCustomStation = (s: RadioStation) =>
   !BUILTIN_RADIO_STATIONS.some((b) => b.id === s.id) && !onlineStations.some((o) => o.id === s.id);
 
-/** 统一重建曲目列表：内置 + 在线搜索 + 自定义 */
+/** 统一重建曲目列表：在线搜索 + 用户自定义（内置曲目已清空） */
 const buildTracks = (custom: MusicTrack[]): MusicTrack[] => [
-  ...BUILTIN_TRACKS,
   ...onlineTracks,
   ...custom,
 ];
@@ -93,20 +92,19 @@ const buildPlaylists = (tracks: MusicTrack[]): MusicPlaylist[] =>
     return p;
   });
 
-/** 统一重建电台列表：内置 + 在线电台 + 自定义 */
+/** 统一重建电台列表：在线电台 + 用户自定义（内置电台已清空） */
 const buildStations = (custom: RadioStation[]): RadioStation[] => [
-  ...BUILTIN_RADIO_STATIONS,
   ...onlineStations,
   ...custom,
 ];
 
 export const useAudioStore = create<AudioState>((set, get) => ({
-  tracks: BUILTIN_TRACKS,
+  tracks: [],
   playlists: BUILTIN_PLAYLISTS,
-  stations: BUILTIN_RADIO_STATIONS,
-  currentTrackId: BUILTIN_TRACKS[0]?.id ?? null,
+  stations: [],
+  currentTrackId: null,
   currentStationId: null,
-  activePlaylistId: BUILTIN_PLAYLISTS[0]?.id ?? "playlist-all",
+  activePlaylistId: "playlist-all",
   repeatMode: "all",
   shuffle: false,
   volume: 1,

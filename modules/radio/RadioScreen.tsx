@@ -54,7 +54,6 @@ import ResponsiveHeader from "@/components/navigation/ResponsiveHeader";
 import { useAudioStore } from "@/stores/audioStore";
 import { audioPlayer, INITIAL_AUDIO_STATE, AudioPlaybackState } from "@/services/audioPlayer";
 import {
-  BUILTIN_RADIO_STATIONS,
   RADIO_CATEGORIES,
   RADIO_COUNTRIES,
   RadioStation,
@@ -119,7 +118,10 @@ export default function RadioScreen() {
   const [newCategory, setNewCategory] = useState("");
   const [newUrl, setNewUrl] = useState("");
   const [filtersOpen, setFiltersOpen] = useState(isWide);
-  const bootstrapped = useRef(false);
+  /** 添加源弹窗的三个输入框：打开弹窗后把焦点交给第一个输入框 */
+  const nameInputRef = useRef<TextInput>(null);
+  const categoryInputRef = useRef<TextInput>(null);
+  const urlInputRef = useRef<TextInput>(null);
   /** v2.5.0 离线节目 / 缓存状态（节目单来自模块资源包，可独立升级） */
   const [offlinePrograms, setOfflinePrograms] = useState<OfflineProgram[]>([]);
   const [offlineStations, setOfflineStations] = useState<RadioStation[]>([]);
@@ -169,11 +171,6 @@ export default function RadioScreen() {
     return Array.from(new Set([...base, ...extras]));
   }, [stations]);
 
-  const builtinCount = useMemo(
-    () => filtered.filter((s) => BUILTIN_RADIO_STATIONS.some((b) => b.id === s.id)).length,
-    [filtered]
-  );
-
   useEffect(() => {
     void loadCustomSources();
   }, [loadCustomSources]);
@@ -189,24 +186,6 @@ export default function RadioScreen() {
       };
     }, [])
   );
-
-  /** 首次进入静默补充在线电台；失败也无所谓——内置电台已可正常收听 */
-  useEffect(() => {
-    if (bootstrapped.current) return;
-    bootstrapped.current = true;
-    void (async () => {
-      try {
-        const results = await loadOnlineStations("全部", "全部", 40);
-        if (results.length) {
-          setOnlineStations(results);
-          setOnlineCount(results.length);
-        }
-      } catch {
-        // 静默降级：内置电台已足够
-      }
-    })();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
 
   /** 离线节目：优先播本地缓存，未缓存则联网下载后播；直播失败自动回退到已缓存节目 */
   const startStation = useCallback(
@@ -342,6 +321,12 @@ export default function RadioScreen() {
   );
   useSafeTVEventHandler(handleTVEvent);
 
+  /** 打开添加源弹窗，并把焦点交给原生 TextInput（TV 上由系统键盘 / 遥控器输入） */
+  const openAddModal = useCallback(() => {
+    setAddModalVisible(true);
+    setTimeout(() => nameInputRef.current?.focus(), 0);
+  }, []);
+
   const handleAddStation = async () => {
     const raw = newUrl.trim();
     const url = /^https?:\/\//i.test(raw) ? raw : `https://${raw}`;
@@ -367,21 +352,21 @@ export default function RadioScreen() {
     ]);
   };
 
-  /** 手动按当前地区 / 分类刷新在线目录；失败保留内置电台 */
+  /** 手动按当前地区 / 分类刷新在线目录 */
   const handleLoadOnline = useCallback(async () => {
     setOnlineLoading(true);
     setOnlineError(null);
     try {
       const results = await loadOnlineStations(country, category, 40);
       if (!results.length) {
-        setOnlineError("该筛选条件下暂无在线电台，内置电台仍可收听");
+        setOnlineError("该筛选条件下暂无在线电台");
         return;
       }
       setOnlineStations(results);
       setOnlineCount(results.length);
       Toast.show({ type: "success", text1: `已加载 ${results.length} 个在线电台` });
     } catch {
-      setOnlineError("在线目录暂时不可用，已保留内置电台，可正常收听");
+      setOnlineError("在线目录暂时不可用，请稍后重试");
     } finally {
       setOnlineLoading(false);
     }
@@ -398,8 +383,7 @@ export default function RadioScreen() {
 
   const renderStation = ({ item, index }: { item: RadioStation; index: number }) => {
     const isCurrent = item.id === currentStationId;
-    const isBuiltin = BUILTIN_RADIO_STATIONS.some((b) => b.id === item.id);
-    const isDeletable = !isBuiltin && !item.id.startsWith("online-") && !isOfflineStationId(item.id);
+    const isDeletable = !item.id.startsWith("online-") && !isOfflineStationId(item.id);
     return (
       <FocusablePressable
         style={[
@@ -431,7 +415,7 @@ export default function RadioScreen() {
             {[item.description, item.country].filter(Boolean).join(" · ")}
           </ThemedText>
           <View style={dyn.stationTagRow}>
-            <ThemedText style={dyn.stationSource}>{item.source ?? (isBuiltin ? "内置电台" : "自定义")}</ThemedText>
+            <ThemedText style={dyn.stationSource}>{item.source ?? "自定义"}</ThemedText>
             {!!item.codec && <ThemedText style={dyn.stationCodec}>{item.codec}</ThemedText>}
             {isOfflineStationId(item.id) && (
               <ThemedText style={dyn.stationCodec}>
@@ -472,17 +456,17 @@ export default function RadioScreen() {
       <View style={dyn.pageTitleText}>
         <ThemedText style={dyn.pageTitle}>收音机</ThemedText>
         <ThemedText style={dyn.pageSubtitle} numberOfLines={1}>
-          {`网络电台 · 实时收听 · 内置 ${BUILTIN_RADIO_STATIONS.length} 台 / 在线 ${onlineCount} 台`}
+          {`网络电台 · 实时收听 · 在线 ${onlineCount} 台`}
         </ThemedText>
       </View>
-      <TouchableOpacity
+      <FocusablePressable
         style={dyn.addRound}
-        onPress={() => setAddModalVisible(true)}
+        onPress={openAddModal}
         accessibilityLabel="添加电台"
-        activeOpacity={0.75}
+        focusStyle={dyn.addRoundFocused}
       >
         <Plus size={metrics.body + 6} color={Colors.brand.onAccent} />
-      </TouchableOpacity>
+      </FocusablePressable>
     </View>
   );
 
@@ -508,7 +492,7 @@ export default function RadioScreen() {
       <ThemedText style={dyn.heroDesc} numberOfLines={2}>
         {currentStation
           ? [currentStation.category, currentStation.country, currentStation.description].filter(Boolean).join(" · ")
-          : "内置电台即点即播，无需联网加载目录"}
+          : "添加自己的电台即可收听，也可联网加载在线目录"}
       </ThemedText>
 
       <View style={dyn.waveRow}>
@@ -657,7 +641,7 @@ export default function RadioScreen() {
         <ListMusic size={metrics.body + 2} color={Colors.brand.accent} />
         <ThemedText style={dyn.exploreTitle}>探索电台</ThemedText>
         <ThemedText style={dyn.exploreCount} numberOfLines={1}>
-          {`${filtered.length} 个 · 内置 ${builtinCount} · 离线 ${offlineStations.length}`}
+          {`${filtered.length} 个 · 离线 ${offlineStations.length}`}
         </ThemedText>
       </View>
       <View style={dyn.exploreActions}>
@@ -681,7 +665,7 @@ export default function RadioScreen() {
       columnWrapperStyle={numColumns > 1 ? dyn.gridRow : undefined}
       showsVerticalScrollIndicator={false}
       contentContainerStyle={dyn.listContent}
-      ListEmptyComponent={<ThemedText style={dyn.emptyText}>该筛选下暂无电台，可点右上角添加或「查看全部」</ThemedText>}
+      ListEmptyComponent={<ThemedText style={dyn.emptyText}>暂无电台，可点右上角添加或「查看全部」</ThemedText>}
     />
   );
 
@@ -699,24 +683,78 @@ export default function RadioScreen() {
         <View style={dyn.modalCard}>
           <View style={dyn.modalHeader}>
             <ThemedText style={dyn.modalTitle}>添加网络电台</ThemedText>
-            <TouchableOpacity onPress={() => setAddModalVisible(false)}>
+            <FocusablePressable
+              onPress={() => setAddModalVisible(false)}
+              accessibilityLabel="关闭添加电台弹窗"
+              focusStyle={dyn.modalIconFocused}
+            >
               <X size={18} color={Colors.text.secondary} />
-            </TouchableOpacity>
+            </FocusablePressable>
           </View>
           <ThemedText style={dyn.modalHint}>填入电台音频流地址（mp3 / aac / m3u8）</ThemedText>
-          <TextInput style={dyn.modalInput} placeholder="电台名称" placeholderTextColor="#888"
-            value={newName} onChangeText={setNewName} />
-          <TextInput style={dyn.modalInput} placeholder="分类（如：音乐 / 新闻，选填）" placeholderTextColor="#888"
-            value={newCategory} onChangeText={setNewCategory} />
+          <TextInput
+            ref={nameInputRef}
+            style={dyn.modalInput}
+            placeholder="电台名称"
+            placeholderTextColor="#888"
+            value={newName}
+            onChangeText={setNewName}
+            editable={true}
+            focusable={true}
+            showSoftInputOnFocus={true}
+            autoFocus={addModalVisible}
+            selectTextOnFocus
+            onSubmitEditing={() => categoryInputRef.current?.focus()}
+          />
+          <TextInput
+            ref={categoryInputRef}
+            style={dyn.modalInput}
+            placeholder="分类（如：音乐 / 新闻，选填）"
+            placeholderTextColor="#888"
+            value={newCategory}
+            onChangeText={setNewCategory}
+            editable={true}
+            focusable={true}
+            showSoftInputOnFocus={true}
+            onSubmitEditing={() => urlInputRef.current?.focus()}
+          />
           <View style={dyn.urlPrefixRow}>
             <ThemedText style={dyn.urlPrefix}>https://</ThemedText>
-            <TextInput style={[dyn.modalInput, dyn.urlInput]} placeholder="stream.example.com/live.mp3"
-              placeholderTextColor="#888" value={newUrl} onChangeText={setNewUrl}
-              autoCapitalize="none" autoCorrect={false} keyboardType="url" />
+            <TextInput
+              ref={urlInputRef}
+              style={[dyn.modalInput, dyn.urlInput]}
+              placeholder="stream.example.com/live.mp3"
+              placeholderTextColor="#888"
+              value={newUrl}
+              onChangeText={setNewUrl}
+              editable={true}
+              focusable={true}
+              showSoftInputOnFocus={true}
+              autoCapitalize="none"
+              autoCorrect={false}
+              keyboardType="url"
+              returnKeyType="done"
+              onSubmitEditing={() => void handleAddStation()}
+            />
           </View>
           <View style={dyn.modalActions}>
-            <StyledButton text="取消" variant="ghost" onPress={() => setAddModalVisible(false)} style={dyn.modalBtn} />
-            <StyledButton text="添加并播放" variant="primary" onPress={() => void handleAddStation()} style={dyn.modalBtn} />
+            <FocusablePressable
+              onPress={() => setAddModalVisible(false)}
+              accessibilityLabel="取消添加电台"
+              style={dyn.modalBtn}
+              focusStyle={dyn.modalBtnFocused}
+            >
+              <ThemedText style={dyn.modalBtnText}>取消</ThemedText>
+            </FocusablePressable>
+            <FocusablePressable
+              onPress={() => void handleAddStation()}
+              accessibilityLabel="保存并播放新电台"
+              style={[dyn.modalBtn, dyn.modalBtnPrimary]}
+              focusStyle={dyn.modalBtnFocused}
+              hasTVPreferredFocus
+            >
+              <ThemedText style={dyn.modalBtnPrimaryText}>添加并播放</ThemedText>
+            </FocusablePressable>
           </View>
         </View>
       </View>
@@ -764,6 +802,14 @@ const createStyles = (m: CompactMetrics, spacing: number) =>
       height: Math.max(m.minTouchTarget, m.headerHeight),
       borderRadius: m.headerHeight,
       backgroundColor: Colors.brand.accent, alignItems: "center", justifyContent: "center",
+    },
+    addRoundFocused: {
+      borderWidth: m.focusBorderWidth,
+      borderColor: Colors.brand.onAccent,
+      shadowColor: Colors.brand.accent,
+      shadowOpacity: 0.7,
+      shadowRadius: 8,
+      elevation: 6,
     },
 
     columns: { flex: 1, flexDirection: "column", minHeight: 0 },
@@ -912,6 +958,28 @@ const createStyles = (m: CompactMetrics, spacing: number) =>
       paddingHorizontal: 8, height: 42, textAlignVertical: "center",
     },
     urlInput: { flex: 1, borderTopLeftRadius: 0, borderBottomLeftRadius: 0, borderLeftWidth: 0 },
+    modalIconFocused: {
+      borderRadius: 8,
+      borderWidth: m.focusBorderWidth,
+      borderColor: Colors.brand.accent,
+      backgroundColor: "rgba(0,230,168,0.14)",
+    },
     modalActions: { flexDirection: "row", justifyContent: "flex-end", gap: 8, marginTop: 4 },
-    modalBtn: { borderRadius: 18, paddingHorizontal: 16 },
+    modalBtn: {
+      borderRadius: 18, paddingHorizontal: 16, minHeight: Math.round(m.minTouchTarget * 0.8),
+      justifyContent: "center", alignItems: "center",
+      borderWidth: 1, borderColor: Colors.surface.border,
+    },
+    modalBtnPrimary: { backgroundColor: Colors.brand.accent, borderColor: Colors.brand.accent },
+    modalBtnFocused: {
+      borderWidth: m.focusBorderWidth,
+      borderColor: Colors.brand.accent,
+      backgroundColor: "rgba(0,230,168,0.18)",
+      shadowColor: Colors.brand.accent,
+      shadowOpacity: 0.7,
+      shadowRadius: 8,
+      elevation: 6,
+    },
+    modalBtnText: { fontSize: m.body, color: Colors.text.primary },
+    modalBtnPrimaryText: { fontSize: m.body, color: Colors.brand.onAccent, fontWeight: "700" },
   });

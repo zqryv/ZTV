@@ -3,7 +3,6 @@ import { api, PlayRecord as ApiPlayRecord, Favorite as ApiFavorite } from "./api
 import { storageConfig } from "./storageConfig";
 import Logger from '@/utils/Logger';
 import {
-  DEFAULT_LIVE_SOURCES,
   LiveSourcesConfig,
   M3uSource,
   createSourceId,
@@ -325,7 +324,7 @@ export class SearchHistoryManager {
  * 负责：多源增删改、绑定关系、以及旧版单一 m3uUrl 的自动迁移。
  */
 export class LiveSourcesManager {
-  /** 读取完整配置；若没有新格式配置但存在旧 m3uUrl，则自动迁移 */
+  /** 读取完整配置；没有任何本地配置时返回空列表，不再注入内置源 */
   static async get(): Promise<LiveSourcesConfig> {
     try {
       const data = await AsyncStorage.getItem(STORAGE_KEYS.LIVE_SOURCES);
@@ -333,10 +332,9 @@ export class LiveSourcesManager {
         return normalizeLiveSourcesConfig(JSON.parse(data));
       }
     } catch (error) {
-      logger.info("Failed to get live sources, will try migration:", error);
+      logger.info("Failed to get live sources:", error);
     }
-    // 没有新格式配置，尝试从旧版单一 m3uUrl 迁移
-    return this.migrateLegacyM3uUrl();
+    return normalizeLiveSourcesConfig(null);
   }
 
   /** 保存完整配置 */
@@ -348,39 +346,11 @@ export class LiveSourcesManager {
   }
 
   /**
-   * 旧版迁移：把 AppSettings.m3uUrl 转成一个默认源，并同时绑定到 TV / MUSIC 槽位。
-   * 迁移成功后写回新格式，旧字段保留（不删除）以防回滚。
+   * 兼容旧调用方：不再从 m3uUrl 或任何默认配置回填直播源。
+   * 首次启动与迁移路径统一返回空配置，避免内置源被重新生成。
    */
   static async migrateLegacyM3uUrl(): Promise<LiveSourcesConfig> {
-    try {
-      const legacyData = await AsyncStorage.getItem(STORAGE_KEYS.SETTINGS);
-      const legacyUrl: string = legacyData ? JSON.parse(legacyData)?.m3uUrl || "" : "";
-      if (legacyUrl.trim()) {
-        const source: M3uSource = {
-          id: createSourceId(),
-          name: "默认直播源",
-          url: legacyUrl.trim(),
-          createdAt: Date.now(),
-        };
-        const migrated: LiveSourcesConfig = {
-          version: 1,
-          sources: [source],
-          bindings: { tv: source.id, mtv: source.id },
-        };
-        await this.save(migrated);
-        logger.info("Migrated legacy m3uUrl into live sources");
-        return migrated;
-      }
-    } catch (error) {
-      logger.info("Failed to migrate legacy m3uUrl:", error);
-    }
-    // 没有旧配置：首次启动时落库内置默认源，之后用户可自由增删改。
-    try {
-      await this.save(DEFAULT_LIVE_SOURCES);
-    } catch (error) {
-      logger.info("Failed to persist default live sources:", error);
-    }
-    return DEFAULT_LIVE_SOURCES;
+    return normalizeLiveSourcesConfig(null);
   }
 
   static async add(name: string, url: string): Promise<LiveSourcesConfig> {

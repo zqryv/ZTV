@@ -40,8 +40,8 @@
       "title": "收音机",
       "entry": "modules/radio/RadioScreen",
       "pack": "module-packs/radio.json",
-      "checksum": "4af00fbffaae37cd",
-      "size": 5218,
+      "checksum": "7a0e445c0c429f2a",
+      "size": 264,
       "changelog": [
         "离线节目单",
         "预缓存与断网回退播放",
