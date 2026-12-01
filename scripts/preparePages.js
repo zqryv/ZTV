@@ -57,7 +57,7 @@ writeFile("404.html", html);
 writeFile(".nojekyll", "");
 
 // 显式路由入口：让 /ZTV/search 等深链直接返回 200，而不是靠 404.html 兜底
-const ROUTES = ["search", "music", "radio", "live", "play", "detail", "favorites", "settings"];
+const ROUTES = ["search", "music", "radio", "live", "play", "detail", "favorites", "settings", "update"];
 for (const route of ROUTES) {
   const routeDir = path.join(root, route);
   fs.mkdirSync(routeDir, { recursive: true });
