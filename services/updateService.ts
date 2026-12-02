@@ -13,6 +13,7 @@ import {
 } from "../constants/UpdateConfig";
 import { DeviceUtils } from "@/utils/DeviceUtils";
 import Logger from "@/utils/Logger";
+import { getLocalBuildId } from "@/constants/BuildInfo";
 import {
   getReleaseAssetUrls,
   getUpdateRegion,
@@ -35,6 +36,18 @@ export interface VersionInfo {
   target: UpdateTarget;
   inAppInstall: boolean;
   source: "github-api" | "package-json";
+  /** 远端构建指纹：版本号不变但源码/数据有改动时靠它识别更新 */
+  buildId: string;
+  /** 远端构建时间（仅用于展示，不参与判定） */
+  builtAt: string;
+}
+
+/** build-info.json 的结构 */
+interface RemoteBuildInfo {
+  buildId?: string;
+  version?: string;
+  appVersion?: string;
+  builtAt?: string;
 }
 
 interface GithubReleaseAsset {
@@ -161,7 +174,7 @@ class UpdateService {
     );
   }
 
-  private fromRelease(release: GithubRelease, target: UpdateTarget): VersionInfo {
+  private fromRelease(release: GithubRelease, target: UpdateTarget, buildId = "", builtAt = ""): VersionInfo {
     const version = this.normalizeVersion(release.tag_name);
     if (!version) throw new Error(`无法识别版本号 ${release.tag_name}`);
     const asset = this.pickAsset(release.assets ?? [], target, version);
@@ -175,10 +188,12 @@ class UpdateService {
       target,
       inAppInstall,
       source: "github-api",
+      buildId,
+      builtAt,
     };
   }
 
-  private fromPackage(pkg: { version?: string }, target: UpdateTarget): VersionInfo {
+  private fromPackage(pkg: { version?: string }, target: UpdateTarget, buildId = "", builtAt = ""): VersionInfo {
     const version = this.normalizeVersion(pkg.version ?? "");
     if (!version) throw new Error("package.json 中没有有效版本号");
     return {
@@ -190,6 +205,8 @@ class UpdateService {
       target,
       inAppInstall: IN_APP_INSTALL_TARGETS.includes(target),
       source: "package-json",
+      buildId,
+      builtAt,
     };
   }
 
@@ -216,10 +233,36 @@ class UpdateService {
     return this.inFlight;
   }
 
+  /**
+   * 取远端构建清单（build-info.json）。
+   *
+   * 这是「版本号不变也能感知更新」的关键：清单里的 buildId 由源码/数据内容算出，
+   * 任何改动都会让它变化。全部端点失败时返回 null，此时判定退回版本号比较，
+   * 保证更新功能不会因单一清单缺失而整体失效。
+   */
+  private async fetchRemoteBuildInfo(timeoutMs: number): Promise<RemoteBuildInfo | null> {
+    const urls = UPDATE_CONFIG.getBuildInfoUrls();
+    try {
+      return await firstFulfilled<RemoteBuildInfo>(
+        urls.map((url) =>
+          swallowRejection(
+            this.fetchJson<RemoteBuildInfo>(url, timeoutMs, { Accept: "application/json" }),
+          ),
+        ),
+      );
+    } catch (error) {
+      logger.debug("build-info unavailable, fallback to version compare", error);
+      return null;
+    }
+  }
+
   private async raceVersionInfo(): Promise<VersionInfo> {
     const target = this.detectTarget();
     const controller = new AbortController();
     const timeout = UPDATE_CONFIG.CHECK_TIMEOUT_MS;
+
+    // 构建清单与版本清单并行，避免拖慢检查速度
+    const buildInfoPromise = swallowRejection(this.fetchRemoteBuildInfo(timeout));
 
     const apiPromise = swallowRejection(
       this.fetchJson<GithubRelease>(
@@ -227,7 +270,10 @@ class UpdateService {
         timeout,
         {},
         controller.signal,
-      ).then((release) => this.fromRelease(release, target)),
+      ).then(async (release) => {
+        const build = await buildInfoPromise.catch(() => null);
+        return this.fromRelease(release, target, build?.buildId ?? "", build?.builtAt ?? "");
+      }),
     );
 
     // v2.5.0：按用户所在网络优选国内 / 海外通道，再与原有镜像合并去重；
@@ -240,7 +286,10 @@ class UpdateService {
     const mirrorPromises = mirrorUrls.map((url) =>
       swallowRejection(
         this.fetchJson<{ version?: string }>(url, timeout, { Accept: "application/json" }, controller.signal).then(
-          (pkg) => this.fromPackage(pkg, target),
+          async (pkg) => {
+            const build = await buildInfoPromise.catch(() => null);
+            return this.fromPackage(pkg, target, build?.buildId ?? "", build?.builtAt ?? "");
+          },
         ),
       ),
     );
@@ -515,8 +564,33 @@ class UpdateService {
     return currentVersion;
   }
 
-  isUpdateAvailable(remoteVersion: string): boolean {
-    return !!remoteVersion && this.compareVersions(remoteVersion, currentVersion) > 0;
+  /** 当前安装包的构建指纹（旧包可能为空） */
+  getCurrentBuildId(): string {
+    return getLocalBuildId();
+  }
+
+  /**
+   * 判断是否有可用更新。
+   *
+   * 判定顺序：
+   *  1) 远端版本号更高 → 有更新（常规发版）；
+   *  2) 版本号相同、但远端 buildId 与本机不同 → 有更新（版本号未变但源码/数据已改）；
+   *  3) 其余情况 → 无更新。
+   *
+   * 本机没有 buildId（旧版本安装包）时只走第 1 条，行为与历史版本一致，
+   * 不会误报「永远有更新」。
+   */
+  isUpdateAvailable(remoteVersion: string, remoteBuildId = ""): boolean {
+    if (!remoteVersion) return false;
+    const cmp = this.compareVersions(remoteVersion, currentVersion);
+    if (cmp > 0) return true;
+    if (cmp < 0) return false;
+
+    const localBuildId = getLocalBuildId();
+    const remote = String(remoteBuildId ?? "").trim();
+    // 任何一侧缺失指纹都不做比对，避免旧包被反复提示更新
+    if (!localBuildId || !remote) return false;
+    return localBuildId !== remote;
   }
 
   // ── v2.5.0 模块级独立更新：不下载整包 App，不影响其它模块 ──────────────

@@ -74,6 +74,17 @@ writeFile("version.json", JSON.stringify({
   updatedAt: new Date().toISOString(),
 }, null, 2) + "\n");
 
+// v2.6.1：把构建指纹发布到站点。
+// 版本号不再递增，客户端靠 build-info.json 的 buildId 判断「远端是否换了新构建」，
+// 因此这是「版本号不变也能感知更新」的核心端点，必须与站点同批发布。
+const buildInfoSrc = path.join(projectRoot, "build-info.json");
+if (fs.existsSync(buildInfoSrc)) {
+  fs.copyFileSync(buildInfoSrc, path.join(root, "build-info.json"));
+  console.log("[preparePages] build-info.json 已发布到站点");
+} else {
+  console.warn("[preparePages] 警告：根目录缺少 build-info.json，客户端将退回只比版本号");
+}
+
 // v2.5.0：把模块清单与资源包一并发布到站点，便于查看与外部系统集成
 const registrySrc = path.join(projectRoot, "module-registry.json");
 if (fs.existsSync(registrySrc)) {

@@ -1,19 +1,45 @@
 # ZTV 部署与发布指南（v2.6.0）
 
+## 0. 版本号策略：永远不用手动改版本号
+
+自本版起，**`package.json` 的版本号保持不变**，改用「构建指纹」驱动更新：
+
+- `scripts/writeBuildInfo.js` 对参与运行的源码 / 数据 / 资源做 FNV-1a 内容哈希，产出 `build-info.json`（含 `buildId`）。
+- 客户端把 `buildId` 编译进安装包，运行时与远端 `build-info.json` 比对：**版本号相同但 buildId 不同 = 有新版本**。
+- 换行做了归一化（CRLF→LF），因此 Windows 本地与 Linux CI 会算出同一个 buildId。
+
+**你只需要正常提交代码**，其余全自动：
+
+| 你的动作 | 自动发生的事 |
+| --- | --- |
+| 提交源码/数据到 `main` | `auto-tag.yml` 建 `v2.6.0-N` 标签 → `release.yml` 重打包 |
+| 同上 | `pages.yml` 重建 Web 站点并发布新的 `build-info.json` |
+| 用户打开 App | 自动比对 buildId，不一致即弹更新提示 |
+
+> 纯文档（`docs/`、`README.md`、`DEPLOY.md`）与校验脚本改动**不会**触发发版，避免无意义构建。
+
 ## 1. 仓库与分支
 
 - 仓库：`https://github.com/zqryv/ZTV`，主分支 `main`。
-- 应用内「检查更新」读取 `constants/UpdateConfig.ts` 的 `GITHUB_OWNER` / `GITHUB_REPO`（当前为 `zqryv/ZTV`），优先请求 GitHub Releases API，失败时并发竞速回退 raw / jsDelivr 镜像。
-- 提交 `main` 且 `package.json` 变更时，`.github/workflows/auto-tag.yml` 自动创建 `v{version}` 标签。该标签由 `GITHUB_TOKEN` 创建，不会级联触发发版工作流，因此需要用有 `repo` 权限的 PAT 手动 `workflow_dispatch` 触发 `release.yml`。
+- 应用内「检查更新」读取 `constants/UpdateConfig.ts` 的 `GITHUB_OWNER` / `GITHUB_REPO`（当前为 `zqryv/ZTV`），优先请求 GitHub Releases API，失败时并发竞速回退 raw / jsDelivr / Pages 镜像。
+- 构建清单端点由 `UPDATE_CONFIG.getBuildInfoUrls()` 提供，与版本清单同源（jsDelivr 三节点 + ghproxy + raw + Pages）。
 
 ## 2. 发布流程
 
+正常开发只需提交并推送：
+
 ```bash
 cd ZTV
-git add -A && git commit -m "feat: v2.6.0 搜索与遥控器交互修复"
+node scripts/writeBuildInfo.js   # 本地更新指纹（CI 也会自动重算）
+git add -A && git commit -m "fix: 描述本次改动"
 git push origin main
+```
 
-# 手动触发全平台 Release（auto-tag 已自动建好 tag）
+推送后 `auto-tag.yml` 会自动创建 `v2.6.0-{N}` 标签并发版；产物统一发布/覆盖到固定的 `v2.6.0` Release，因此**客户端下载地址保持稳定**。
+
+如需手动发版（例如只想重建安装包）：
+
+```bash
 curl -X POST \
   -H "Authorization: Bearer <PAT>" \
   -H "Accept: application/vnd.github+json" \
@@ -21,7 +47,11 @@ curl -X POST \
   -d '{"ref":"main"}'
 ```
 
-在 **Actions** 页查看 `ZTV Release (all platforms)`；全部 job 成功后，**Releases** 页自动发布 `v2.6.0`。
+## 2.1 为什么用「版本号-N」而不改版本号
+
+- 已安装的老包只会认「远端版本号 > 本机版本号」，若远端版本号不动，老包永远收不到提示；
+- 因此 tag 用 `v2.6.0-1`、`v2.6.0-2` 递增，既保证每次都能真正触发一轮构建，又**不需要改 `package.json`**；
+- 产物名与 Release 仍固定为 `v2.6.0`，用户看到的版本号始终不变。
 
 ## 3. Release 产物（7 个）
 

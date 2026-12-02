@@ -134,6 +134,25 @@ export const UPDATE_CONFIG = {
     return VERSION_MIRROR_BUILDERS.map((build) => build());
   },
 
+  /**
+   * 构建清单候选地址。
+   *
+   * 更新判定不再只看版本号：只要源码 / 数据有改动，build-info.json 里的
+   * buildId 就会变化。这些端点与版本清单同源，同样带时间戳绕开 CDN 缓存。
+   */
+  getBuildInfoUrls(): string[] {
+    const stamp = Date.now();
+    const file = "build-info.json";
+    return [
+      `https://cdn.jsdelivr.net/gh/${GITHUB_OWNER}/${GITHUB_REPO}@main/${file}?t=${stamp}`,
+      `https://fastly.jsdelivr.net/gh/${GITHUB_OWNER}/${GITHUB_REPO}@main/${file}?t=${stamp}`,
+      `https://gcore.jsdelivr.net/gh/${GITHUB_OWNER}/${GITHUB_REPO}@main/${file}?t=${stamp}`,
+      `https://ghproxy.net/${GITHUB_RAW_BASE}/main/${file}?t=${stamp}`,
+      `${GITHUB_RAW_BASE}/main/${file}?t=${stamp}`,
+      `${PAGES_BASE}/${file}?t=${stamp}`,
+    ];
+  },
+
   /** 兼容旧调用方：返回一组静态镜像地址 */
   GITHUB_RAW_URLS: VERSION_MIRROR_BUILDERS.map((build) => build()),
 

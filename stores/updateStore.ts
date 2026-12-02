@@ -27,6 +27,14 @@ interface UpdateState {
   skipVersion: string | null;
   showUpdateModal: boolean;
   isLatestVersion: boolean;
+  /** 本机安装包的构建指纹（旧包为空） */
+  currentBuildId: string;
+  /** 远端构建指纹：版本号不变时靠它识别更新 */
+  remoteBuildId: string;
+  /** 远端构建时间，仅用于展示 */
+  remoteBuiltAt: string;
+  /** 已提示过的构建：同一构建只自动弹一次，避免每次启动都打扰 */
+  notifiedBuildId: string | null;
   /** AsyncStorage 中的上次检查时间是否已读入，避免启动时用 0 触发一次无效检查 */
   initialized: boolean;
 
@@ -43,6 +51,8 @@ interface UpdateState {
 const STORAGE_KEYS = {
   LAST_CHECK_TIME: "update_last_check_time",
   SKIP_VERSION: "update_skip_version",
+  /** 已提示过的构建指纹 */
+  NOTIFIED_BUILD: "update_notified_build",
 };
 
 export const useUpdateStore = create<UpdateState>((set, get) => ({
@@ -64,6 +74,10 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
   skipVersion: null,
   showUpdateModal: false,
   isLatestVersion: false,
+  currentBuildId: updateService.getCurrentBuildId(),
+  remoteBuildId: "",
+  remoteBuiltAt: "",
+  notifiedBuildId: null,
   initialized: false,
 
   checkForUpdate: async (silent = false) => {
@@ -71,14 +85,30 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
     set({ checking: true, error: null, isLatestVersion: false });
 
     try {
-      const skipVersion = await AsyncStorage.getItem(STORAGE_KEYS.SKIP_VERSION);
+      const [skipVersion, notifiedBuildId] = await Promise.all([
+        AsyncStorage.getItem(STORAGE_KEYS.SKIP_VERSION),
+        AsyncStorage.getItem(STORAGE_KEYS.NOTIFIED_BUILD),
+      ]);
       // 自动静默检查复用 5 分钟缓存；用户手动点「检查更新」强制走网络
       const info = await updateService.checkVersion(!silent);
-      const updateAvailable = updateService.isUpdateAvailable(info.version);
+      // 版本号相同但构建指纹不同，同样算「有新版本」
+      const updateAvailable = updateService.isUpdateAvailable(info.version, info.buildId);
       const now = Date.now();
+
+      // 用于去重的「本次更新标识」：优先构建指纹，缺失时退回版本号，
+      // 保证旧包（无 buildId）也不会每次启动都重复提示。
+      const updateKey = info.buildId || info.version;
+      const skipped = skipVersion === info.version || skipVersion === updateKey;
+      const alreadyNotified = !!notifiedBuildId && notifiedBuildId === updateKey;
+
+      // 关键修复：静默检查发现更新时也要弹窗，否则用户永远收不到提示。
+      // 但同一构建只自动弹一次（手动检查不受此限制）。
+      const shouldShow = updateAvailable && !skipped && (!silent || !alreadyNotified);
 
       set({
         remoteVersion: info.version,
+        remoteBuildId: info.buildId,
+        remoteBuiltAt: info.builtAt,
         downloadUrl: info.downloadUrl,
         releasePageUrl: info.releasePageUrl,
         assetName: info.assetName,
@@ -89,10 +119,13 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
         skipVersion,
         lastCheckTime: now,
         isLatestVersion: !updateAvailable,
-        showUpdateModal: updateAvailable && info.version !== skipVersion && !silent,
+        showUpdateModal: shouldShow,
       });
 
       await AsyncStorage.setItem(STORAGE_KEYS.LAST_CHECK_TIME, now.toString());
+      if (shouldShow) {
+        await AsyncStorage.setItem(STORAGE_KEYS.NOTIFIED_BUILD, updateKey);
+      }
 
       if (!silent && !updateAvailable) {
         Toast.show({
@@ -102,7 +135,7 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
           visibilityTime: 2500,
         });
       }
-      if (!silent && updateAvailable && info.version === skipVersion) {
+      if (!silent && updateAvailable && skipped) {
         Toast.show({
           type: "info",
           text1: "发现新版本",
@@ -195,10 +228,13 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
   setShowUpdateModal: (show) => set({ showUpdateModal: show }),
 
   skipThisVersion: async () => {
-    const { remoteVersion } = get();
+    const { remoteVersion, remoteBuildId } = get();
     if (!remoteVersion) return;
-    await AsyncStorage.setItem(STORAGE_KEYS.SKIP_VERSION, remoteVersion);
-    set({ skipVersion: remoteVersion, showUpdateModal: false });
+    // 跳过「这一个构建」，而不是跳过整个版本号：
+    // 后续同一版本号的新构建仍会正常提示。
+    const key = remoteBuildId || remoteVersion;
+    await AsyncStorage.setItem(STORAGE_KEYS.SKIP_VERSION, key);
+    set({ skipVersion: key, showUpdateModal: false });
   },
 
   reset: () =>
@@ -210,16 +246,22 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
       error: null,
       showUpdateModal: false,
       isLatestVersion: false,
+      remoteBuildId: "",
+      remoteBuiltAt: "",
     }),
 }));
 
 export const initUpdateStore = async () => {
   try {
-    const lastCheckTime = await AsyncStorage.getItem(STORAGE_KEYS.LAST_CHECK_TIME);
-    const skipVersion = await AsyncStorage.getItem(STORAGE_KEYS.SKIP_VERSION);
+    const [lastCheckTime, skipVersion, notifiedBuildId] = await Promise.all([
+      AsyncStorage.getItem(STORAGE_KEYS.LAST_CHECK_TIME),
+      AsyncStorage.getItem(STORAGE_KEYS.SKIP_VERSION),
+      AsyncStorage.getItem(STORAGE_KEYS.NOTIFIED_BUILD),
+    ]);
     useUpdateStore.setState({
       lastCheckTime: lastCheckTime ? parseInt(lastCheckTime, 10) : 0,
       skipVersion: skipVersion || null,
+      notifiedBuildId: notifiedBuildId || null,
       initialized: true,
     });
   } catch (error) {

@@ -89,6 +89,20 @@ check("下载停滞检测与完整性校验", has("services/updateService.ts", "
   has("services/updateService.ts", "MIN_ASSET_BYTES"));
 check("断点续传 resumeData", has("services/updateService.ts", "resumeData") &&
   has("services/updateService.ts", "pauseAsync"));
+check("版本号不变也能感知更新（构建指纹）", has("services/updateService.ts", "isUpdateAvailable(remoteVersion: string, remoteBuildId") &&
+  has("services/updateService.ts", "getLocalBuildId()") &&
+  has("constants/UpdateConfig.ts", "getBuildInfoUrls") &&
+  has("constants/BuildInfo.ts", "getLocalBuildId"));
+check("构建指纹生成脚本", has("scripts/writeBuildInfo.js", "hashBytes") &&
+  has("scripts/writeBuildInfo.js", "buildId") &&
+  has("scripts/writeBuildInfo.js", "--check"));
+check("静默检查发现更新也会弹窗", has("stores/updateStore.ts", "shouldShow") &&
+  has("stores/updateStore.ts", "!silent || !alreadyNotified"));
+check("跳过按构建指纹记忆", has("stores/updateStore.ts", "NOTIFIED_BUILD") &&
+  has("stores/updateStore.ts", "remoteBuildId || remoteVersion"));
+check("发布链路内置指纹", has(".github/workflows/release.yml", "writeBuildInfo.js") &&
+  has(".github/workflows/pages.yml", "writeBuildInfo.js") &&
+  has("scripts/preparePages.js", "build-info.json"));
 check("在线音源并发检索", has("services/onlineMusic.ts", "Promise.all(requests)") &&
   has("services/onlineMusic.ts", "firstValid"));
 

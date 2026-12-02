@@ -12,10 +12,16 @@ on:
       - 'public/**'
       - 'services/**'
       - 'stores/**'
+      - 'modules/**'
+      - 'module-packs/**'
+      - 'module-registry.json'
+      - 'assets/**'
       - 'app.json'
       - 'package.json'
       - 'yarn.lock'
+      - 'build-info.json'
       - 'scripts/preparePages.js'
+      - 'scripts/writeBuildInfo.js'
       - '.github/workflows/pages.yml'
   workflow_dispatch:
 
@@ -43,6 +49,24 @@ jobs:
 
       - name: Install dependencies
         run: yarn install --frozen-lockfile --network-timeout 600000
+
+      - name: Generate build fingerprint
+        # 版本号保持不变，靠内容指纹（build-info.json）驱动客户端更新提示；
+        # 每次部署都按当次源码/数据重新计算，保证站点与包内指纹同源。
+        run: node scripts/writeBuildInfo.js
+
+      - name: Verify fingerprint is reproducible
+        # 防御：同一份源码必须算出同一个 buildId（跨平台/跨机器一致），
+        # 若这里不一致说明哈希实现引入了不稳定因素，必须立即发现。
+        run: |
+          FIRST=$(node scripts/writeBuildInfo.js --print)
+          node scripts/writeBuildInfo.js >/dev/null
+          SECOND=$(node scripts/writeBuildInfo.js --print)
+          echo "first=$FIRST second=$SECOND"
+          if [ "$FIRST" != "$SECOND" ]; then
+            echo "构建指纹不可复现，请检查 scripts/writeBuildInfo.js" >&2
+            exit 1
+          fi
 
       - name: Set Pages base url
         # 只在 Pages 构建时临时注入，仓库文件保持无前缀，

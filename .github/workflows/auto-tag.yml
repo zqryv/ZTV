@@ -1,38 +1,93 @@
-name: Bootstrap version tag
+name: Auto release on source change
 
-# 当 main 上的 package.json 版本号变更时自动创建对应的 v* tag，
-# 由 release.yml 接管后续多平台构建与 Release 发布。
-# 这样通过 GitHub API / 网页提交代码也能完成发版，无需本地 git push tag。
+# 版本号保持不变时也要能发新版。
+#
+# 触发条件：main 上有源码 / 数据 / 资源改动（纯文档与校验脚本改动会被跳过）。
+# 做法：创建一个「v{版本号}-{序号}」的 tag（如 v2.6.0-1、v2.6.0-2）来触发
+# release.yml 重新构建；release.yml 会把产物发布/覆盖到 v{版本号} 这个固定
+# Release 上，因此客户端的下载地址始终稳定，不需要跟着 tag 变。
+#
+# 为什么不用「同名 tag 覆盖」：tag 已存在时不会有 push 事件，无法触发构建；
+# 用递增序号既保留了「版本号不变」的诉求，又能每次都真正跑一轮构建。
 on:
   push:
     branches: [main]
     paths:
-      - "package.json"
+      - 'app/**'
+      - 'components/**'
+      - 'constants/**'
+      - 'hooks/**'
+      - 'utils/**'
+      - 'public/**'
+      - 'services/**'
+      - 'stores/**'
+      - 'modules/**'
+      - 'module-packs/**'
+      - 'module-registry.json'
+      - 'assets/**'
+      - 'app.json'
+      - 'package.json'
+  workflow_dispatch:
 
 permissions:
   contents: write
 
+concurrency:
+  group: auto-release
+  cancel-in-progress: false
+
 jobs:
   tag:
-    name: Create v{version} tag
+    name: Create v{version}-N tag
     runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.mk.outputs.tag }}
+      skipped: ${{ steps.guard.outputs.skip }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - name: Create tag if missing
+
+      - name: Skip docs-only changes
+        id: guard
+        run: |
+          CHANGED=$(git diff --name-only HEAD~1 HEAD 2>/dev/null || echo "")
+          echo "changed:"; echo "$CHANGED"
+          if [ -z "$CHANGED" ]; then
+            echo "skip=false" >> $GITHUB_OUTPUT
+            exit 0
+          fi
+          # 只要有任何一个非文档/非校验脚本文件变化，就发版
+          if echo "$CHANGED" | grep -qvE '^(docs/|README\.md|DEPLOY\.md|\.github/|scripts/verify)'; then
+            echo "skip=false" >> $GITHUB_OUTPUT
+          else
+            echo "skip=true" >> $GITHUB_OUTPUT
+            echo "仅文档或校验脚本改动，跳过发版"
+          fi
+
+      - name: Create tag
+        id: mk
+        if: steps.guard.outputs.skip == 'false'
         run: |
           VERSION=$(node -p "require('./package.json').version")
           if [ -z "$VERSION" ]; then
             echo "No version found in package.json" >&2
             exit 1
           fi
-          if git rev-parse "refs/tags/v$VERSION" >/dev/null 2>&1; then
-            echo "Tag v$VERSION already exists, skip."
-            exit 0
+          echo "base version: $VERSION"
+          BASE="v$VERSION"
+          if ! git rev-parse "refs/tags/$BASE" >/dev/null 2>&1; then
+            TAG="$BASE"
+          else
+            N=1
+            while git rev-parse "refs/tags/${BASE}-${N}" >/dev/null 2>&1; do
+              N=$((N + 1))
+            done
+            TAG="${BASE}-${N}"
           fi
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git tag "v$VERSION"
-          git push origin "v$VERSION"
-          echo "Created tag v$VERSION"
+          git tag "$TAG"
+          git push origin "$TAG"
+          echo "tag=$TAG" >> $GITHUB_OUTPUT
+          echo "Created tag $TAG"

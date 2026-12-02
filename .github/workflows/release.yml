@@ -1,11 +1,10 @@
 name: ZTV Release (all platforms)
 
 # 手动触发或推送 v* 标签时构建各平台安装包，并发布到 GitHub Release。
-# 产物：Android TV / Android 手机 / Windows / Ubuntu / macOS(.dmg) / iOS Xcode 工程 /
-#       鸿蒙 NEXT 可安装 Web 包（PWA）。
-# iOS 真机 IPA 需 Apple 签名：配置 EXPO_TOKEN + APPLE_ID/ASC_API_KEY 后，
-# 下方的 ios-ipa job 会自动构建；未配置时该 job 跳过，仍交付 iOS 工程源码。
-# 部署到自己的仓库后，UpdateConfig.ts 中的仓库地址需与之保持一致。
+#
+# 版本号保持不变：同一版本号重复发版时 tag 形如 v2.6.0-1 / v2.6.0-2，
+# 但产物名与 Release 仍固定在 v2.6.0，下载地址保持稳定。
+# 客户端判断更新不再只看版本号，而是比对包内 build-info.json 的 buildId。
 on:
   push:
     tags:
@@ -42,6 +41,9 @@ jobs:
           java-version: "17"
       - name: Install dependencies
         run: yarn install --frozen-lockfile
+      - name: Generate build fingerprint
+        # 关键：在打包前写入指纹，使安装包内置的 buildId 与本次源码一致
+        run: node scripts/writeBuildInfo.js
       - name: Prebuild (TV)
         run: yarn prebuild
       - name: Build release APK
@@ -72,6 +74,8 @@ jobs:
           java-version: "17"
       - name: Install dependencies
         run: yarn install --frozen-lockfile
+      - name: Generate build fingerprint
+        run: node scripts/writeBuildInfo.js
       - name: Prebuild (mobile) — 不设置 EXPO_TV，生成普通 Android 工程
         run: |
           npx expo prebuild --platform android --clean
@@ -118,6 +122,8 @@ jobs:
           cache: yarn
       - name: Install app dependencies
         run: yarn install --frozen-lockfile
+      - name: Generate build fingerprint
+        run: node scripts/writeBuildInfo.js
       - name: Export web bundle
         run: npx expo export --platform web --output-dir desktop/web-build
       - name: Install desktop build dependencies
@@ -143,6 +149,8 @@ jobs:
           cache: yarn
       - name: Install dependencies
         run: yarn install --frozen-lockfile
+      - name: Generate build fingerprint
+        run: node scripts/writeBuildInfo.js
       - name: Export web bundle (含 manifest.json，含折叠屏/鸿蒙适配)
         run: npx expo export --platform web --output-dir harmony-web-build
       - name: Package web bundle
@@ -233,10 +241,13 @@ jobs:
           path: artifacts
           merge-multiple: true
       - name: Create Release
+        # tag_name 固定用 v{版本号}：即使本次由 v2.6.0-3 之类的序号 tag 触发，
+        # 产物也统一发布/覆盖到 v2.6.0 这个 Release 上，客户端下载地址因此保持稳定。
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ needs.version.outputs.version }}
           name: ZTV v${{ needs.version.outputs.version }}
+          overwrite: true
           body: |
             ZTV v${{ needs.version.outputs.version }}
 

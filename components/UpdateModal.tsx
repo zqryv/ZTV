@@ -28,6 +28,8 @@ export function UpdateModal() {
     target,
     releaseNotes,
     downloadedPath,
+    currentBuildId,
+    remoteBuildId,
   } = useUpdateStore();
 
   async function handleUpdate() {
@@ -69,6 +71,13 @@ export function UpdateModal() {
             <ThemedText style={styles.arrow}>→</ThemedText>
             <ThemedText style={[styles.versionText, styles.newVersion]}>新版本: v{remoteVersion}</ThemedText>
           </View>
+
+          {/* 版本号一致但构建指纹不同（代码/数据已更新）时，明确告知用户原因 */}
+          {remoteBuildId && remoteBuildId !== currentBuildId && remoteVersion === currentVersion && (
+            <ThemedText style={styles.targetText}>
+              版本号未变，但内容已更新（构建 {remoteBuildId.slice(0, 8)}）
+            </ThemedText>
+          )}
 
           <ThemedText style={styles.targetText}>
             当前设备：{TARGET_LABELS[target]}

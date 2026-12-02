@@ -35,6 +35,9 @@ export default function UpdateScreen() {
     isLatestVersion,
     checkForUpdate,
     setShowUpdateModal,
+    currentBuildId,
+    remoteBuildId,
+    remoteBuiltAt,
   } = useUpdateStore();
 
   useSafeTVEventHandler(useCallback((event: any) => {
@@ -55,6 +58,13 @@ export default function UpdateScreen() {
         {!!remoteVersion && (
           <ThemedText style={styles.row}>{`检测结果：v${remoteVersion}${updateAvailable ? "（可更新）" : ""}`}</ThemedText>
         )}
+        {/* 构建号：版本号不变时，用户靠它判断远端确实换了新构建 */}
+        {!!currentBuildId && (
+          <ThemedText style={styles.buildRow}>
+            {`本机构建：${currentBuildId.slice(0, 8)}${remoteBuildId && remoteBuildId !== currentBuildId ? ` → 远端 ${remoteBuildId.slice(0, 8)}` : ""}`}
+          </ThemedText>
+        )}
+        {!!remoteBuiltAt && <ThemedText style={styles.buildRow}>{`远端构建时间：${remoteBuiltAt}`}</ThemedText>}
         {isLatestVersion && !!remoteVersion && <ThemedText style={styles.ok}>已是最新版本</ThemedText>}
         {!!error && <ThemedText style={styles.error}>{error}</ThemedText>}
 
@@ -112,6 +122,7 @@ const styles = StyleSheet.create({
   },
   title: { fontSize: 20, fontWeight: "700", color: Colors.text.primary },
   row: { fontSize: 14, color: Colors.text.secondary },
+  buildRow: { fontSize: 12, color: Colors.text.tertiary },
   ok: { fontSize: 14, color: Colors.brand.accent },
   error: { fontSize: 14, color: "#ff6b6b" },
   actions: { flexDirection: "row", flexWrap: "wrap", gap: 10, marginTop: 8 },
