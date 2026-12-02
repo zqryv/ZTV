@@ -31,6 +31,7 @@ on:
 
 permissions:
   contents: write
+  actions: write
 
 concurrency:
   group: auto-release
@@ -91,3 +92,18 @@ jobs:
           git push origin "$TAG"
           echo "tag=$TAG" >> $GITHUB_OUTPUT
           echo "Created tag $TAG"
+
+      # 关键：GITHUB_TOKEN 推送 tag 不会级联触发 release.yml（GitHub 防递归限制）。
+      # 直接调用 dispatch 接口显式触发发版，否则「自动发版」实际上不会跑。
+      - name: Trigger release build
+        if: steps.guard.outputs.skip == 'false'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "Triggering release.yml for tag ${{ steps.mk.outputs.tag }}"
+          gh api \
+            --method POST \
+            -H "Accept: application/vnd.github+json" \
+            "/repos/${{ github.repository }}/actions/workflows/release.yml/dispatches" \
+            -f ref=main
+          echo "release.yml dispatched"
