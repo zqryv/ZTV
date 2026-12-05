@@ -149,7 +149,7 @@ const versions = ["package.json", "app.json", "desktop/package.json"].map((f) =>
   const match = read(f).match(/"version"\s*:\s*"([\d.]+)"/);
   return match ? match[1] : "?";
 });
-check("三处版本号统一为 2.6.0", versions.every((v) => v === "2.6.0"), versions.join("/"));
+check("三处版本号统一为 2.7.0", versions.every((v) => v === "2.7.0"), versions.join("/"));
 check("模块化路由薄壳", ["app/search.tsx", "app/music.tsx", "app/radio.tsx"].every((f) =>
   has(f, "export default Screen") && has(f, "@/modules/")));
 check("在线音乐核心与离线缓存框架保留",

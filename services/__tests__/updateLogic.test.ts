@@ -22,33 +22,66 @@ jest.mock("expo-file-system", () => ({
 jest.mock("expo-intent-launcher", () => ({}));
 
 jest.mock("@/constants/BuildInfo", () => ({
-  LOCAL_BUILD_INFO: { buildId: "local1111", version: "2.6.0", builtAt: "" },
+  LOCAL_BUILD_INFO: { buildId: "local1111", version: "0.0.0-test", builtAt: "" },
   getLocalBuildId: () => "local1111",
 }));
 
 import updateService from "@/services/updateService";
 
+/**
+ * 版本号断言不能写死具体数字：每次发版都会改 package.json，
+ * 写死会让回归测试在「版本号刚好等于写死值」时集体误报。
+ * 这里改为基于当前版本动态推导「更高 / 更低 / 相同」三个坐标。
+ */
+const current = updateService.getCurrentVersion();
+
+/** 把版本号的最后一段 +1，得到严格更高的版本 */
+function bumpPatch(v: string): string {
+  const parts = v.split(".").map((p) => parseInt(p, 10) || 0);
+  while (parts.length < 3) parts.push(0);
+  parts[parts.length - 1] += 1;
+  return parts.join(".");
+}
+
+/** 把版本号的中间段 +1、末段归零，得到一个更大跨度的版本 */
+function bumpMinor(v: string): string {
+  const parts = v.split(".").map((p) => parseInt(p, 10) || 0);
+  while (parts.length < 3) parts.push(0);
+  parts[1] += 1;
+  parts[2] = 0;
+  return parts.join(".");
+}
+
+/** 把版本号的末段 -1（末段为 0 时退到更低的构造），得到更低的版本 */
+function lowerVersion(v: string): string {
+  const parts = v.split(".").map((p) => parseInt(p, 10) || 0);
+  while (parts.length < 3) parts.push(0);
+  if (parts[2] > 0) parts[2] -= 1;
+  else parts[0] = Math.max(0, parts[0] - 1);
+  return parts.join(".");
+}
+
 describe("isUpdateAvailable（版本号 + 构建指纹双重判定）", () => {
   it("远端版本更高 → 有更新", () => {
-    expect(updateService.isUpdateAvailable("2.7.0", "")).toBe(true);
-    expect(updateService.isUpdateAvailable("3.0.0", "anything")).toBe(true);
+    expect(updateService.isUpdateAvailable(bumpPatch(current), "")).toBe(true);
+    expect(updateService.isUpdateAvailable(bumpMinor(current), "anything")).toBe(true);
   });
 
   it("远端版本更低 → 无更新", () => {
-    expect(updateService.isUpdateAvailable("2.5.9", "remote999")).toBe(false);
+    expect(updateService.isUpdateAvailable(lowerVersion(current), "remote999")).toBe(false);
   });
 
   it("版本号相同 + 构建指纹不同 → 有更新（本次核心修复）", () => {
-    expect(updateService.isUpdateAvailable("2.6.0", "remote999")).toBe(true);
+    expect(updateService.isUpdateAvailable(current, "remote999")).toBe(true);
   });
 
   it("版本号相同 + 构建指纹相同 → 无更新", () => {
-    expect(updateService.isUpdateAvailable("2.6.0", "local1111")).toBe(false);
+    expect(updateService.isUpdateAvailable(current, "local1111")).toBe(false);
   });
 
   it("版本号相同 + 远端无指纹 → 无更新（不误报）", () => {
-    expect(updateService.isUpdateAvailable("2.6.0", "")).toBe(false);
-    expect(updateService.isUpdateAvailable("2.6.0", "   ")).toBe(false);
+    expect(updateService.isUpdateAvailable(current, "")).toBe(false);
+    expect(updateService.isUpdateAvailable(current, "   ")).toBe(false);
   });
 
   it("空远端版本 → 无更新", () => {
@@ -57,6 +90,6 @@ describe("isUpdateAvailable（版本号 + 构建指纹双重判定）", () => {
 
   it("本机有指纹、远端版本更高时优先按版本判定", () => {
     // 即使指纹相同，版本号更高也必须提示更新
-    expect(updateService.isUpdateAvailable("2.6.1", "local1111")).toBe(true);
+    expect(updateService.isUpdateAvailable(bumpPatch(current), "local1111")).toBe(true);
   });
 });

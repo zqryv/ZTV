@@ -187,7 +187,7 @@ const versions = ["package.json", "app.json", "desktop/package.json"].map((f) =>
   const m = read(f).match(/"version"\s*:\s*"([\d.]+)"/);
   return m ? m[1] : "?";
 });
-check("三处版本号统一 2.6.0", versions.every((v) => v === "2.6.0"), versions.join("/"));
+check("三处版本号统一 2.7.0", versions.every((v) => v === "2.7.0"), versions.join("/"));
 
 const passed = results.filter(Boolean).length;
 console.log(`\nRESULT ${passed}/${results.length}`);

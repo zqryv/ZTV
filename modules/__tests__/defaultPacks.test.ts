@@ -2,7 +2,7 @@ import { APP_VERSION, BUNDLED_MODULE_META, BUNDLED_PACKS } from "@/modules/defau
 
 describe("模块内置资源包", () => {
   it("三模块版本与应用版本一致", () => {
-    expect(APP_VERSION).toBe("2.6.0");
+    expect(APP_VERSION).toBe("2.7.0");
     for (const id of ["search", "music", "radio"] as const) {
       expect(BUNDLED_PACKS[id].id).toBe(id);
       expect(BUNDLED_PACKS[id].version).toBe("2.5.0");

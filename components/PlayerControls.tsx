@@ -1,11 +1,23 @@
 import React from "react";
 import { View, Text, StyleSheet, Pressable } from "react-native";
-import { Pause, Play, SkipForward, List, Tv, ArrowDownToDot, ArrowUpFromDot, Gauge } from "lucide-react-native";
+import {
+  Pause,
+  Play,
+  SkipForward,
+  List,
+  Tv,
+  ArrowDownToDot,
+  ArrowUpFromDot,
+  Gauge,
+  ShieldCheck,
+  ShieldOff,
+} from "lucide-react-native";
 import { ThemedText } from "@/components/ThemedText";
 import { MediaButton } from "@/components/MediaButton";
 
 import usePlayerStore from "@/stores/playerStore";
 import useDetailStore from "@/stores/detailStore";
+import { useAdBlockStore } from "@/stores/adBlockStore";
 import { useSources } from "@/stores/sourceStore";
 
 interface PlayerControlsProps {
@@ -35,6 +47,13 @@ export const PlayerControls: React.FC<PlayerControlsProps> = ({ showControls, se
 
   const { detail } = useDetailStore();
   const resources = useSources();
+
+  // 去广告开关（v2.7.0）：状态直接来自持久化 store，关掉后重新进播放页仍是关闭
+  const adBlockEnabled = useAdBlockStore((s) => s.enabled);
+  const adBlockPreparing = useAdBlockStore((s) => s.preparing);
+  const adBlockStats = useAdBlockStore((s) => s.lastStats);
+  const adBlockApplied = useAdBlockStore((s) => s.lastApplied);
+  const toggleAdBlock = useAdBlockStore((s) => s.toggle);
 
   const videoTitle = detail?.title || "";
   const currentEpisode = episodes[currentEpisodeIndex];
@@ -113,6 +132,36 @@ export const PlayerControls: React.FC<PlayerControlsProps> = ({ showControls, se
 
           <MediaButton onPress={() => setShowSpeedModal(true)} timeLabel={playbackRate !== 1.0 ? `${playbackRate}x` : undefined}>
             <Gauge color="white" size={24} />
+          </MediaButton>
+
+          {/*
+            去广告按钮（v2.7.0）
+            状态必须一眼可辨：
+              - 开启：翡翠绿实底 + 文字「去广告·开」，与 10-foot 设计系统主色一致；
+              - 关闭：灰底 + 文字「去广告·关」，明确表示「现在没在过滤」；
+              - 准备中：显示「过滤中」，让用户知道首帧稍慢是在清洗播放列表。
+            遥控器聚焦时由 StyledButton 自身的焦点动画负责高亮，无需额外处理。
+          */}
+          <MediaButton
+            onPress={toggleAdBlock}
+            isSelected={adBlockEnabled}
+            accessibilityLabel={
+              adBlockEnabled ? "去广告已开启，点击关闭" : "去广告已关闭，点击开启"
+            }
+            timeLabel={
+              adBlockPreparing
+                ? "过滤中"
+                : adBlockEnabled && adBlockApplied && adBlockStats.removedSegments > 0
+                  ? `-${adBlockStats.removedSegments}段`
+                  : undefined
+            }
+            style={adBlockEnabled ? styles.adBlockOn : styles.adBlockOff}
+          >
+            {adBlockEnabled ? (
+              <ShieldCheck color="#00E6A8" size={24} />
+            ) : (
+              <ShieldOff color="#9AA4B2" size={24} />
+            )}
           </MediaButton>
 
           <MediaButton onPress={() => setShowSourceModal(true)}>
@@ -204,5 +253,19 @@ const styles = StyleSheet.create({
     paddingHorizontal: 8,
     paddingVertical: 4,
     borderRadius: 6,
+  },
+  // 去广告开启：翡翠绿描边 + 淡绿底，与关闭态形成强对比
+  adBlockOn: {
+    borderWidth: 2,
+    borderColor: "#00E6A8",
+    backgroundColor: "rgba(0, 230, 168, 0.18)",
+    borderRadius: 10,
+  },
+  // 去广告关闭：中性灰，视觉上「沉下去」，不抢焦点但依然可辨
+  adBlockOff: {
+    borderWidth: 2,
+    borderColor: "rgba(154, 164, 178, 0.55)",
+    backgroundColor: "rgba(154, 164, 178, 0.12)",
+    borderRadius: 10,
   },
 });

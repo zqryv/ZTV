@@ -12,6 +12,14 @@ interface UseVideoHandlersProps {
   handlePlaybackStatusUpdate: (status: any) => void;
   deviceType: string;
   detail?: { poster?: string };
+  /**
+   * 去广告改写后的播放地址（v2.7.0）。
+   *
+   * 由 useAdFilteredUrl 产出：原始 m3u8 已被清洗并落到本地文件，
+   * 播放器改播这份文件即可跳过广告分片。为空时回退到原始地址，
+   * 因此去广告失败不会影响正常播放。
+   */
+  playbackUrl?: string;
 }
 
 export const useVideoHandlers = ({
@@ -23,7 +31,13 @@ export const useVideoHandlers = ({
   handlePlaybackStatusUpdate,
   deviceType,
   detail,
+  playbackUrl,
 }: UseVideoHandlersProps) => {
+  /**
+   * 实际交给播放器的地址：优先用去广告后的本地播放列表。
+   * 错误处理与日志统一用这个地址，避免日志里出现「地址对不上」的困惑。
+   */
+  const effectiveUrl = playbackUrl || currentEpisode?.url || '';
   
   const onLoad = useCallback(async () => {
     console.info(`[PERF] Video onLoad - video ready to play`);
@@ -101,7 +115,7 @@ export const useVideoHandlers = ({
 
   // 优化的Video组件props
   const videoProps = useMemo(() => ({
-    source: { uri: currentEpisode?.url || '' },
+    source: { uri: effectiveUrl },
     posterSource: { uri: detail?.poster ?? "" },
     resizeMode: ResizeMode.CONTAIN,
     rate: playbackRate,
@@ -112,7 +126,7 @@ export const useVideoHandlers = ({
     useNativeControls: deviceType !== 'tv',
     shouldPlay: true,
   }), [
-    currentEpisode?.url,
+    effectiveUrl,
     detail?.poster,
     playbackRate,
     handlePlaybackStatusUpdate,

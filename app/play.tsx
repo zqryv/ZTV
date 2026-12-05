@@ -5,6 +5,7 @@ import { Video } from "expo-av";
 import { useKeepAwake } from "expo-keep-awake";
 import { ThemedView } from "@/components/ThemedView";
 import { PlayerControls } from "@/components/PlayerControls";
+import { AdBlockButton } from "@/components/AdBlockButton";
 import { EpisodeSelectionModal } from "@/components/EpisodeSelectionModal";
 import { SourceSelectionModal } from "@/components/SourceSelectionModal";
 import { SpeedSelectionModal } from "@/components/SpeedSelectionModal";
@@ -17,6 +18,8 @@ import Toast from "react-native-toast-message";
 import usePlayerStore, { selectCurrentEpisode } from "@/stores/playerStore";
 import { useResponsiveLayout } from "@/hooks/useResponsiveLayout";
 import { useVideoHandlers } from "@/hooks/useVideoHandlers";
+import { useAdFilteredUrl } from "@/hooks/useAdFilteredUrl";
+import { useAdBlockStore } from "@/stores/adBlockStore";
 import Logger from '@/utils/Logger';
 
 const logger = Logger.withTag('PlayScreen');
@@ -113,6 +116,29 @@ export default function PlayScreen() {
   } = usePlayerStore();
   const currentEpisode = usePlayerStore(selectCurrentEpisode);
 
+  // 去广告：在把地址交给原生播放器之前完成 m3u8 清洗（v2.7.0）
+  const adBlockEnabled = useAdBlockStore((s) => s.enabled);
+  const { filteredUrl, pending: adFilterPending } = useAdFilteredUrl({
+    url: currentEpisode?.url,
+    source,
+    id,
+    episodeIndex,
+  });
+
+  /**
+   * 去广告开着、且本集正在清洗时，暂缓挂载播放器。
+   *
+   * 为什么不能「先播原始地址、清洗完再切」：原生播放器一旦开始解析原始
+   * 播放列表，前贴广告就已经进解码队列了，此时换源会触发一次 seek + 重建
+   * 解码器——用户会先看到 2~3 秒广告再黑屏重来，体验比等 0.5 秒更差。
+   * 因此这里短暂等待（上限 3.5s，由 hook 内部的超时兜底），清洗完再挂载。
+   *
+   * 例外：`filteredUrl` 已就绪、或去广告关闭、或还没拿到地址时都不等待，
+   * 保证关掉开关的用户零延迟起播。
+   */
+  const holdForAdFilter =
+    adBlockEnabled && adFilterPending && !!currentEpisode?.url && !filteredUrl;
+
   // 使用Video事件处理hook
   const { videoProps } = useVideoHandlers({
     videoRef,
@@ -123,6 +149,7 @@ export default function PlayScreen() {
     handlePlaybackStatusUpdate,
     deviceType,
     detail: detail || undefined,
+    playbackUrl: filteredUrl,
   });
 
   // TV遥控器处理 - 总是调用hook，但根据设备类型决定是否使用结果
@@ -130,6 +157,12 @@ export default function PlayScreen() {
 
   // 优化的动态样式 - 使用useMemo避免重复计算
   const dynamicStyles = useMemo(() => createResponsiveStyles(deviceType), [deviceType]);
+
+  // 去广告开关需要在首帧前从磁盘读出，否则会先按默认值渲染一次再跳变
+  const hydrateAdBlock = useAdBlockStore((s) => s.hydrate);
+  useEffect(() => {
+    hydrateAdBlock();
+  }, [hydrateAdBlock]);
 
   useEffect(() => {
     const perfStart = performance.now();
@@ -221,8 +254,8 @@ export default function PlayScreen() {
         onPress={onScreenPress}
         disabled={deviceType !== "tv" && showControls} // 移动端和平板端在显示控制条时禁用触摸
       >
-        {/* 条件渲染Video组件：只有在有有效URL时才渲染 */}
-        {currentEpisode?.url ? (
+        {/* 条件渲染Video组件：只有在有有效URL、且去广告清洗完成时才渲染 */}
+        {currentEpisode?.url && !holdForAdFilter ? (
           <Video ref={videoRef} style={dynamicStyles.videoPlayer} {...videoProps} />
         ) : (
           <LoadingContainer style={dynamicStyles.loadingContainer} currentEpisode={currentEpisode} />
@@ -231,6 +264,9 @@ export default function PlayScreen() {
         {showControls && deviceType === "tv" && (
           <PlayerControls showControls={showControls} setShowControls={setShowControls} />
         )}
+
+        {/* 非 TV 端没有自绘控制条，去广告开关用悬浮按钮常驻，保证各端都能开启 */}
+        {deviceType !== "tv" && <AdBlockButton />}
 
         <SeekingBar />
 

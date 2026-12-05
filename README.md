@@ -4,7 +4,18 @@
 
 ## ✨ ZTV 功能
 
-### 当前版本变更（内置源清理 / 输入修复 / 更新入口调整）
+### 当前版本变更（v2.7.0 播放去广告）
+
+- **视频播放去广告**：播放页新增「去广告」开关（TV 在自绘控制条内，手机 / 平板为右上角悬浮按钮），默认开启、可一键关闭，状态持久化到 AsyncStorage，重进播放页仍保持。
+- **真正屏蔽而非遮挡**：在把地址交给播放器之前由 JS 拉取 m3u8、识别并删除广告分片，播放器看到的是「已经不含广告的播放列表」，因此广告既无画面也无声音。核心实现见 `services/hlsAdFilter.ts`。
+- **四类广告识别**：① SCTE-35 / `#EXT-X-CUE-OUT`…`#EXT-X-CUE-IN` 显式插播区间；② 分片标题或 URI 命中赌博 / 博彩 / 通用广告词；③ master playlist 中被塞入的纯广告码率；④ 分片二进制内容命中博彩品牌名（兜底）。
+- **卡顿与中断明显减少**：整段删除广告分片后，播放器不再在广告边界重新缓冲；同时修正 `#EXT-X-MEDIA-SEQUENCE`、`#EXT-X-DISCONTINUITY-SEQUENCE` 并把广告段的 `#EXT-X-DISCONTINUITY` 转交给下一段正片，避免解码器把前后两段当成连续 PTS 而花屏 / 卡死。
+- **分片仍走原 CDN**：清洗后的播放列表落到本地缓存文件，其中的相对分片地址已被改写为绝对地址，清晰度、带宽、拖动行为与原来完全一致。
+- **失败自动兜底**：拉取、解析、落盘任一步出错，都回退到原始地址，保证「去广告坏掉也不能让片子播不了」。
+- **参考实现**：思路参照 [MoonTVPlus](https://github.com/mtvpls/MoonTVPlus) 的「智能去广告 / 自定义去广告代码」（其基于 ArtPlayer + hls.js 的 `xhrSetup` 拦截播放列表）。本项目播放器为 expo-av 原生解析，无法用 hls.js，因此在等价位置（URL 进入播放器之前）完成同样的「拉取 → 识别 → 重写」。
+- **验证**：`tsc --noEmit` 0 错误、Jest 11 suites / 133 tests（新增 `hlsAdFilter` 26 项）、`verifyRefactor` 49/49、`verifyModules` 54/54、`verifyAudioSources` 12/12、`verifyLargeScreenMatrix` 248/248。
+
+### v2.6.0 遥控器交互修复 / 焦点高亮 / 分类更名
 
 - **添加源可输入可保存**：收音机与在线音乐的「添加源」弹窗统一使用原生 `TextInput`（`editable` / `focusable` / `showSoftInputOnFocus` 全开，打开即自动聚焦），保存按钮接入 `FocusablePressable`，写入 AsyncStorage。
 - **内置源全部清空**：TV 直播源、电台、曲目 / 歌单与离线节目单均为空；首次启动没有预置内容，历史内置源不会因默认配置或迁移路径重新注入。用户自定义源功能保留。
