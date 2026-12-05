@@ -425,7 +425,6 @@ export function filterMediaPlaylist(
   let removedSegments = 0;
   let durationDelta = 0;
   let removedDiscontinuities = 0;
-  let keptSegments = 0;
 
   for (let idx = 0; idx < groups.length; idx++) {
     const g = groups[idx];
@@ -435,7 +434,6 @@ export function filterMediaPlaylist(
       if (g.hasDiscontinuity) removedDiscontinuities++;
       continue;
     }
-    keptSegments++;
     if (carryDiscontinuity[idx]) outGroups.push('#EXT-X-DISCONTINUITY');
     // 剔除残留的广告哨兵标签：CUE-IN 是广告区间的「结束护栏」，广告段已被
     // 整体删除后它不再有配对对象，留着只会让部分播放器误判「下一段是广告」
