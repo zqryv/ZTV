@@ -37,6 +37,8 @@ interface UpdateState {
   notifiedBuildId: string | null;
   /** 安装包体积（字节），未知为 0 */
   assetSize: number;
+  /** 用户是否主动取消过本轮下载（用于区分「取消」与「失败」的文案） */
+  cancelled: boolean;
   /** AsyncStorage 中的上次检查时间是否已读入，避免启动时用 0 触发一次无效检查 */
   initialized: boolean;
 
@@ -82,6 +84,7 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
   remoteBuiltAt: "",
   notifiedBuildId: null,
   assetSize: 0,
+  cancelled: false,
   initialized: false,
 
   checkForUpdate: async (silent = false) => {
@@ -178,22 +181,38 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
       return;
     }
 
+    // 防重入：连点「立即更新」不应并发启动两个下载
+    if (get().downloading) return;
+
+    let lastPercent = 0;
     try {
       // 把资产体积交给下载器：分块数、进度百分比与完整性校验都依赖它
       updateService.setExpectedAssetBytes(assetSize);
-      set({ downloading: true, downloadProgress: 0, error: null });
+      set({ downloading: true, cancelled: false, error: null });
       const fileName = assetName || `ZTV-v${remoteVersion}.apk`;
       const path = await updateService.downloadRelease(
         downloadUrl,
         fileName,
         (progress) => {
-          set({ downloadProgress: progress });
+          // 进度只增不减：换源、重试、重算分块都可能让瞬时值回落，
+          // 但用户看到的进度条绝不应该倒着走。
+          const next = Math.max(lastPercent, Math.min(100, progress));
+          lastPercent = next;
+          set({ downloadProgress: next });
         },
         UPDATE_CONFIG.getDownloadCandidates(remoteVersion, target),
       );
-      set({ downloadedPath: path, downloading: false, downloadProgress: 100 });
+      set({ downloadedPath: path, downloading: false, downloadProgress: 100, cancelled: false });
     } catch (error) {
       const message = error instanceof Error ? error.message : "下载失败";
+      const wasCancelled = /已取消/.test(message);
+
+      if (wasCancelled) {
+        // 用户主动取消不是错误：保留进度，按钮回到「继续下载」
+        set({ downloading: false, cancelled: true, error: null });
+        return;
+      }
+
       // 失败明细里带着「每个源各因何失败」，转成一条可读的补充说明
       const failures = updateService.getLastDownloadFailures();
       const detail = failures.length
@@ -201,7 +220,8 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
         : "";
       set({
         downloading: false,
-        downloadProgress: 0,
+        // 失败时也不清零：已下分块还在磁盘上，下次点击是续传
+        cancelled: false,
         error: detail ? `${message}（${detail}）` : message,
       });
       if (releasePageUrl) {
@@ -211,12 +231,16 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
   },
 
   /**
-   * 取消下载。已下载的分块会保留，下次点「立即更新」可从断点继续，
-   * 不必从 0 重来 —— 这是国内弱网下最实际的体验改进。
+   * 取消下载。
+   *
+   * 只置位取消信号并标记 UI 退出「下载中」，**不清空进度与已下分块**：
+   * 下次点「继续下载」是接着下，而不是从 0 重来。
+   * 真正的状态收尾由 startDownload 的 finally 负责，避免这里先清零、
+   * 下载循环随后又回写进度导致的跳动。
    */
   cancelDownload: () => {
     updateService.cancelDownload();
-    set({ downloading: false, downloadProgress: 0, error: null });
+    set({ downloading: false, cancelled: true, error: null });
   },
 
   installUpdate: async () => {
@@ -268,6 +292,7 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
       downloadProgress: 0,
       downloadedPath: null,
       error: null,
+      cancelled: false,
       showUpdateModal: false,
       isLatestVersion: false,
       remoteBuildId: "",

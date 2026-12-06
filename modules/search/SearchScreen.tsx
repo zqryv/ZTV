@@ -30,8 +30,10 @@ import {
   QrCode,
   Flame,
   ChevronRight,
+  Keyboard as KeyboardIcon,
 } from "lucide-react-native";
 import { StyledButton } from "@/components/StyledButton";
+import { SearchKeyboard } from "@/components/SearchKeyboard";
 import { useRemoteControlStore } from "@/stores/remoteControlStore";
 import { RemoteControlModal } from "@/components/RemoteControlModal";
 import { useSettingsStore } from "@/stores/settingsStore";
@@ -54,6 +56,25 @@ import {
 import { matchesInitials, isInitialsQuery } from "@/utils/pinyin";
 import { SearchInput } from "@/components/SearchInput";
 import { FocusablePressable } from "@/components/FocusablePressable";
+import { moduleManager } from "@/modules/ModuleManager";
+import {
+  EMPTY_IME,
+  ImeState,
+  pushLetter,
+  backspaceIme,
+  deleteLastCodePoint,
+  selectCandidate,
+  commitComposition,
+  clearIme,
+} from "@/utils/pinyinIme";
+
+interface SearchModuleConfig {
+  maxKeywordLength: number;
+  imeEnabledByDefault: boolean;
+  candidateLimit: number;
+  commitCompositionOnSearch: boolean;
+  quickTerms: string[];
+}
 
 const logger = Logger.withTag("SearchScreen");
 const LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ".split("");
@@ -65,6 +86,25 @@ export default function SearchScreen() {
   const [error, setError] = useState<string | null>(null);
   const [activeLetter, setActiveLetter] = useState<string | null>(null);
   const textInputRef = useRef<TextInput>(null);
+  /**
+   * 屏幕键盘默认展开。
+   *
+   * v2.6.0 曾把它删掉、改成「完全依赖原生输入法」，但电视 / 投影仪的遥控器
+   * 既没有硬件键盘、系统输入法也常常调不出来，结果是搜索框彻底输不进字。
+   * 现在屏幕键盘恢复为默认输入手段，原生输入法作为并行路径（手机上更好用）。
+   */
+  const [showKeyboard, setShowKeyboard] = useState(true);
+  const [ime, setIme] = useState<ImeState>(EMPTY_IME);
+  const [imeEnabled, setImeEnabled] = useState(true);
+  const [moduleConfig, setModuleConfig] = useState<SearchModuleConfig | null>(null);
+  useEffect(() => {
+    void moduleManager.getConfig<SearchModuleConfig>("search").then((config) => {
+      setModuleConfig(config);
+      setImeEnabled(config.imeEnabledByDefault !== false);
+    });
+  }, []);
+  const maxLength = moduleConfig?.maxKeywordLength ?? 40;
+  const candidateLimit = moduleConfig?.candidateLimit ?? 8;
   const { showModal: showRemoteModal, lastMessage, targetPage, clearMessage } = useRemoteControlStore();
   const { remoteInputEnabled } = useSettingsStore();
   const router = useRouter();
@@ -81,11 +121,28 @@ export default function SearchScreen() {
   } = responsiveConfig;
   const { isWide, isTVLike } = metrics;
 
-  /** 返回键交给导航；输入框与原生 / TV 系统键盘自行处理焦点 */
+  /** 收起键盘后把遥控器焦点交还输入框，保证再次按 OK 可唤起 */
+  const closeKeyboardAndRefocus = useCallback(() => {
+    setShowKeyboard(false);
+    setTimeout(() => textInputRef.current?.focus(), 0);
+  }, []);
+
+  /**
+   * 返回键：先取消拼音组合 → 再收键盘 → 最后退回上一页。
+   * 这样遥控器「返回」不会一次性把整个搜索页弹掉。
+   */
   const handleTVEvent = useCallback((event: any) => {
     if (event?.eventType !== "back") return;
+    if (ime.composing) {
+      setIme(clearIme());
+      return;
+    }
+    if (showKeyboard) {
+      closeKeyboardAndRefocus();
+      return;
+    }
     router.back();
-  }, [router]);
+  }, [ime.composing, showKeyboard, router, closeKeyboardAndRefocus]);
   useSafeTVEventHandler(handleTVEvent);
 
   useEffect(() => {
@@ -118,6 +175,14 @@ export default function SearchScreen() {
 
   const handleSearch = async (searchText?: string) => {
     let term = (typeof searchText === "string" ? searchText : keyword).trim();
+    // 搜索时把未选候选的拼音串作为英文字母提交，避免用户输入「丢失」
+    if (typeof searchText !== "string" && ime.composing &&
+        (moduleConfig?.commitCompositionOnSearch ?? true)) {
+      const committed = commitComposition(ime);
+      term = `${term}${committed.text}`.trim();
+      setKeyword(term);
+      setIme(committed.state);
+    }
     if (!term) {
       Keyboard.dismiss();
       return;
@@ -153,13 +218,50 @@ export default function SearchScreen() {
   /** 点击热搜 / 建议：直接把片名填入并发起搜索 */
   const quickSearch = (title: string) => {
     setKeyword(title);
+    setIme(clearIme());
     setActiveLetter(null);
     handleSearch(title);
   };
 
-  /** 清空：正文、结果、错误、字母筛选一次性复位 */
+  /** 字母进入拼音组合区；非字母（数字 / 符号）直接写入并结束组合 */
+  const handleKeyPress = (key: string) => {
+    if (!imeEnabled || !/^[a-zA-Z]$/.test(key)) {
+      const pending = imeEnabled && ime.composing ? commitComposition(ime).text : "";
+      setKeyword((prev) =>
+        prev.length + pending.length + 1 > maxLength ? prev : `${prev}${pending}${key}`
+      );
+      setIme(clearIme());
+      return;
+    }
+    setIme((prev) => pushLetter(prev, key, true, candidateLimit));
+  };
+
+  /** 删除：先退拼音组合最后一个字母，组合为空才删正文最后一个码点 */
+  const handleDelete = () => {
+    const { state, removeText } = backspaceIme(ime, candidateLimit);
+    setIme(state);
+    if (removeText) setKeyword((prev) => deleteLastCodePoint(prev));
+  };
+
+  /** 选中候选：把中文词追加到输入框 */
+  const handleSelectCandidate = (index: number) => {
+    const { state, text } = selectCandidate(ime, index);
+    if (!text) return;
+    setKeyword((prev) => (prev.length + text.length > maxLength ? prev : prev + text));
+    setIme(state);
+  };
+
+  /** 放弃候选，把拼音串作为大写英文提交 */
+  const handleCommitComposition = () => {
+    const { state, text } = commitComposition(ime);
+    if (text) setKeyword((prev) => (prev.length + text.length > maxLength ? prev : prev + text));
+    setIme(state);
+  };
+
+  /** 清空：正文、拼音组合、候选、结果、错误、字母筛选一次性复位 */
   const handleClear = () => {
     setKeyword("");
+    setIme(clearIme());
     setResults([]);
     setError(null);
     setActiveLetter(null);
@@ -198,15 +300,28 @@ export default function SearchScreen() {
       <SearchInput
         inputRef={textInputRef}
         value={keyword}
-        onChangeText={setKeyword}
+        onChangeText={(text) => {
+          setKeyword(text);
+          setIme(clearIme());
+        }}
         onSubmit={onSearchPress}
         onClear={handleClear}
+        /* 遥控器 OK 落到输入框即展开屏幕键盘，解决「退出键盘后再也调不出来」 */
+        onActivate={() => setShowKeyboard(true)}
+        composing={ime.composing}
         placeholder="输入片名或拼音（如 qing / QYN）"
         style={{ flex: 1 }}
       />
 
       <StyledButton style={dyn.iconSquare} onPress={onSearchPress}>
         <Search size={metrics.body + 4} color="white" />
+      </StyledButton>
+      {/* 键盘开关：遥控器可直接选中，随时展开 / 收起屏幕键盘 */}
+      <StyledButton
+        style={[dyn.iconSquare, showKeyboard && dyn.iconSquareActive]}
+        onPress={() => setShowKeyboard((value) => !value)}
+      >
+        <KeyboardIcon size={metrics.body + 4} color="white" />
       </StyledButton>
       {deviceType !== "mobile" && (
         <StyledButton style={dyn.iconSquare} onPress={handleQrPress}>
@@ -215,6 +330,30 @@ export default function SearchScreen() {
       )}
     </View>
   );
+
+  const keyboard = showKeyboard ? (
+    <SearchKeyboard
+      visible
+      panelWidth={isWide ? metrics.leftWidth : undefined}
+      hint="拼音选中文 · 首字母直达 · 删除先退拼音再退文字"
+      quickTerms={moduleConfig?.quickTerms}
+      onQuickTerm={quickSearch}
+      imeEnabled={imeEnabled}
+      onToggleIme={() => {
+        setImeEnabled((value) => !value);
+        setIme(clearIme());
+      }}
+      composing={ime.composing}
+      candidates={ime.candidates}
+      onSelectCandidate={handleSelectCandidate}
+      onCommitComposition={handleCommitComposition}
+      onKeyPress={handleKeyPress}
+      onDelete={handleDelete}
+      onSearch={onSearchPress}
+      onClear={handleClear}
+      onClose={closeKeyboardAndRefocus}
+    />
+  ) : null;
 
   const suggestionBox = suggestions.length > 0 ? (
     <View style={dyn.suggestBox}>
@@ -247,8 +386,11 @@ export default function SearchScreen() {
         <ThemedText style={dyn.formText} numberOfLines={1}>
           {`${formLabel}${foldState !== "single" ? ` · ${foldState}` : ""}${isHarmonyOS ? " · 鸿蒙" : ""} · ${metrics.width}px`}
         </ThemedText>
-        <ThemedText style={dyn.keyboardHint}>使用键盘输入</ThemedText>
+        <ThemedText style={dyn.keyboardHint}>
+          {showKeyboard ? "键盘已展开 · 方向键移动 OK 确认" : "点键盘图标或按 OK 展开输入"}
+        </ThemedText>
       </View>
+      {keyboard}
       {suggestionBox}
       {!isWide && (
         <View style={dyn.hotWordsRow}>

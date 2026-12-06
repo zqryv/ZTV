@@ -93,7 +93,7 @@ class MemFS {
   }
 }
 
-type SourceMode = "ok" | "html" | "always-fail" | "fail-second-block";
+type SourceMode = "ok" | "html" | "always-fail" | "fail-second-block" | "ignore-range";
 
 interface FakeBlobOptions {
   totalBytes: number;
@@ -164,6 +164,31 @@ function makeFakeBlob(opts: FakeBlobOptions) {
 
     const body = bodyOf(start, Math.min(end, totalBytes - 1));
     if (!isProbe) bytesServed.set(url, (bytesServed.get(url) ?? 0) + body.length);
+
+    /**
+     * ignore-range：模拟「无视 Range、永远返回 200 整包」的镜像。
+     * 探测请求仍正常回 206（否则会被探测阶段就判死，测不到分块阶段的行为）。
+     */
+    if (mode === "ignore-range" && isRange && !isProbe) {
+      const whole = bodyOf(0, totalBytes - 1);
+      return Promise.resolve({
+        info: () => ({
+          status: 200,
+          headers: {
+            "content-type": "application/vnd.android.package-archive",
+            "content-length": String(whole.length),
+            etag: etagByUrl[url] ?? "etag-A",
+          },
+        }),
+        path: () => {
+          tmpCounter += 1;
+          const p = `/tmp/raw_${tmpCounter}`;
+          fs.files.set(p, whole);
+          return p;
+        },
+        flush: () => undefined,
+      });
+    }
 
     return Promise.resolve({
       info: () => ({
@@ -481,5 +506,81 @@ describe("分块续传下载", () => {
     await expect(
       downloadAsset({ urls: [], targetUri: TARGET, expectedBytes: TEST_TOTAL })
     ).rejects.toThrow("没有可用的下载地址");
+  });
+
+  it("单块失败后会在同源就地重试，不立刻放弃整个源", async () => {
+    /**
+     * 弱网下 TCP reset 是常态。若每次抖动都抛给外层换源，用户看到的就是
+     * 「进度反复回退、更新老是中断」。这里断言：同一源内重试即可完成。
+     */
+    const { blob, requestCount } = makeFakeBlob({
+      totalBytes: TEST_TOTAL,
+      behavior: { "u://a": "fail-second-block" },
+      fs,
+    });
+    const { downloadAsset } = loadDownloader(blob);
+
+    const result = await downloadAsset({
+      urls: ["u://a"],
+      targetUri: TARGET,
+      expectedBytes: TEST_TOTAL,
+      chunkSize: TEST_CHUNK,
+    });
+
+    expect(result.usedUrl).toBe("u://a");
+    expect(result.bytes).toBe(TEST_TOTAL);
+    // 失败那一块被重试：请求数应多于「1 次探测 + 10 块」
+    expect(requestCount.get("u://a")).toBeGreaterThan(11);
+    expect(fs.files.get(TARGET_PATH)).toEqual(
+      Array.from({ length: TEST_TOTAL }, (_, i) => i % 251)
+    );
+  });
+
+  it("镜像忽略 Range（返回 200 整包）时不会错位拼接", async () => {
+    /**
+     * 部分镜像会忽略 Range 直接返回整个文件。若把它当成「这一块」保存，
+     * 拼接结果必然错位、装包时报解析失败。这里断言这种源会被判死并换源，
+     * 最终文件来自正常的 Range 源。
+     */
+    const { blob } = makeFakeBlob({
+      totalBytes: TEST_TOTAL,
+      behavior: { "u://noRange": "ignore-range", "u://ok": "ok" },
+      fs,
+    });
+    const { downloadAsset } = loadDownloader(blob);
+
+    const result = await downloadAsset({
+      urls: ["u://noRange", "u://ok"],
+      targetUri: TARGET,
+      expectedBytes: TEST_TOTAL,
+      chunkSize: TEST_CHUNK,
+    });
+
+    expect(result.usedUrl).toBe("u://ok");
+    expect(fs.files.get(TARGET_PATH)).toEqual(
+      Array.from({ length: TEST_TOTAL }, (_, i) => i % 251)
+    );
+  });
+
+  it("进度回调不会因为换源 / 重试而倒退", async () => {
+    const { blob } = makeFakeBlob({
+      totalBytes: TEST_TOTAL,
+      behavior: { "u://bad": "fail-second-block", "u://ok": "ok" },
+      fs,
+    });
+    const { downloadAsset } = loadDownloader(blob);
+
+    const percents: number[] = [];
+    await downloadAsset({
+      urls: ["u://bad", "u://ok"],
+      targetUri: TARGET,
+      expectedBytes: TEST_TOTAL,
+      chunkSize: TEST_CHUNK,
+      onProgress: (d) => percents.push(d.percent),
+    });
+
+    for (let i = 1; i < percents.length; i += 1) {
+      expect(percents[i]).toBeGreaterThanOrEqual(percents[i - 1]);
+    }
   });
 });

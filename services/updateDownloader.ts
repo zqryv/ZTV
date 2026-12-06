@@ -31,11 +31,44 @@ const logger = Logger.withTag("UpdateDownloader");
 
 /**
  * 分块大小。写成可配置是为了让测试用小值，避免真的去下 1MB。
+ *
+ * 为什么从 1MB 降到 512KB：单块超时是「一个死连接最多卡多久」的上限。
+ * 国内镜像常见 10~80KB/s，1MB 一块在 12KB/s 时要 85 秒，用户会先以为
+ * 「卡住了」；512KB 把最坏等待砍半，代价只是请求数从 67 次变 134 次
+ * ——相对 67MB 的传输量完全可忽略。
  */
-export const CHUNK_SIZE = 1024 * 1024;
+export const CHUNK_SIZE = 512 * 1024;
 
-/** 单个分块的请求超时。镜像慢时 1MB 需 15~30s，给足余量但不至于无限等 */
-export const CHUNK_TIMEOUT_MS = 45000;
+/**
+ * 单块的最短超时。真正生效的超时按「块大小 ÷ 最低可用速度」推算，
+ * 见 `chunkTimeoutFor`。死连接靠这个上限兜住，慢速镜像则不会被误杀。
+ */
+export const CHUNK_TIMEOUT_MS = 60000;
+
+/** 视为「仍可用」的最低速度：低于它说明这个源事实上已经不通 */
+const ASSUMED_MIN_SPEED_BYTES_PER_SEC = 12 * 1024;
+
+/** 同一块在同一个源上的重试次数（弱网下 TCP reset 极常见，就地重试最省事） */
+const CHUNK_RETRIES = 2;
+
+/** 整包最大合法体积：超过它基本可以判定下的是错误内容 */
+export const MAX_ASSET_BYTES = 2 * 1024 * 1024 * 1024;
+
+/**
+ * 按块大小推算单块超时。
+ *
+ * 旧实现用固定 45 秒：1MB 的块在 7KB/s 的镜像上需要 143 秒，于是**每一块都超时**、
+ * 换源、再超时 —— 这就是「能检测到更新，但更新频繁中断」的真实原因。
+ * 现在让超时与块大小、最低可用速度挂钩，慢源也能一块一块啃完。
+ */
+const chunkTimeoutFor = (chunkBytes: number): number => {
+  const expected = (chunkBytes / ASSUMED_MIN_SPEED_BYTES_PER_SEC) * 1000;
+  return Math.max(CHUNK_TIMEOUT_MS, Math.min(240000, Math.round(expected * 2)));
+};
+
+/** 极简延时，用于分块重试退避（测试里也能正常工作） */
+const delay = (ms: number): Promise<void> =>
+  new Promise((resolve) => setTimeout(resolve, ms));
 
 /** 整包最小合法体积：小于它一定是镜像错误页或 HTML 拦截页 */
 export const MIN_ASSET_BYTES = 64 * 1024;
@@ -131,6 +164,15 @@ function headerOf(headers: any, name: string): string {
   return "";
 }
 
+/** 静默清理探测请求产生的临时文件，任何异常都不应影响主流程 */
+function flushQuietly(res: any): void {
+  try {
+    res?.flush?.();
+  } catch {
+    // ignore
+  }
+}
+
 /**
  * 用 Range 请求探测前 1 字节，确认：
  *   1) 源确实可下载（不是 HTML 错误页）；
@@ -149,9 +191,9 @@ async function probeSource(
 
   const res = await blob
     .config({
+      // 探测只取 1 字节，正常情况下几百毫秒就回；12 秒仍无响应说明这个源
+      // 已经从「慢」变成「不通」，早点判死才能尽快切到下一个源。
       timeout: 12000,
-      // 不要跟随重定向到登录页之类的非文件地址是不现实的（镜像本来就要跳），
-      // 这里保持默认跟随，靠下面的 content-type 判断拦掉错误页。
     })
     .fetch("GET", url, { Range: "bytes=0-0" });
 
@@ -161,15 +203,18 @@ async function probeSource(
 
   if (status === 416) {
     // 已经下完了（Range 超出范围），按总长度返回
+    flushQuietly(res);
     return { total: parseTotalFromContentRange(headerOf(headers, "content-range")), rangeSupported: true };
   }
   if (status < 200 || status >= 300) {
+    flushQuietly(res);
     throw new Error(`HTTP ${status}`);
   }
 
   const contentType = headerOf(headers, "content-type").toLowerCase();
   // 镜像限流 / 需登录时常常 200 + text/html，必须拦掉，否则会存下一个网页
   if (contentType.includes("text/html")) {
+    flushQuietly(res);
     throw new Error("镜像返回 HTML，不是安装包（invalid content）");
   }
 
@@ -178,13 +223,13 @@ async function probeSource(
   // 返回 206 说明支持 Range；返回 200 且无 content-range 则只能整包下
   const rangeSupported = status === 206 && total > 0;
 
-  // 清掉探测产生的临时文件
-  try {
-    res.flush?.();
-  } catch {
-    // ignore
+  if (!rangeSupported) {
+    // 不支持 Range 的源只能整包下，换源就等于从 0 重来 —— 在国内网络下
+    // 基本等于不可用。先记一条日志，后面的整包兜底仍会尝试。
+    logger.info(`[Download] ${hostOf(url)} 不支持 Range（status=${status}），续传能力将退化`);
   }
 
+  flushQuietly(res);
   return { total, rangeSupported };
 }
 
@@ -412,41 +457,93 @@ async function downloadWithRange(
           await blob.fs.unlink(chunkPath).catch(() => undefined);
         }
 
-        const res = await blob
-          .config({ timeout: CHUNK_TIMEOUT_MS })
-          .fetch("GET", url, { Range: `bytes=${start}-${end}` });
+        /**
+         * 一块之内就地重试。
+         *
+         * 弱网下 TCP reset / 连接中断是常态而非异常：如果每次抖动都把整块抛给
+         * 外层换源，就会表现为「进度反复回退、看起来老是中断」。这里先在同一源
+         * 上重试 2 次（带退避），实在不行才交给外层换源 —— 而外层换源时已下
+         * 好的块全部保留。
+         */
+        let lastChunkError: unknown = null;
+        let chunkDone = false;
 
-        const info: any = res.info();
-        const status = Number(info?.status ?? 0);
-        if (status !== 206 && status !== 200) {
-          try {
-            res.flush?.();
-          } catch {
-            // ignore
+        for (let attempt = 0; attempt <= CHUNK_RETRIES && !chunkDone; attempt += 1) {
+          if (signal?.aborted) throw new Error("已取消");
+          if (attempt > 0) {
+            // 退避：1s、3s，给镜像一点恢复时间，也避免被限流
+            await delay(attempt === 1 ? 1000 : 3000);
           }
-          throw new Error(`HTTP ${status}（分块 ${index + 1}/${chunkCount}）`);
+
+          try {
+            const res = await blob
+              .config({ timeout: chunkTimeoutFor(expectedChunk) })
+              .fetch("GET", url, { Range: `bytes=${start}-${end}` });
+
+            const info: any = res.info();
+            const status = Number(info?.status ?? 0);
+
+            // 416：该区间已经越界（通常意味着文件比预期短），换源重探
+            if (status === 416) {
+              try {
+                res.flush?.();
+              } catch {
+                // ignore
+              }
+              throw new Error("HTTP 416（请求区间越界）");
+            }
+            if (status !== 206 && status !== 200) {
+              try {
+                res.flush?.();
+              } catch {
+                // ignore
+              }
+              throw new Error(`HTTP ${status}（分块 ${index + 1}/${chunkCount}）`);
+            }
+
+            // 200 说明镜像忽略了 Range，返回的是整个文件。
+            // 此时不能当成这一块保存，否则拼接结果必然错位。
+            if (status === 200) {
+              try {
+                res.flush?.();
+              } catch {
+                // ignore
+              }
+              throw new Error("镜像忽略了 Range（返回 200）");
+            }
+
+            // 把这一块保存到 chunk 目录。
+            // 注意：blob-util 的 cp 在目标已存在时会直接失败（不覆盖），
+            // 因此先确保该路径不存在，避免"上一轮残留"导致每块都失败。
+            const tmpPath = res.path();
+            await blob.fs.unlink(chunkPath).catch(() => undefined);
+            await blob.fs.cp(tmpPath, chunkPath);
+            try {
+              res.flush?.();
+            } catch {
+              // ignore
+            }
+
+            const st = await blob.fs.stat(chunkPath);
+            const size = Number(st?.size ?? 0);
+            if (size !== expectedChunk) {
+              await blob.fs.unlink(chunkPath).catch(() => undefined);
+              throw new Error(
+                `分块内容不完整（第 ${index + 1} 块，期望 ${expectedChunk} 实得 ${size}）`
+              );
+            }
+
+            chunkDone = true;
+          } catch (chunkError) {
+            lastChunkError = chunkError;
+            await blob.fs.unlink(chunkPath).catch(() => undefined);
+            logger.warn(
+              `[Download] 第 ${index + 1}/${chunkCount} 块第 ${attempt + 1} 次尝试失败：${String(chunkError)}`
+            );
+          }
         }
 
-        // 把这一块保存到 chunk 目录。
-        // 注意：blob-util 的 cp 在目标已存在时会直接失败（不覆盖），
-        // 因此先确保该路径不存在，避免"上一轮残留"导致每块都失败。
-        const tmpPath = res.path();
-        await blob.fs.unlink(chunkPath).catch(() => undefined);
-        await blob.fs.cp(tmpPath, chunkPath);
-        try {
-          res.flush?.();
-        } catch {
-          // ignore
-        }
-
-        const st = await blob.fs.stat(chunkPath);
-        const size = Number(st?.size ?? 0);
-        if (size !== expectedChunk) {
-          await blob.fs.unlink(chunkPath).catch(() => undefined);
-          throw new Error(
-            `分块内容不完整（第 ${index + 1} 块，期望 ${expectedChunk} 实得 ${size}）`
-          );
-        }
+        if (!chunkDone) throw lastChunkError ?? new Error(`分块 ${index + 1} 下载失败`);
 
         done = await measureDone();
         onProgress?.({

@@ -50,33 +50,42 @@ function check(name, ok, detail = "") {
 }
 
 // ── 1. 自绘键盘删除 / 原生输入保留 ───────────────────────────────────────
-check("自绘键盘与拼音 IME 文件已删除",
-  !exists("components/SearchKeyboard.tsx") && !exists("utils/pinyinIme.ts"));
-check("输入组件不再有 onActivate 与拼音组合区",
-  !has("components/SearchInput.tsx", "onActivate") &&
-  !has("components/SearchInput.tsx", "composing"));
+// v2.7.1 回归修复：v2.6.0 删掉自绘键盘与拼音 IME 后，电视端搜索框彻底
+// 输不进字（遥控器没有硬件键盘，系统输入法也常调不出来）。现在恢复它们。
+check("自绘键盘与拼音 IME 已恢复",
+  exists("components/SearchKeyboard.tsx") && exists("utils/pinyinIme.ts") &&
+  has("utils/pinyinIme.ts", "getCandidates"));
+check("输入组件提供遥控器激活入口与拼音组合区",
+  has("components/SearchInput.tsx", "onActivate") &&
+  has("components/SearchInput.tsx", "composing"));
 check("输入框所有平台可编辑可聚焦并使用系统键盘",
   has("components/SearchInput.tsx", "editable={true}") &&
   has("components/SearchInput.tsx", "focusable={true}") &&
   has("components/SearchInput.tsx", "showSoftInputOnFocus={true}"));
-check("搜索与在线音乐不再渲染自绘键盘",
-  !has("modules/search/SearchScreen.tsx", "SearchKeyboard") &&
-  !has("modules/music/MusicScreen.tsx", "SearchKeyboard") &&
-  !has("modules/search/SearchScreen.tsx", "closeKeyboardAndRefocus") &&
-  !has("modules/music/MusicScreen.tsx", "closeKeyboardAndRefocus"));
+check("搜索页渲染自绘键盘并可再次唤起",
+  has("modules/search/SearchScreen.tsx", "SearchKeyboard") &&
+  has("modules/search/SearchScreen.tsx", "closeKeyboardAndRefocus") &&
+  has("modules/search/SearchScreen.tsx", "onActivate"));
 check("搜索首字母检索与远程输入保留",
   has("modules/search/SearchScreen.tsx", "matchesInitials") &&
   has("modules/search/SearchScreen.tsx", "RemoteControlModal"));
 
 // ── 2. 添加源弹窗可输入可保存 ────────────────────────────────────────────
+check("modules/radio/RadioScreen.tsx 三个输入框均可聚焦并显式 focus",
+  has("modules/radio/RadioScreen.tsx", "FocusableTextInput") &&
+  // 地址框必须有一个「点一下就 focus()」的组件，否则 TV 上选不中
+  has("components/FocusableTextInput.tsx", "ref.current?.focus()") &&
+  // 名称 → 分类 → 地址 的跳转链完整，遥控器能逐格编辑
+  has("modules/radio/RadioScreen.tsx", "categoryInputRef.current?.focus()") &&
+  has("modules/radio/RadioScreen.tsx", "urlInputRef.current?.focus()"));
+check("modules/music/MusicScreen.tsx 添加源输入框可编辑可聚焦",
+  has("modules/music/MusicScreen.tsx", "editable={true}") &&
+  has("modules/music/MusicScreen.tsx", "focusable={true}") &&
+  has("modules/music/MusicScreen.tsx", "showSoftInputOnFocus={true}") &&
+  has("modules/music/MusicScreen.tsx", "autoFocus={addModalVisible}"));
 for (const file of ["modules/radio/RadioScreen.tsx", "modules/music/MusicScreen.tsx"]) {
-  check(`${file} 添加源输入框可编辑可聚焦`,
-    has(file, "editable={true}") && has(file, "focusable={true}") &&
-    has(file, "showSoftInputOnFocus={true}") && has(file, "autoFocus={addModalVisible}"));
   check(`${file} 保存按钮使用统一焦点控件`,
-    has(file, "FocusablePressable") && has(file, "保存并播放") === false
-      ? has(file, "FocusablePressable")
-      : has(file, "添加并播放"));
+    has(file, "FocusablePressable"));
 }
 check("用户自定义音源写入持久化存储",
   has("stores/audioStore.ts", "AsyncStorage.setItem") &&
@@ -187,7 +196,9 @@ const versions = ["package.json", "app.json", "desktop/package.json"].map((f) =>
   const m = read(f).match(/"version"\s*:\s*"([\d.]+)"/);
   return m ? m[1] : "?";
 });
-check("三处版本号统一 2.7.0", versions.every((v) => v === "2.7.0"), versions.join("/"));
+// 以 package.json 为基准，避免每次发版都要改脚本
+const baseVersion = versions[0];
+check(`三处版本号统一 ${baseVersion}`, versions.every((v) => v === baseVersion), versions.join("/"));
 
 const passed = results.filter(Boolean).length;
 console.log(`\nRESULT ${passed}/${results.length}`);

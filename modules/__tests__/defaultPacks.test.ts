@@ -1,8 +1,15 @@
 import { APP_VERSION, BUNDLED_MODULE_META, BUNDLED_PACKS } from "@/modules/defaultPacks";
 
+/**
+ * 应用版本从 package.json 动态读取。
+ * 写死版本号会让每次发版都误报失败（历史上已踩过一次），
+ * 这里只校验「模块版本与应用版本自洽」，不锁具体数字。
+ */
+const pkg = require("../../package.json") as { version: string };
+
 describe("模块内置资源包", () => {
-  it("三模块版本与应用版本一致", () => {
-    expect(APP_VERSION).toBe("2.7.0");
+  it("应用版本与 package.json 一致", () => {
+    expect(APP_VERSION).toBe(pkg.version);
     for (const id of ["search", "music", "radio"] as const) {
       expect(BUNDLED_PACKS[id].id).toBe(id);
       expect(BUNDLED_PACKS[id].version).toBe("2.5.0");

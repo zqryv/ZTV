@@ -140,9 +140,20 @@ class UpdateService {
     this.expectedAssetBytes = Number.isFinite(bytes) && bytes > 0 ? bytes : 0;
   }
 
-  /** 取消正在进行的下载（保留已下分块，下次可续传） */
+  /**
+   * 取消正在进行的下载。
+   *
+   * 注意：这里**必须保留已下分块**，只让下载循环在下一个检查点退出。
+   * 旧实现会立刻新建一个 {aborted:false} 的信号，导致正在跑的 downloadWithRange
+   * 还握着旧引用、取消形同无效，而界面进度却已被清零 —— 用户的观感就是
+   * 「正在下的更新自己中断了，进度还倒回 0」。现在只置位，由下载循环退出。
+   */
   cancelDownload(): void {
     this.downloadSignal.aborted = true;
+  }
+
+  /** 开始新一轮下载前重置信号（由 downloadRelease 调用，避免上一轮取消状态串味） */
+  private resetDownloadSignal(): void {
     this.downloadSignal = { aborted: false };
   }
 
@@ -468,6 +479,8 @@ class UpdateService {
     }
 
     this.lastDownloadFailures = [];
+    // 新一轮下载：清掉上一轮的取消标记，否则点「重试下载」会立刻又退出
+    this.resetDownloadSignal();
 
     try {
       const result = await downloadAsset({

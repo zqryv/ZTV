@@ -54,9 +54,13 @@ for (const page of ["modules/search/SearchScreen.tsx", "modules/radio/RadioScree
   check(`${page} 使用统一标尺`, has(page, "useCompactLayout"));
   check(`${page} 大屏左右分栏`, has(page, "columnsWide") && has(page, "leftColumnWide"));
 }
-check("自绘屏幕键盘已删除", !has("modules/search/SearchScreen.tsx", "SearchKeyboard") &&
-  !has("modules/music/MusicScreen.tsx", "SearchKeyboard"));
-check("搜索框使用原生 / TV 系统键盘", has("components/SearchInput.tsx", "showSoftInputOnFocus={true}"));
+// v2.7.1：v2.6.0 曾删掉自绘屏幕键盘、只留原生输入法，结果电视遥控器彻底
+// 输不进字。现在两种输入路径并存：屏幕键盘（纯遥控器可用）+ 原生输入法。
+check("搜索页保留自绘屏幕键盘（遥控器可输入）",
+  has("modules/search/SearchScreen.tsx", "SearchKeyboard") &&
+  has("components/SearchKeyboard.tsx", "FocusablePressable"));
+check("搜索框同时支持原生 / TV 系统键盘", has("components/SearchInput.tsx", "showSoftInputOnFocus={true}") &&
+  has("components/SearchInput.tsx", "onActivate"));
 check("音乐封面尺寸取自标尺", has("modules/music/MusicScreen.tsx", "const coverSize = metrics.coverSize"));
 check("右栏曲目网格与精选歌单", has("modules/music/MusicScreen.tsx", "gridColumns") && has("modules/music/MusicScreen.tsx", "精选歌单"));
 check("搜索页 TOP5 与猜你想搜", has("modules/search/SearchScreen.tsx", "HOT_TOP_ITEMS.slice(0, 5)") && has("modules/search/SearchScreen.tsx", "猜你想搜"));
@@ -160,11 +164,13 @@ check("搜索保留拼音首字母与远程输入", has("modules/search/SearchSc
   has("modules/search/SearchScreen.tsx", "RemoteControlModal"));
 
 // ── 5. 版本号一致 ─────────────────────────────────────────────────────────
+// 版本号不写死：从 package.json 读基准值，避免每次发版都要改脚本
 const versions = ["package.json", "app.json", "desktop/package.json"].map((f) => {
   const match = read(f).match(/"version"\s*:\s*"([\d.]+)"/);
   return match ? match[1] : "?";
 });
-check("三处版本号统一为 2.7.0", versions.every((v) => v === "2.7.0"), versions.join("/"));
+const baseVersion = versions[0];
+check(`三处版本号统一为 ${baseVersion}`, versions.every((v) => v === baseVersion), versions.join("/"));
 check("模块化路由薄壳", ["app/search.tsx", "app/music.tsx", "app/radio.tsx"].every((f) =>
   has(f, "export default Screen") && has(f, "@/modules/")));
 check("在线音乐核心与离线缓存框架保留",

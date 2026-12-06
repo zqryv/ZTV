@@ -7,7 +7,7 @@
  * 注意：本文件被 Node 构建脚本直接转译加载，请勿 import 其他模块。
  * 内置节目 / 音源数据已全部清空，仅保留模块配置框架。
  */
-export const APP_VERSION = "2.7.0";
+export const APP_VERSION = "2.7.1";
 
 export const BUNDLED_MODULE_META = {
   search: {

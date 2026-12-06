@@ -44,6 +44,7 @@ import { ThemedView } from "@/components/ThemedView";
 import { ThemedText } from "@/components/ThemedText";
 import { StyledButton } from "@/components/StyledButton";
 import { FocusablePressable } from "@/components/FocusablePressable";
+import { FocusableTextInput } from "@/components/FocusableTextInput";
 import { Colors } from "@/constants/Colors";
 import { useResponsiveLayout } from "@/hooks/useResponsiveLayout";
 import { useCompactLayout, CompactMetrics } from "@/utils/DesignTokens";
@@ -321,7 +322,14 @@ export default function RadioScreen() {
   );
   useSafeTVEventHandler(handleTVEvent);
 
-  /** 打开添加源弹窗，并把焦点交给原生 TextInput（TV 上由系统键盘 / 遥控器输入） */
+  /**
+   * 打开添加源弹窗。
+   *
+   * 这里显式 focus 名称框是关键：TV 上 TextInput 仅被方向键选中不会进入编辑态、
+   * 也不会弹输入法，必须 focus() 才会真正可打字（名称框「能输入」正是因为它
+   * 有 autoFocus）。地址框之前无法聚焦/输入，除了视觉上被前缀挤压，还因为
+   * 它需要一个明确的聚焦入口 —— 见下面 onFocus / onPressIn 的处理。
+   */
   const openAddModal = useCallback(() => {
     setAddModalVisible(true);
     setTimeout(() => nameInputRef.current?.focus(), 0);
@@ -692,51 +700,41 @@ export default function RadioScreen() {
             </FocusablePressable>
           </View>
           <ThemedText style={dyn.modalHint}>填入电台音频流地址（mp3 / aac / m3u8）</ThemedText>
-          <TextInput
-            ref={nameInputRef}
-            style={dyn.modalInput}
+          {/*
+            三个字段统一用 FocusableTextInput：
+            遥控器 OK 落在整行任意位置都会 focus() 到真正的输入控件，
+            不再依赖「只有 autoFocus 的那一个能输入」。
+          */}
+          <FocusableTextInput
+            inputRef={nameInputRef}
             placeholder="电台名称"
-            placeholderTextColor="#888"
             value={newName}
             onChangeText={setNewName}
-            editable={true}
-            focusable={true}
-            showSoftInputOnFocus={true}
             autoFocus={addModalVisible}
             selectTextOnFocus
+            returnKeyType="next"
             onSubmitEditing={() => categoryInputRef.current?.focus()}
           />
-          <TextInput
-            ref={categoryInputRef}
-            style={dyn.modalInput}
+          <FocusableTextInput
+            inputRef={categoryInputRef}
             placeholder="分类（如：音乐 / 新闻，选填）"
-            placeholderTextColor="#888"
             value={newCategory}
             onChangeText={setNewCategory}
-            editable={true}
-            focusable={true}
-            showSoftInputOnFocus={true}
+            returnKeyType="next"
             onSubmitEditing={() => urlInputRef.current?.focus()}
           />
-          <View style={dyn.urlPrefixRow}>
-            <ThemedText style={dyn.urlPrefix}>https://</ThemedText>
-            <TextInput
-              ref={urlInputRef}
-              style={[dyn.modalInput, dyn.urlInput]}
-              placeholder="stream.example.com/live.mp3"
-              placeholderTextColor="#888"
-              value={newUrl}
-              onChangeText={setNewUrl}
-              editable={true}
-              focusable={true}
-              showSoftInputOnFocus={true}
-              autoCapitalize="none"
-              autoCorrect={false}
-              keyboardType="url"
-              returnKeyType="done"
-              onSubmitEditing={() => void handleAddStation()}
-            />
-          </View>
+          <FocusableTextInput
+            inputRef={urlInputRef}
+            prefix="https://"
+            placeholder="stream.example.com/live.mp3"
+            value={newUrl}
+            onChangeText={setNewUrl}
+            autoCapitalize="none"
+            autoCorrect={false}
+            keyboardType="url"
+            returnKeyType="done"
+            onSubmitEditing={() => void handleAddStation()}
+          />
           <View style={dyn.modalActions}>
             <FocusablePressable
               onPress={() => setAddModalVisible(false)}
@@ -781,8 +779,6 @@ export default function RadioScreen() {
   );
 }
 
-/** TV 焦点态只在电视 / 机顶盒生效 */
-const deviceTypeTV = (m: CompactMetrics) => m.isTVLike;
 
 const createStyles = (m: CompactMetrics, spacing: number) =>
   StyleSheet.create({

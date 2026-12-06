@@ -4,7 +4,7 @@
  * 更新通道底层能力（updateService / updateChannels / UpdateConfig）保持不变。
  */
 import React from "react";
-import { Modal, View, StyleSheet, ActivityIndicator, Platform, ScrollView } from "react-native";
+import { Modal, View, StyleSheet, Platform, ScrollView } from "react-native";
 import { useUpdateStore } from "../stores/updateStore";
 import { Colors } from "../constants/Colors";
 import { TARGET_LABELS } from "../constants/UpdateConfig";
@@ -32,6 +32,7 @@ export function UpdateModal() {
     currentBuildId,
     remoteBuildId,
     assetSize,
+    cancelled,
   } = useUpdateStore();
 
   async function handleUpdate() {
@@ -57,14 +58,16 @@ export function UpdateModal() {
 
   /**
    * 按钮文案要能反映当前处境：
-   *  - 失败过（error 非空）时显示「重试下载」，让用户知道点下去是继续而不是重来；
-   *  - 已下了一部分再失败，同样显示「继续下载」。
+   *  - 失败过 / 取消过但还有已下分块时，显示「继续下载」——
+   *    让用户知道点下去是接着下，而不是从 0 重来；
+   *  - 纯失败（没有可用分块）才显示「重试下载」。
    */
-  const hasPartialOrError = !!error && !downloadedPath;
+  const hasPartialOrError = (!!error || !!cancelled) && !downloadedPath;
   const getButtonText = () => {
     if (!inAppInstall) return "前往下载页面";
     if (downloading) return `下载中 ${downloadProgress}%`;
     if (downloadedPath) return "立即安装";
+    if (cancelled) return `继续下载${downloadProgress > 0 ? `（${downloadProgress}%）` : ""}`;
     if (hasPartialOrError) return "重试下载";
     return "立即更新";
   };
@@ -131,27 +134,41 @@ export function UpdateModal() {
           {/* 失败时给出明确的下一步，而不是只显示红字 */}
           {!!error && inAppInstall && !downloading && (
             <ThemedText style={styles.hintText}>
-              已自动尝试国内加速镜像；若仍失败，请用下方「浏览器下载」。
+              已自动尝试国内加速镜像；已下载的部分会保留，可点「重试下载」继续。若仍失败，请用下方「浏览器下载」。
+            </ThemedText>
+          )}
+
+          {/* 用户主动取消后，明确告知进度没丢，避免误以为白下了 */}
+          {cancelled && !error && !downloading && !downloadedPath && (
+            <ThemedText style={styles.hintText}>
+              {downloadProgress > 0
+                ? `已暂停（${downloadProgress}%），已下载的分块已保留，点上方按钮接着下。`
+                : "已暂停下载，随时可以重新开始。"}
             </ThemedText>
           )}
 
           <View style={styles.buttonContainer}>
-            <FocusablePressable
-              onPress={() => void handleUpdate()}
-              disabled={downloading && !downloadedPath}
-              accessibilityLabel={getButtonText()}
-              style={[styles.button, styles.buttonPrimary]}
-              focusStyle={styles.buttonFocused}
-              hasTVPreferredFocus={!downloading || !!downloadedPath}
-            >
-              {downloading && inAppInstall && !downloadedPath ? (
-                <ActivityIndicator color="#fff" />
-              ) : (
-                <ThemedText style={[styles.buttonText, styles.buttonPrimaryText]}>{getButtonText()}</ThemedText>
-              )}
-            </FocusablePressable>
+            {/*
+              下载中只保留「取消下载」这一个动作（进度区里已经给了）。
+              旧实现在下载中仍渲染「浏览器下载 / 稍后再说 / 跳过此版本」，
+              四个按钮在 500 宽的弹窗里叠加，遥控器焦点会在它们之间乱跳，
+              看起来就像「更新过程中断、按钮失灵」。
+            */}
+            {!(downloading && inAppInstall) && (
+              <FocusablePressable
+                onPress={() => void handleUpdate()}
+                accessibilityLabel={getButtonText()}
+                style={[styles.button, styles.buttonPrimary]}
+                focusStyle={styles.buttonFocused}
+                hasTVPreferredFocus
+              >
+                <ThemedText style={[styles.buttonText, styles.buttonPrimaryText]}>
+                  {getButtonText()}
+                </ThemedText>
+              </FocusablePressable>
+            )}
 
-            {inAppInstall && (
+            {!downloading && inAppInstall && (
               <FocusablePressable
                 onPress={() => void openReleasePage()}
                 accessibilityLabel="浏览器下载"
