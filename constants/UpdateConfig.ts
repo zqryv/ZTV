@@ -122,9 +122,6 @@ export const UPDATE_CONFIG = {
   /** 单个候选请求超时：并发执行，不再串行累加 */
   CHECK_TIMEOUT_MS: 4500,
 
-  /** Releases API 信息更完整，给它一个短暂的优先窗口 */
-  API_PRIORITY_WINDOW_MS: 1200,
-
   /** 检查成功后的内存缓存有效期，避免反复请求拖慢启动 */
   CACHE_TTL_MS: 5 * 60 * 1000,
 

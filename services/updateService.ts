@@ -92,8 +92,6 @@ const firstFulfilled = <T>(promises: Array<Promise<T>>): Promise<T> =>
     });
   });
 
-const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
-
 /** 给竞速中「未被采用」的请求挂一个静默 catch，避免取消时产生未处理的 rejection */
 const swallowRejection = <T>(promise: Promise<T>): Promise<T> => {
   void promise.catch(() => undefined);
@@ -381,19 +379,50 @@ class UpdateService {
     );
 
     try {
-      // 1) 给 API 一个短暂的优先窗口
-      const apiResult = await Promise.race([
-        apiPromise.then((info) => info).catch(() => null),
-        delay(UPDATE_CONFIG.API_PRIORITY_WINDOW_MS).then(() => null),
-      ]);
-      if (apiResult) {
-        logger.debug("checkVersion via GitHub API (priority window)");
-        return apiResult;
+      /**
+       * v2.8.0 关键修复：不再「谁先返回用谁」，而是**取版本最高的结果**。
+       *
+       * 原实现给 GitHub API 一个 1.2s 优先窗口，窗口内返回就直接采用。
+       * 但实测暴露出一个致命场景：源码推到 main 后，Release 工作流要几分钟
+       * 才产出新 tag，这段时间内
+       *   - api.github.com/releases/latest → 仍是**上一个** tag（实测 1066ms 返回 v2.7.1）
+       *   - Pages 的 version.json        → 已是**新**版本（实测 1128ms 返回 v2.8.0）
+       * API 只是「回得快」，却被当成权威，结果客户端坚定地告诉用户「已是最新」。
+       * 这就是「更新无法连接更新数据」的第二种表现：连得上，但数据是旧的。
+       *
+       * 现在把所有能返回的源都收齐（各自已带 4.5s 超时，最坏也只等 4.5s，
+       * 相比旧实现串行 26s+ 仍是数量级改善），再按版本号取最大：
+       *   - 版本更高者胜出，无论它来自 API 还是镜像；
+       *   - 版本相同时优先 GitHub API，因为它的 assetName / assetSize / 更新说明更准确。
+       */
+      const settled = await Promise.all(
+        [apiPromise, ...mirrorPromises].map((promise) => promise.catch(() => null)),
+      );
+      const candidates = settled.filter((info): info is VersionInfo => !!info);
+
+      if (!candidates.length) {
+        throw new Error("所有版本源均不可用");
       }
-      // 2) 否则取任意最先成功的源
-      const info = await firstFulfilled<VersionInfo>([apiPromise, ...mirrorPromises]);
-      logger.debug(`checkVersion via ${info.source}`);
-      return info;
+
+      const best = candidates.reduce((current, next) => {
+        const cmp = this.compareVersions(next.version, current.version);
+        if (cmp > 0) return next;
+        // 同版本时保留信息更完整的 API 结果
+        if (cmp === 0 && current.source !== "github-api" && next.source === "github-api") {
+          return next;
+        }
+        return current;
+      });
+
+      if (candidates.length > 1) {
+        logger.debug(
+          `checkVersion 收到 ${candidates.length} 个结果（${candidates
+            .map((c) => `${c.source}:${c.version}`)
+            .join(", ")}），采用 ${best.version}`,
+        );
+      }
+      logger.debug(`checkVersion via ${best.source} -> ${best.version}`);
+      return best;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       logger.error("checkVersion failed", error);
