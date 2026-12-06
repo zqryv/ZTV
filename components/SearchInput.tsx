@@ -1,16 +1,15 @@
 /**
- * 统一可聚焦搜索输入框。
+ * 统一可聚焦搜索输入框（v2.8.0 简化）。
  *
- * 关键约束（v2.7.1 回归修复）：
- *  - 外层只用普通 View，不用 TouchableOpacity 包裹，避免父层抢走指针事件；
- *  - 但**必须**提供「按一下就把焦点交给输入框」的能力：TV / 投影仪的遥控器
- *    方向键把焦点移到输入框后，原生 TextInput 并不会自动进入编辑态，
- *    表现就是「能看到框，但打不出字、也调不出系统输入法」；
- *  - onActivate 用于页面在输入框被激活时做联动（例如展开屏幕键盘）。
+ * v2.8.0 移除了自绘屏幕键盘，输入统一走系统 / 遥控器自带键盘，
+ * 因此这里不再需要 `composing`（拼音组合串）与 `onActivate`（通知页面展开键盘）
+ * 两个只为自绘键盘服务的入口。
  *
- * 两条输入路径同时保留，互为兜底：
- *  1) 原生输入法：聚焦即 showSoftInputOnFocus，手机 / 支持输入法的 TV 直接敲；
- *  2) 自绘屏幕键盘：onActivate 通知页面展开，纯遥控器设备也能输入。
+ * 保留的关键约束：
+ *  - 输入框外层是 Pressable，点按 / 遥控器 OK 都会显式 `focus()` 到 TextInput。
+ *    在 Android TV 上，方向键把焦点移到 TextInput 只是「有焦点」，不会进入
+ *    编辑态、也不会唤起输入法；只有显式 focus() 才能真正开始输入。
+ *  - `showSoftInputOnFocus` 必须保留，否则遥控器自带输入法也调不出来。
  */
 import React, { useRef, useState } from "react";
 import {
@@ -34,12 +33,8 @@ export interface SearchInputProps {
   onSubmit?: () => void;
   onClear?: () => void;
   onFocusChange?: (focused: boolean) => void;
-  /** 输入框被激活（聚焦 / 按下）时触发：页面据此展开屏幕键盘 */
-  onActivate?: () => void;
   placeholder?: string;
   inputRef?: React.RefObject<TextInput>;
-  /** 组合中的拼音串，显示在输入框右侧提示区 */
-  composing?: string;
   style?: StyleProp<ViewStyle>;
   inputStyle?: StyleProp<TextStyle>;
   autoFocus?: boolean;
@@ -53,10 +48,8 @@ export function SearchInput({
   onSubmit,
   onClear,
   onFocusChange,
-  onActivate,
   placeholder = "输入关键词",
   inputRef,
-  composing,
   style,
   inputStyle,
   autoFocus = false,
@@ -71,34 +64,31 @@ export function SearchInput({
   const setFocus = (next: boolean) => {
     setFocused(next);
     onFocusChange?.(next);
-    if (next) onActivate?.();
   };
 
   /**
    * 遥控器 OK / 鼠标点击落在输入框任意位置时，主动把焦点交给 TextInput。
    *
-   * 这是「搜索框无法输入」的直接修复：TV 上 TextInput 被方向键选中只是
-   * 「有焦点」，不进入编辑态，也永远不弹输入法；必须显式 focus() 才会
-   * 打开系统键盘 / 触发 onFocus 从而展开屏幕键盘。
+   * 这是电视端「搜索框能输入」的关键：仅靠方向键聚焦不会进入编辑态，
+   * 必须显式 focus() 才会触发 onFocus 并配合 showSoftInputOnFocus 弹出键盘。
    */
   const activate = () => {
     ref.current?.focus();
-    onActivate?.();
   };
 
   const hintVisible = showRemoteHint ?? isTVLike;
 
   return (
     <View style={[styles.row, style]}>
-      {/* 普通 View 作容器，但挂 Pressable 承接点击 / 遥控器 OK */}
       <Pressable
         onPress={activate}
+        accessibilityLabel={`${placeholder}，按 OK 开始输入`}
         style={[
           styles.inputContainer,
           {
             minHeight: metrics.minTouchTarget,
             borderColor: focused ? Colors.brand.accent : Colors.surface.border,
-            borderWidth: focused ? metrics.focusBorderWidth : 2,
+            borderWidth: focused ? metrics.focusBorderWidth : 1,
             backgroundColor: focused ? "rgba(0,230,168,0.10)" : Colors.surface.overlay,
             borderRadius: metrics.radiusSm,
             paddingHorizontal: Math.round(metrics.gapSm + 4),
@@ -120,18 +110,12 @@ export function SearchInput({
           autoCapitalize="none"
           autoCorrect={false}
           blurOnSubmit={false}
-          editable={true}
-          focusable={true}
-          showSoftInputOnFocus={true}
+          editable
+          focusable
+          showSoftInputOnFocus
           autoFocus={autoFocus}
           accessibilityLabel={placeholder}
         />
-        {/* 组合中的拼音：明确告知用户「还没上屏」，避免以为输入丢了 */}
-        {!!composing && (
-          <View style={styles.composingBox}>
-            <HintText text={composing} fontSize={metrics.caption} />
-          </View>
-        )}
       </Pressable>
       {value.length > 0 && onClear && (
         <TouchableOpacity
@@ -152,33 +136,12 @@ export function SearchInput({
       )}
       {hintVisible && (
         <View style={styles.remoteHint}>
-          <HintText text="按 OK 输入" fontSize={metrics.caption} muted />
+          <Text style={{ fontSize: metrics.caption, color: Colors.text.tertiary }} numberOfLines={1}>
+            按 OK 输入
+          </Text>
         </View>
       )}
     </View>
-  );
-}
-
-/** 小号提示文本，用于拼音组合串与遥控器提示 */
-function HintText({
-  text,
-  fontSize,
-  muted,
-}: {
-  text: string;
-  fontSize: number;
-  muted?: boolean;
-}) {
-  return (
-    <Text
-      style={{
-        fontSize,
-        color: muted ? Colors.text.tertiary : Colors.brand.accent,
-      }}
-      numberOfLines={1}
-    >
-      {text}
-    </Text>
   );
 }
 
@@ -195,12 +158,6 @@ const styles = StyleSheet.create({
     flex: 1,
     minWidth: 0,
     height: "100%",
-  },
-  composingBox: {
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    borderRadius: 6,
-    backgroundColor: "rgba(0,230,168,0.16)",
   },
   remoteHint: { paddingHorizontal: 4 },
   clearButton: { alignItems: "center", justifyContent: "center" },

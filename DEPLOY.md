@@ -17,11 +17,13 @@
 | --- | --- |
 | `package.json` | `version` |
 | `app.json` | `expo.version` |
-| `modules/defaultPacks.ts` | `APP_VERSION` |
+| `desktop/package.json` | `version` |
 
-同步还要改：`desktop/package.json`、`harmony/{oh-package.json5,entry/oh-package.json5,AppScope/app.json5}`，
-以及校验脚本里写死的断言（`scripts/verifyRefactor.js`、`scripts/verifyModules.js`）。
-漏掉任何一处，`verify:refactor` / `verify:modules` 会直接报错拦下。
+同步还要改：`harmony/{oh-package.json5,entry/oh-package.json5,AppScope/app.json5}`。
+校验脚本已改成以 `package.json` 为基准动态比对（v2.7.1 起），不再写死版本号，
+但仍会校验三处一致 —— 漏改任何一处 `verify:refactor` / `verify:modules` 会直接报错拦下。
+
+> v2.8.0 起 `modules/defaultPacks.ts` 已删除，`APP_VERSION` 不再存在，无需同步。
 
 | 你的动作 | 自动发生的事 |
 | --- | --- |
@@ -110,44 +112,50 @@ yarn typecheck                       # tsc --noEmit
 npx jest --ci --runInBand            # 单元 / 快照测试
 node scripts/verifyRefactor.js       # 既有重构不变式
 node scripts/verifyLargeScreenMatrix.js  # 大屏分辨率矩阵（8 分辨率 × 3 平台）
-node scripts/verifyModules.js        # 模块化 / 中文输入 / 离线 / 双通道 + Pages 兜底
+node scripts/verifyModules.js        # 输入焦点 / 在线音乐 / 离线广播 / 更新通道
 node scripts/verifyAudioSources.js  # 音源真实可用性
-node scripts/buildModulePacks.js    # 重建模块资源包与清单
 npx expo export --platform web      # Web/PWA 静态导出
 ```
 
-## 7. v2.7.0 验证结果
+## 7. v2.8.0 验证结果
 
-- `tsc --noEmit`：**0 错误**。
-- Jest：**10 suites / 106 tests / 1 snapshot 全通过**（新增拼音输入、音乐雷达 / 熔断、模块校验和、内置资源包 4 组测试）。
-- `verifyRefactor.js`：**54/54**（含三处版本号统一 2.7.0、路由薄壳化、搜索框焦点 / 遥控器交互修复、在线音乐更名）。
+- `tsc --noEmit`：**0 错误**（仅 harmony 工程缺 `@ohos/hvigor-ohos-plugin` 的环境提示）。
+- Jest：**11 suites / 160 tests / 1 snapshot 全通过**。
+- `verifyRefactor.js`：**51/51**（自绘键盘已移除、搜索框走系统键盘、三处版本号一致）。
 - `verifyLargeScreenMatrix.js`：**248/248**，8 分辨率 × 3 平台。
-- `verifyModules.js`：**65/65**（新增遥控器焦点高亮 / 键盘重新唤起 / 在线音乐更名断言；清单校验和一致性、CRLF 代理换行兼容、单模块重建、中文输入语义、离线节目、双通道 + Pages 兜底）。
-- `verifyAudioSources.js`：**18/18**。
+- `verifyModules.js`：**45/45**（输入焦点、三格可编辑、模块升级机制已彻底删除、离线广播、更新端点顺序）。
+- `verifyAudioSources.js`：**12/12**。
+- 构建指纹：`build-info.json` 的 `buildId=3442c0b7d54da87f`，146 files。
+- 更新链路实测：`version.json` 1128ms 返回正确版本，并发竞速 2974ms 结束。
 - Web 静态导出与线上多视口 headless 渲染通过。
 - 完整说明：`docs/MODULAR_ARCHITECTURE.md`、`docs/OFFLINE_RADIO.md`、`docs/LARGE_SCREEN_ADAPTATION.md`。
 
 ## 8. 单独升级一个模块（不发版）
 
-```bash
-# 1. 只改 modules/defaultPacks.ts 中目标模块的 config 与版本
-node scripts/buildModulePacks.js --only music
-# 2. 把 module-packs/music.json 与 module-registry.json 推到 main 分支
-# 3. 客户端：设置 → 模块独立更新 → 检查模块更新 → 更新「在线音乐」
-```
-
-只需推送两个小 JSON（约 1~2 KB + 清单），**不需要打包 APK / dmg / exe，也不需要用户重装 App**。其它模块包的 checksum 保持不变，不会被误更新。校验和与体积由构建脚本计算，客户端下载后复核，失败自动保留旧版本；设置页可一键回滚到内置包。
+> **v2.8.0 已移除该能力。** 模块独立升级（`module-registry.json` + `module-packs/*.json`
+> + `ModuleManager`）维护成本高于收益，配置已改为 `constants/ModuleConfig.ts` 中的
+> 编译期常量。**现在任何功能变更都需要发版**，更新走整包下载。
+> 历史设计说明见 `docs/MODULAR_ARCHITECTURE.md`。
 
 ## 9. 国内 / 海外更新通道
 
-| 用途 | 国内通道 | 海外通道 | 兜底通道 |
-| --- | --- | --- | --- |
-| 版本检查 / 模块清单 / 资源包 | `cdn.jsdelivr.net`、`fastly.jsdelivr.net`、`gcore.jsdelivr.net`、`ghproxy.net` 代理 | `raw.githubusercontent.com`、`github.com/raw/refs/heads/main` | `zqryv.github.io/ZTV`（`version.json` / `module-registry.json` / `module-packs/*.json`） |
-| 安装包下载 | `ghfast.top`、`gh-proxy.com`、`ghproxy.net`、`hub.gitmirror.com` 四个加速前缀 | GitHub Releases 直连 | 设置页手动打开 Release 页面 |
+| 用途 | 优先通道 | 兜底通道 |
+| --- | --- | --- |
+| 版本检查 / 构建指纹 | `api.github.com`（Releases API）、`zqryv.github.io/ZTV`（`version.json` / `build-info.json`） | `fastly.jsdelivr.net`、`gcore.jsdelivr.net`、`cdn.jsdelivr.net`、`ghproxy.net`、`raw.githubusercontent.com` |
+| 安装包下载 | `ghproxy.net`、`gh-proxy.com` 加速前缀 | GitHub Releases 直连 |
 
-- `services/updateChannels.ts` 在 `auto` 模式下用时区 / 语言提示选择首轮优先通道，但**两组端点始终全部保留**作兜底；所有请求并发竞速，任一可用即成功。
-- 成功端点的耗时写入 AsyncStorage，下次优先；用户也可在「设置 → 模块独立更新」手动切换自动 / 国内优先 / 海外优先。
-- 所有 URL 带请求时时间戳，避免 CDN 返回旧版本；模块包独立走 jsDelivr + GitHub raw + Pages 三通道。
-- `scripts/preparePages.js` 会把 `version.json`、模块清单与资源包一并发布到 Pages；当 `cdn.jsdelivr.net` 或 `raw.githubusercontent.com` 在本地网络被 TLS 阻断时，客户端仍能完成版本检查与模块升级。
-- v2.7.0 线上实测：Pages 站点首页及 `search` / `music` / `radio` / `settings` 深链、`manifest.json`、`module-registry.json`、`module-packs/search.json` 全部 **HTTP 200**，`version.json` 返回 `2.7.0`；jsDelivr 的 Fastly / Gcore 节点与 `ghproxy.net` 返回 `version=2.7.0`。
-- `app.json` 的 `extra` 声明 `moduleRegistry` / `modulePackDir` / `updateChannels`，便于换仓库或自建镜像时统一改配置。
+- **v2.8.0 端点重排（实测依据）**：逐一探测 9 个候选端点（国内家宽），结果是
+  `api.github.com` 200、Pages 站点 200、`fastly/gcore.jsdelivr.net` 200，
+  而 `raw.githubusercontent.com`、`cdn.jsdelivr.net`、`ghproxy.net` **全部连接失败**。
+  更关键的是 jsDelivr 边缘对 `@main` 引用存在 CDN 缓存滞后，返回的 `package.json`
+  还是**上一个版本号** —— 用户会看到「连上了但不是最新」。
+  因此 `services/updateChannels.ts` 把自有 Pages 端点置顶。
+- 实测效果：`version.json` **1128ms** 返回正确版本，整轮并发竞速 2974ms 结束
+  （旧实现串行最坏需 26s+）。
+- `auto` 模式仍按时区 / 语言提示决定首轮优先通道，且**所有端点全部并发**，
+  任一可用即成功；成功端点的基址写入 AsyncStorage，下次优先。
+- 所有 URL 带请求时时间戳，避免 CDN 返回旧版本。
+- `scripts/preparePages.js` 会把 `version.json` 与 `build-info.json` 发布到 Pages；
+  在 jsDelivr / raw 被阻断的网络下，客户端仍能完成版本检查。
+- `app.json` 的 `extra` 声明 `updateChannels`（`api.github.com` / `zqryv.github.io`），
+  便于换仓库或自建镜像时统一改配置。

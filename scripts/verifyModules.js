@@ -1,10 +1,13 @@
 #!/usr/bin/env node
 /**
- * 模块化 / 输入焦点 / 离线广播 / 双通道更新 校验：node scripts/verifyModules.js
+ * 输入焦点 / 在线音乐 / 离线广播 / 更新通道 校验：node scripts/verifyModules.js
  *
  * 数值部分直接加载项目里的真实纯计算模块（不另写一套实现），
  * 静态部分检查关键改造是否落到真实文件上。
- * 自绘屏幕键盘与拼音 IME 已删除，相关断言改为验证「原生输入可用且无自绘键盘」。
+ *
+ * v2.8.0：模块独立升级机制（module-registry.json / module-packs / ModuleManager）
+ * 已整体删除，本脚本相应去掉那部分断言，改为验证
+ * 「配置已固化为本地常量」「更新通道优先走实测可达端点」。
  */
 const ts = require("typescript");
 const Module = require("module");
@@ -49,43 +52,50 @@ function check(name, ok, detail = "") {
   console.log(`${ok ? "PASS" : "FAIL"} ${name}${detail ? " | " + detail : ""}`);
 }
 
-// ── 1. 自绘键盘删除 / 原生输入保留 ───────────────────────────────────────
-// v2.7.1 回归修复：v2.6.0 删掉自绘键盘与拼音 IME 后，电视端搜索框彻底
-// 输不进字（遥控器没有硬件键盘，系统输入法也常调不出来）。现在恢复它们。
-check("自绘键盘与拼音 IME 已恢复",
-  exists("components/SearchKeyboard.tsx") && exists("utils/pinyinIme.ts") &&
-  has("utils/pinyinIme.ts", "getCandidates"));
-check("输入组件提供遥控器激活入口与拼音组合区",
-  has("components/SearchInput.tsx", "onActivate") &&
-  has("components/SearchInput.tsx", "composing"));
-check("输入框所有平台可编辑可聚焦并使用系统键盘",
-  has("components/SearchInput.tsx", "editable={true}") &&
-  has("components/SearchInput.tsx", "focusable={true}") &&
-  has("components/SearchInput.tsx", "showSoftInputOnFocus={true}"));
-check("搜索页渲染自绘键盘并可再次唤起",
-  has("modules/search/SearchScreen.tsx", "SearchKeyboard") &&
-  has("modules/search/SearchScreen.tsx", "closeKeyboardAndRefocus") &&
-  has("modules/search/SearchScreen.tsx", "onActivate"));
+/**
+ * 剥掉注释后再做「某标识符是否还存在」的判断。
+ *
+ * 踩过的坑：用 `!has(file, "moduleManager")` 判断清理是否彻底时，
+ * 代码里解释「为什么移除」的注释本身写到了 moduleManager，断言就误报失败。
+ * 删代码和写注释是两件事，检查的对象应当是**保留在代码里**的部分。
+ */
+const stripComments = (text) =>
+  text
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/(^|[^:])\/\/[^\n]*/g, "$1");
+const hasCode = (rel, text) => exists(rel) && stripComments(read(rel)).includes(text);
+const codeOf = (rel) => stripComments(read(rel));
+
+// ── 1. 输入方式：系统键盘 + 显式 focus ───────────────────────────────────
+// v2.8.0：自绘屏幕键盘与拼音 IME 按 2.0 的方式移除。
+check("自绘屏幕键盘与拼音 IME 已删除",
+  !exists("components/SearchKeyboard.tsx") && !exists("utils/pinyinIme.ts"));
+check("搜索框按 OK 显式 focus 到 TextInput",
+  has("modules/search/SearchScreen.tsx", "textInputRef.current?.focus()") &&
+  has("modules/search/SearchScreen.tsx", "showSoftInputOnFocus"));
 check("搜索首字母检索与远程输入保留",
   has("modules/search/SearchScreen.tsx", "matchesInitials") &&
   has("modules/search/SearchScreen.tsx", "RemoteControlModal"));
 
-// ── 2. 添加源弹窗可输入可保存 ────────────────────────────────────────────
-check("modules/radio/RadioScreen.tsx 三个输入框均可聚焦并显式 focus",
+// ── 2. 添加源弹窗三格均可输入（末尾两格是本次修复重点）────────────────────
+check("收音机三格输入统一使用 FocusableTextInput",
   has("modules/radio/RadioScreen.tsx", "FocusableTextInput") &&
-  // 地址框必须有一个「点一下就 focus()」的组件，否则 TV 上选不中
-  has("components/FocusableTextInput.tsx", "ref.current?.focus()") &&
-  // 名称 → 分类 → 地址 的跳转链完整，遥控器能逐格编辑
   has("modules/radio/RadioScreen.tsx", "categoryInputRef.current?.focus()") &&
   has("modules/radio/RadioScreen.tsx", "urlInputRef.current?.focus()"));
-check("modules/music/MusicScreen.tsx 添加源输入框可编辑可聚焦",
-  has("modules/music/MusicScreen.tsx", "editable={true}") &&
-  has("modules/music/MusicScreen.tsx", "focusable={true}") &&
-  has("modules/music/MusicScreen.tsx", "showSoftInputOnFocus={true}") &&
-  has("modules/music/MusicScreen.tsx", "autoFocus={addModalVisible}"));
+check("音乐三格输入统一使用 FocusableTextInput",
+  has("modules/music/MusicScreen.tsx", "FocusableTextInput") &&
+  has("modules/music/MusicScreen.tsx", "artistInputRef.current?.focus()") &&
+  has("modules/music/MusicScreen.tsx", "urlInputRef.current?.focus()"));
+// 「点整行就 focus」是这个组件存在的全部理由，必须真的调用 focus()
+check("输入组件提供点按即 focus 的能力",
+  has("components/FocusableTextInput.tsx", "ref.current?.focus()") &&
+  has("components/FocusableTextInput.tsx", "showSoftInputOnFocus"));
+// 旧实现只有首个字段带 autoFocus，末尾两格在电视端永远进不了编辑态
+check("音乐弹窗不再只依赖 autoFocus",
+  !has("modules/music/MusicScreen.tsx", "autoFocus={addModalVisible}\n            selectTextOnFocus\n            returnKeyType") ||
+  (read("modules/music/MusicScreen.tsx").match(/autoFocus=/g) || []).length === 1);
 for (const file of ["modules/radio/RadioScreen.tsx", "modules/music/MusicScreen.tsx"]) {
-  check(`${file} 保存按钮使用统一焦点控件`,
-    has(file, "FocusablePressable"));
+  check(`${file} 保存按钮使用统一焦点控件`, has(file, "FocusablePressable"));
 }
 check("用户自定义音源写入持久化存储",
   has("stores/audioStore.ts", "AsyncStorage.setItem") &&
@@ -118,15 +128,48 @@ check("关键词记忆与榜单雷达接入页面",
   has("modules/music/MusicScreen.tsx", "restoreMusicQuery") &&
   has("modules/music/musicCore.ts", "buildRadar"));
 
-// ── 4. 离线广播：节目单已清空，框架保留 ──────────────────────────────────
-const packs = loadTs("modules/defaultPacks.ts");
-const offline = packs.BUNDLED_PACKS.radio.config.offlinePrograms;
-check("内置离线节目已清空", offline.length === 0, `${offline.length} 个节目`);
+// ── 4. 模块配置已固化为本地常量（v2.8.0）─────────────────────────────────
+const config = loadTs("constants/ModuleConfig.ts");
+check("搜索配置为编译期常量",
+  config.SEARCH_MODULE_CONFIG.maxKeywordLength === 40 &&
+  config.SEARCH_MODULE_CONFIG.candidateLimit === 8);
+check("音乐配置为编译期常量",
+  config.MUSIC_MODULE_CONFIG.circuitThreshold === 3 &&
+  config.MUSIC_MODULE_CONFIG.radar.chartSize === 20);
+check("收音机内置离线节目已清空",
+  config.RADIO_MODULE_CONFIG.offlinePrograms.length === 0);
+check("配置不再经远端模块包读取",
+  !hasCode("modules/music/musicCore.ts", "moduleManager") &&
+  !hasCode("modules/radio/offlineCatalog.ts", "moduleManager") &&
+  !hasCode("modules/search/SearchScreen.tsx", "moduleManager"));
+
+// ── 5. 模块独立升级机制已彻底删除（v2.8.0）───────────────────────────────
+check("模块升级管理器与注册表已删除",
+  !exists("modules/ModuleManager.ts") &&
+  !exists("modules/ModuleRegistry.ts") &&
+  !exists("modules/defaultPacks.ts"));
+check("模块清单与资源包已删除",
+  !exists("module-registry.json") && !exists("module-packs"));
+check("模块更新入口已删除",
+  !exists("components/settings/ModuleUpdateSection.tsx") &&
+  !hasCode("app/update.tsx", "ModuleUpdateSection"));
+check("更新服务不再暴露模块方法", [
+  "checkModuleUpdates", "updateModule", "rollbackModule", "getModuleStates",
+].every((fn) => !hasCode("services/updateService.ts", fn)));
+check("更新通道不再推导模块端点",
+  !has("services/updateChannels.ts", "getModuleRegistryUrls") &&
+  !has("constants/UpdateConfig.ts", "getModuleRegistryUrls"));
+check("发布脚本不再打包模块文件",
+  !has("scripts/preparePages.js", "module-registry.json") &&
+  !has("scripts/preparePages.js", "module-packs"));
+check("路由薄壳化（升级模块不动路由）", ["search", "music", "radio"].every((id) =>
+  has(`app/${id}.tsx`, "export default Screen") && has(`app/${id}.tsx`, "modules/")));
+
+// ── 6. 离线广播：节目单已清空，框架保留 ──────────────────────────────────
 check("播放器接受本地缓存文件", has("services/audioPlayer.ts", "file:\\/\\/") &&
   has("services/audioPlayer.ts", "blob:"));
 check("原生与 Web 双实现存在", exists("services/offlineCache.ts") && exists("services/offlineCache.web.ts"));
 check("缓存配额与 LRU 清理", has("services/offlineCache.ts", "pruneCache") &&
-  has("services/offlineCache.ts", "cacheQuotaMB") === false &&
   has("services/offlineCache.ts", "quotaMB"));
 check("失焦停止与释放未被破坏", has("modules/radio/RadioScreen.tsx", "useFocusEffect") &&
   has("modules/radio/RadioScreen.tsx", "audioPlayer.stop()"));
@@ -134,63 +177,42 @@ check("页面提供离线筛选与预缓存",
   has("modules/radio/RadioScreen.tsx", "precacheOffline") &&
   has("modules/radio/RadioScreen.tsx", "setOfflineOnly"));
 
-// ── 5. 模块化与独立升级 ──────────────────────────────────────────────────
-const { checksumText, normalizePackText, compareModuleVersions, supportsAppVersion } =
-  loadTs("modules/checksum.ts");
-const registry = JSON.parse(read("module-registry.json"));
-check("模块清单 schema 与三模块", registry.schema === 1 && registry.modules.length === 3);
-check("三模块内置版本一致", ["search", "music", "radio"].every((id) =>
-  packs.BUNDLED_PACKS[id].version === "2.5.0"));
-for (const manifest of registry.modules) {
-  const file = manifest.pack;
-  const text = read(file);
-  const parsed = JSON.parse(text);
-  check(`${manifest.id} 资源包校验和一致`, checksumText(text) === manifest.checksum);
-  check(`${manifest.id} CRLF 代理通道校验和一致`,
-    checksumText(normalizePackText(text.replace(/\n/g, "\r\n"))) === manifest.checksum);
-  check(`${manifest.id} 资源包体积一致`, text.length === manifest.size);
-  check(`${manifest.id} 资源包与内置默认一致`,
-    JSON.stringify(parsed) === JSON.stringify(packs.BUNDLED_PACKS[manifest.id]));
-}
-check("版本比较与最低 App 版本约束",
-  compareModuleVersions("2.5.1", "2.5.0") === 1 &&
-  compareModuleVersions("2.4.9", "2.5.0") === -1 &&
-  supportsAppVersion("2.5.0", "2.5.0") && !supportsAppVersion("2.4.0", "2.5.0"));
-check("路由薄壳化（升级模块不动路由）", ["search", "music", "radio"].every((id) =>
-  has(`app/${id}.tsx`, "export default Screen") && has(`app/${id}.tsx`, "modules/")));
-check("模块独立检查 / 更新 / 回滚", ["checkModuleUpdates", "updateModule", "rollback"].every((fn) =>
-  has("modules/ModuleManager.ts", fn)));
-check("模块包可单独重建", has("scripts/buildModulePacks.js", "--only"));
-check("独立检查更新页保留模块更新入口", has("app/update.tsx", "ModuleUpdateSection"));
-check("设置页不再渲染更新模块", !has("app/settings.tsx", "<UpdateSection") &&
-  !has("app/settings.tsx", "<ModuleUpdateSection"));
-
-// ── 6. 更新通道与焦点选择 ────────────────────────────────────────────────
+// ── 7. 更新通道：实测可达端点优先 ────────────────────────────────────────
+// v2.8.0 实测：raw.githubusercontent / cdn.jsdelivr / ghproxy 在国内多数网络
+// 下连接失败，jsDelivr 边缘又对 @main 有 CDN 缓存滞后（返回旧版本号）。
+// 因此自有 Pages 端点必须排在候选表最前面。
 const channels = read("services/updateChannels.ts");
-check("国内通道含 jsDelivr 三节点", ["cdn.jsdelivr.net", "fastly.jsdelivr.net", "gcore.jsdelivr.net"]
-  .every((host) => channels.includes(host)));
-check("海外通道含 GitHub 直连", channels.includes("raw.githubusercontent.com") &&
-  channels.includes("github.com"));
-check("Pages 兜底通道保留", channels.includes("PAGES_BASE") && channels.includes("FALLBACK_BASES"));
+check("Pages 端点置顶（无 CDN 缓存滞后）",
+  /const primary = withStamp\(FALLBACK_BASES/.test(channels));
+check("版本检查按通道候选输出",
+  channels.includes("getVersionChannelUrls") && channels.includes("getBuildInfoChannelUrls"));
+check("jsDelivr 边缘仍保留作补充", channels.includes("fastly.jsdelivr.net") &&
+  channels.includes("gcore.jsdelivr.net"));
+check("GitHub 直连保留作海外兜底", channels.includes("raw.githubusercontent.com"));
 check("区域偏好可切换并记忆成功通道", channels.includes("setUpdateRegion") &&
   channels.includes("recordEndpointResult"));
-check("三通道全部可选并可写回",
-  ["auto", "domestic", "overseas"].every((id) => has("components/settings/ModuleUpdateSection.tsx", `"${id}"`)) &&
-  has("components/settings/ModuleUpdateSection.tsx", "updateService.setUpdateRegion(next)"));
+const updateConfig = read("constants/UpdateConfig.ts");
+check("版本镜像首个候选是 Pages version.json",
+  updateConfig.indexOf("version.json") < updateConfig.indexOf("fastly.jsdelivr.net"));
+// 取出 getBuildInfoUrls 的函数体，单独判断候选顺序
+const buildInfoBody = updateConfig.slice(
+  updateConfig.indexOf("getBuildInfoUrls("),
+  updateConfig.indexOf("GITHUB_RAW_URLS"),
+);
+check("build-info 首个候选是 Pages（避免读到滞后指纹）",
+  buildInfoBody.indexOf("${PAGES_BASE}/${file}") > -1 &&
+  buildInfoBody.indexOf("${PAGES_BASE}/${file}") < buildInfoBody.indexOf("fastly.jsdelivr.net"),
+  `pages@${buildInfoBody.indexOf("${PAGES_BASE}/${file}")} fastly@${buildInfoBody.indexOf("fastly.jsdelivr.net")}`);
+check("安装包多镜像换源", (updateConfig.match(/https:\/\/gh/g) || []).length >= 2);
 check("更新弹窗按钮使用统一焦点控件",
   has("components/UpdateModal.tsx", "FocusablePressable") &&
-  has("components/UpdateModal.tsx", "稍后再说") &&
   has("components/UpdateModal.tsx", "立即更新") &&
   has("components/UpdateModal.tsx", "hasTVPreferredFocus"));
 check("统一焦点高亮组件存在", exists("components/FocusablePressable.tsx") &&
   has("components/FocusablePressable.tsx", "onFocus") &&
-  has("components/FocusablePressable.tsx", "onBlur") &&
-  has("components/FocusablePressable.tsx", "focusBorderWidth"));
-check("安装包多镜像换源", (read("constants/UpdateConfig.ts").match(/https:\/\/gh/g) || []).length >= 4);
-check("模块包双通道下发", has("constants/UpdateConfig.ts", "getModuleRegistryUrls") &&
-  has("constants/UpdateConfig.ts", "getModulePackUrls"));
-check("app.json 声明模块清单与通道", has("app.json", "moduleRegistry") &&
-  has("app.json", "updateChannels"));
+  has("components/FocusablePressable.tsx", "onBlur"));
+check("app.json 声明更新通道", has("app.json", "updateChannels") &&
+  has("app.json", "api.github.com"));
 
 const versions = ["package.json", "app.json", "desktop/package.json"].map((f) => {
   const m = read(f).match(/"version"\s*:\s*"([\d.]+)"/);

@@ -1,9 +1,11 @@
 /**
  * 独立的「检查更新」页面。
  *
- * 更新模块已从设置页移除，但能力完整保留：本页可手动检查应用更新、
- * 打开更新弹窗（立即更新 / 稍后再说 / 跳过此版本），并提供全部更新通道
- * （自动 / 国内优先 / 海外优先）的选择与持久化。
+ * 本页可手动检查应用更新、打开更新弹窗（立即更新 / 稍后再说 / 跳过此版本）。
+ *
+ * v2.8.0：模块独立更新（模块清单 + 配置资源包）已整体移除，
+ * 因此这里不再渲染 ModuleUpdateSection，也不再提供更新通道切换
+ * —— 通道选择现在由 updateChannels 按实测可达性自动决定，无需用户干预。
  */
 import React, { useCallback } from "react";
 import { View, StyleSheet } from "react-native";
@@ -12,7 +14,6 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { ThemedView } from "@/components/ThemedView";
 import { ThemedText } from "@/components/ThemedText";
 import { FocusablePressable } from "@/components/FocusablePressable";
-import { ModuleUpdateSection } from "@/components/settings/ModuleUpdateSection";
 import { useSafeTVEventHandler } from "@/hooks/useSafeTVEventHandler";
 import { useResponsiveLayout } from "@/hooks/useResponsiveLayout";
 import ResponsiveNavigation from "@/components/navigation/ResponsiveNavigation";
@@ -91,8 +92,6 @@ export default function UpdateScreen() {
           </FocusablePressable>
         </View>
       </View>
-
-      <ModuleUpdateSection />
     </ThemedView>
   );
 

@@ -15,7 +15,9 @@ const fs = require("fs");
 
 const root = path.resolve(__dirname, "..");
 const read = (rel) => fs.readFileSync(path.resolve(root, rel), "utf8");
-const has = (rel, text) => read(rel).includes(text);
+/** 文件存在才读，避免「断言某文件已删除」时脚本本身先崩掉 */
+const exists = (rel) => fs.existsSync(path.resolve(root, rel));
+const has = (rel, text) => exists(rel) && read(rel).includes(text);
 
 /** 极简 TS 加载器，直接读取项目里的真实常量 */
 function loadTs(rel) {
@@ -54,13 +56,16 @@ for (const page of ["modules/search/SearchScreen.tsx", "modules/radio/RadioScree
   check(`${page} 使用统一标尺`, has(page, "useCompactLayout"));
   check(`${page} 大屏左右分栏`, has(page, "columnsWide") && has(page, "leftColumnWide"));
 }
-// v2.7.1：v2.6.0 曾删掉自绘屏幕键盘、只留原生输入法，结果电视遥控器彻底
-// 输不进字。现在两种输入路径并存：屏幕键盘（纯遥控器可用）+ 原生输入法。
-check("搜索页保留自绘屏幕键盘（遥控器可输入）",
-  has("modules/search/SearchScreen.tsx", "SearchKeyboard") &&
-  has("components/SearchKeyboard.tsx", "FocusablePressable"));
-check("搜索框同时支持原生 / TV 系统键盘", has("components/SearchInput.tsx", "showSoftInputOnFocus={true}") &&
-  has("components/SearchInput.tsx", "onActivate"));
+// v2.8.0：自绘屏幕键盘与拼音 IME 已按 2.0 的方式移除，输入统一走系统 /
+// 遥控器自带键盘。关键是「按一下就把焦点交给 TextInput」这条路径必须存在，
+// 否则电视端仍然打不出字。
+check("自绘屏幕键盘与拼音 IME 已移除",
+  !exists("components/SearchKeyboard.tsx") && !exists("utils/pinyinIme.ts") &&
+  !has("modules/search/SearchScreen.tsx", "SearchKeyboard"));
+check("搜索框走系统 / 遥控器自带键盘",
+  has("modules/search/SearchScreen.tsx", "showSoftInputOnFocus") &&
+  has("modules/search/SearchScreen.tsx", "textInputRef.current?.focus()") &&
+  has("modules/search/SearchScreen.tsx", "onSubmitEditing"));
 check("音乐封面尺寸取自标尺", has("modules/music/MusicScreen.tsx", "const coverSize = metrics.coverSize"));
 check("右栏曲目网格与精选歌单", has("modules/music/MusicScreen.tsx", "gridColumns") && has("modules/music/MusicScreen.tsx", "精选歌单"));
 check("搜索页 TOP5 与猜你想搜", has("modules/search/SearchScreen.tsx", "HOT_TOP_ITEMS.slice(0, 5)") && has("modules/search/SearchScreen.tsx", "猜你想搜"));
@@ -149,11 +154,18 @@ check("收音机保留自定义电台与遥控器", has("modules/radio/RadioScre
   has("modules/radio/RadioScreen.tsx", "useSafeTVEventHandler"));
 check("在线音乐保留失焦停止与三级降级", has("modules/music/MusicScreen.tsx", "useFocusEffect") &&
   has("modules/music/MusicScreen.tsx", "fetchMusicChannels") && has("modules/music/MusicScreen.tsx", "browseMusicByGenre"));
+// 不依赖 `={true}` 这种写法细节：`editable` 与 `editable={true}` 等价，
+// 断言要检查的是「有没有打开这三个能力」，不是代码风格。
+const hasFlag = (rel, flag) =>
+  exists(rel) && new RegExp(`\\b${flag}(\\s*=\\s*\\{?\\s*true\\s*\\}?)?[\\s\\n/>]`).test(read(rel));
 check("两页搜索框使用原生输入且可聚焦",
-  has("components/SearchInput.tsx", "editable={true}") &&
-  has("components/SearchInput.tsx", "focusable={true}") &&
-  has("components/SearchInput.tsx", "showSoftInputOnFocus={true}") &&
-  has("modules/search/SearchScreen.tsx", "<SearchInput") &&
+  hasFlag("components/SearchInput.tsx", "editable") &&
+  hasFlag("components/SearchInput.tsx", "focusable") &&
+  hasFlag("components/SearchInput.tsx", "showSoftInputOnFocus") &&
+  // 搜索页自己内联了输入框（不再引用 SearchInput），但同样必须可编辑可聚焦
+  hasFlag("modules/search/SearchScreen.tsx", "editable") &&
+  hasFlag("modules/search/SearchScreen.tsx", "focusable") &&
+  hasFlag("modules/search/SearchScreen.tsx", "showSoftInputOnFocus") &&
   has("modules/music/MusicScreen.tsx", "<SearchInput"));
 check("添加源弹窗输入框与保存按钮可聚焦",
   has("modules/radio/RadioScreen.tsx", "autoFocus={addModalVisible}") &&

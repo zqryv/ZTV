@@ -16,21 +16,17 @@ import {
   fetchMusicChannels,
 } from "@/services/onlineMusic";
 import { MusicTrack } from "@/constants/AudioLibrary";
-import { moduleManager } from "@/modules/ModuleManager";
+import { MUSIC_MODULE_CONFIG } from "@/constants/ModuleConfig";
 import { musicResultCache, isValidResult } from "./musicCache";
 import { CircuitBreaker, buildRadar, DEFAULT_RADAR, RadarOptions } from "./musicDiscovery";
 
-interface MusicModuleConfig {
-  cacheTtlMs: number;
-  cacheMaxEntries: number;
-  circuitThreshold: number;
-  circuitCooldownMs: number;
-  rememberQuery: boolean;
-  radar: RadarOptions;
-  qualityPreference: string;
-  sourceSwitchAutoSearch: boolean;
-  quickTerms: string[];
-}
+/**
+ * v2.8.0：配置不再从远端模块包读取，直接用 constants/ModuleConfig 里的常量。
+ * 之前的 `await moduleManager.getConfig("music")` 会走
+ * 内存 → AsyncStorage → 内置包 三级降级，是「模块独立升级」的遗留；
+ * 该机制已整体删除，这里保持同步读取即可。
+ */
+type MusicModuleConfig = typeof MUSIC_MODULE_CONFIG;
 
 export interface MusicCoreResult {
   tracks: MusicTrack[];
@@ -48,7 +44,7 @@ export const loadMusicCore = async (
   country: string,
   force = false,
 ): Promise<MusicCoreResult> => {
-  const config = await moduleManager.getConfig<MusicModuleConfig>("music");
+  const config: MusicModuleConfig = MUSIC_MODULE_CONFIG;
 
   if (breaker.isOpen(config.circuitThreshold ?? 3, config.circuitCooldownMs ?? 60_000)) {
     throw new Error("音乐服务熔断中，直接使用内置曲库");

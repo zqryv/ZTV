@@ -13,8 +13,6 @@ on:
       - 'services/**'
       - 'stores/**'
       - 'modules/**'
-      - 'module-packs/**'
-      - 'module-registry.json'
       - 'assets/**'
       - 'app.json'
       - 'package.json'

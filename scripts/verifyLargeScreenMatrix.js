@@ -160,12 +160,12 @@ check("TV 焦点单轨：不再有 select/up/down 全局消费",
   !has("modules/radio/RadioScreen.tsx", 'case "select"') && !has("modules/radio/RadioScreen.tsx", 'case "down"'));
 check("首项有 TV 初始焦点", has("modules/music/MusicScreen.tsx", "hasTVPreferredFocus") &&
   has("modules/radio/RadioScreen.tsx", "hasTVPreferredFocus"));
-// v2.7.1：屏幕键盘恢复（v2.6.0 删除后电视端搜索框无法输入），
-// 并断言它按左栏宽度自适应，不会在大屏上溢出。
-check("搜索页自绘键盘按左栏宽度自适应",
-  exists("components/SearchKeyboard.tsx") &&
-  has("modules/search/SearchScreen.tsx", "SearchKeyboard") &&
-  has("modules/search/SearchScreen.tsx", "panelWidth"));
+// v2.8.0：自绘屏幕键盘已移除，输入回到系统 / 遥控器自带键盘。
+// 大屏侧仍要保证搜索框不溢出左栏、且能被遥控器激活并输入。
+check("搜索页左栏输入区按宽度自适应",
+  !exists("components/SearchKeyboard.tsx") &&
+  has("modules/search/SearchScreen.tsx", "leftColumnWide") &&
+  has("modules/search/SearchScreen.tsx", "textInputRef.current?.focus()"));
 check("添加源弹窗保存按钮有焦点态",
   has("modules/radio/RadioScreen.tsx", "modalBtnFocused") &&
   has("modules/music/MusicScreen.tsx", "modalBtnFocused"));

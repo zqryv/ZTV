@@ -32,7 +32,6 @@ const SOURCE_DIRS = [
   "stores",
   "utils",
   "public",
-  "module-packs",
   "assets",
 ];
 
@@ -40,7 +39,6 @@ const SOURCE_DIRS = [
 const SOURCE_FILES = [
   "package.json",
   "app.json",
-  "module-registry.json",
   "tsconfig.json",
   "babel.config.js",
   "metro.config.js",
@@ -66,7 +64,7 @@ const IGNORE_EXT = [".log", ".map", ".tsbuildinfo"];
  * 关键：Windows 本地检出是 CRLF、CI（Linux）是 LF，若直接按原始字节哈希，
  * 同一份源码在两个平台会算出不同 buildId，导致「本地提交的指纹」与
  * 「CI 打包进安装包的指纹」不一致。统一去 CR 后即可跨平台稳定。
- * （模块包校验也曾踩过同样的坑，见 modules/checksum.ts。）
+ * （发布到 Pages 的 version.json / build-info.json 也依赖这一点。）
  */
 const TEXT_EXT = [
   ".ts", ".tsx", ".js", ".jsx", ".json", ".json5", ".css", ".scss",

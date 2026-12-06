@@ -59,24 +59,29 @@ export const TARGET_LABELS: Record<UpdateTarget, string> = {
 };
 
 /**
- * v2.5.0 双通道 + Pages 兜底：国内走 jsDelivr 三节点 + GitHub 加速代理，
- * 海外走 raw.githubusercontent.com / github.com 直连；
- * 两组之外再保留已验证可达的 GitHub Pages 站点作为第三通道。
- * 时间戳在「每次请求时」生成，避免 CDN 返回旧版本。
+ * 版本清单候选（v2.8.0 实测重排）。
+ *
+ * 实测结论（国内家宽 / 公司网络）：raw.githubusercontent.com、
+ * cdn.jsdelivr.net、ghproxy.net 均连接失败；能连的只有
+ * api.github.com、Pages 站点与 fastly / gcore 两个 jsDelivr 边缘，
+ * 而后两者对 `@main` 有 CDN 缓存滞后，会返回旧版本号。
+ *
+ * 因此把自有 Pages 的 version.json 放在首位 —— 它随发布同批更新、无缓存滞后。
  */
 const PAGES_BASE = `https://${GITHUB_OWNER.toLowerCase()}.github.io/${GITHUB_REPO}`;
 
 const DOMESTIC_VERSION_MIRRORS: Array<() => string> = [
-  () => `https://cdn.jsdelivr.net/gh/${GITHUB_OWNER}/${GITHUB_REPO}@main/package.json?t=${Date.now()}`,
+  () => `${PAGES_BASE}/version.json?t=${Date.now()}`,
   () => `https://fastly.jsdelivr.net/gh/${GITHUB_OWNER}/${GITHUB_REPO}@main/package.json?t=${Date.now()}`,
   () => `https://gcore.jsdelivr.net/gh/${GITHUB_OWNER}/${GITHUB_REPO}@main/package.json?t=${Date.now()}`,
+  () => `https://cdn.jsdelivr.net/gh/${GITHUB_OWNER}/${GITHUB_REPO}@main/package.json?t=${Date.now()}`,
   () => `https://ghproxy.net/${GITHUB_RAW_BASE}/main/package.json?t=${Date.now()}`,
-  () => `${PAGES_BASE}/version.json?t=${Date.now()}`,
 ];
 
 const OVERSEAS_VERSION_MIRRORS: Array<() => string> = [
   () => `${GITHUB_RAW_BASE}/main/package.json?t=${Date.now()}`,
   () => `https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}/raw/refs/heads/main/package.json?t=${Date.now()}`,
+  () => `${PAGES_BASE}/version.json?t=${Date.now()}`,
 ];
 
 /** 交错排列，保证并发竞速时国内与海外端点都有机会先返回 */
@@ -106,14 +111,6 @@ export const DOWNLOAD_MIRROR_PREFIXES = [
   "https://ghproxy.net/",
   "https://gh-proxy.com/",
   "",
-];
-
-/** 模块清单 / 资源包同样走双通道 jsDelivr + GitHub raw */
-const MODULE_FILE_MIRRORS = [
-  `https://cdn.jsdelivr.net/gh/${GITHUB_OWNER}/${GITHUB_REPO}@main`,
-  `https://fastly.jsdelivr.net/gh/${GITHUB_OWNER}/${GITHUB_REPO}@main`,
-  GITHUB_RAW_BASE,
-  PAGES_BASE,
 ];
 
 export const UPDATE_CONFIG = {
@@ -151,33 +148,24 @@ export const UPDATE_CONFIG = {
    * 构建清单候选地址。
    *
    * 更新判定不再只看版本号：只要源码 / 数据有改动，build-info.json 里的
-   * buildId 就会变化。这些端点与版本清单同源，同样带时间戳绕开 CDN 缓存。
+   * buildId 就会变化。Pages 站点上的该文件随发布同批更新、没有 CDN 缓存滞后，
+   * 因此排在首位；其余端点作为兜底。
    */
   getBuildInfoUrls(): string[] {
     const stamp = Date.now();
     const file = "build-info.json";
     return [
-      `https://cdn.jsdelivr.net/gh/${GITHUB_OWNER}/${GITHUB_REPO}@main/${file}?t=${stamp}`,
+      `${PAGES_BASE}/${file}?t=${stamp}`,
       `https://fastly.jsdelivr.net/gh/${GITHUB_OWNER}/${GITHUB_REPO}@main/${file}?t=${stamp}`,
       `https://gcore.jsdelivr.net/gh/${GITHUB_OWNER}/${GITHUB_REPO}@main/${file}?t=${stamp}`,
+      `https://cdn.jsdelivr.net/gh/${GITHUB_OWNER}/${GITHUB_REPO}@main/${file}?t=${stamp}`,
       `https://ghproxy.net/${GITHUB_RAW_BASE}/main/${file}?t=${stamp}`,
       `${GITHUB_RAW_BASE}/main/${file}?t=${stamp}`,
-      `${PAGES_BASE}/${file}?t=${stamp}`,
     ];
   },
 
   /** 兼容旧调用方：返回一组静态镜像地址 */
   GITHUB_RAW_URLS: VERSION_MIRROR_BUILDERS.map((build) => build()),
-
-  /** v2.5.0：模块清单候选，供模块级独立更新使用（双通道） */
-  getModuleRegistryUrls(): string[] {
-    return MODULE_FILE_MIRRORS.map((base) => `${base}/module-registry.json?t=${Date.now()}`);
-  },
-
-  /** v2.5.0：单个模块资源包候选，升级一个模块只下载几 KB */
-  getModulePackUrls(id: string): string[] {
-    return MODULE_FILE_MIRRORS.map((base) => `${base}/module-packs/${id}.json?t=${Date.now()}`);
-  },
 
   getReleasePageUrl(version: string): string {
     return `${GITHUB_RELEASE_BASE}/tag/v${version}`;

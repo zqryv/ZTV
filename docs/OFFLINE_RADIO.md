@@ -20,7 +20,7 @@ v2.4.0 的 35 个内置电台**全部是实时网络流**。「内置电台无�
 ### 数据流
 
 ```
-module-packs/radio.json（离线节目单，可独立升级）
+constants/ModuleConfig.ts（离线节目单，v2.8.0 起为编译期常量）
         │
         ├─ 联网：cacheProgram(id, url) → expo-file-system / Cache API
         │        → 写入 ztv-offline/<id>.mp3 + AsyncStorage 索引
@@ -35,7 +35,7 @@ module-packs/radio.json（离线节目单，可独立升级）
 
 ## 三、离线节目单
 
-节目单放在模块资源包里（`modules/defaultPacks.ts` → `module-packs/radio.json`），共 12 条，覆盖中国大陆、中国台湾、美国、日本、欧洲、韩国与音乐 / 古典 / 爵士 / 轻音乐 / 电子 / 文化分类。每条包含：
+节目单放在本地配置常量里（`constants/ModuleConfig.ts` 的 `RADIO_MODULE_CONFIG.offlinePrograms`；v2.8.0 前是 `module-packs/radio.json`）。当前**共 0 条** —— 内置离线节目已按需求清空，框架与缓存链路保留，用户可通过「添加电台」自行扩充。每条记录包含：
 
 ```json
 {
@@ -77,7 +77,7 @@ module-packs/radio.json（离线节目单，可独立升级）
 
 ## 六、验证
 
-- `scripts/verifyModules.js`：节目单非空、全部 https、ID 唯一且带 `offline-` 前缀、许可与来源齐全、原生 / Web 双实现、播放器接受 `file://` 与 `blob:`、断网回退与预缓存存在、失焦停止未被破坏 —— 全部 PASS。
+- `scripts/verifyModules.js`：节目单已清空、原生 / Web 双实现、播放器接受 `file://` 与 `blob:`、断网回退与预缓存存在、失焦停止未被破坏 —— 全部 PASS。
 - `scripts/verifyAudioSources.js`：18/18（含内置电台实网探测）。
 - `npx jest --ci --runInBand --silent`：10 suites / 106 tests 通过，含离线节目单数据校验与播放生命周期回归。
 

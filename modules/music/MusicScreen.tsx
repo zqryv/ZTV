@@ -53,6 +53,7 @@ import { ThemedText } from "@/components/ThemedText";
 import { StyledButton } from "@/components/StyledButton";
 import { SearchInput } from "@/components/SearchInput";
 import { FocusablePressable } from "@/components/FocusablePressable";
+import { FocusableTextInput } from "@/components/FocusableTextInput";
 import { loadMusicCore, recordMusicFailure, restoreMusicQuery } from "./musicCore";
 import { Colors } from "@/constants/Colors";
 import { useResponsiveLayout } from "@/hooks/useResponsiveLayout";
@@ -834,51 +835,42 @@ export default function MusicScreen() {
             </FocusablePressable>
           </View>
           <ThemedText style={dyn.modalHint}>填入可直连的 mp3 / m4a / m3u8 音频地址</ThemedText>
-          <TextInput
-            ref={titleInputRef}
-            style={dyn.modalInput}
+          {/*
+            v2.8.0：三个字段统一换成 FocusableTextInput。
+            旧实现只有第一个字段带 autoFocus，而 autoFocus 只在挂载时生效一次，
+            于是「艺术家」和「地址」两格在电视端用遥控器选不中、也打不出字 ——
+            这正是「末尾两个输入框无法聚焦」的直接原因。
+          */}
+          <FocusableTextInput
+            inputRef={titleInputRef}
             placeholder="名称（如：我的歌单 01）"
-            placeholderTextColor="#888"
             value={newTitle}
             onChangeText={setNewTitle}
-            editable={true}
-            focusable={true}
-            showSoftInputOnFocus={true}
             autoFocus={addModalVisible}
             selectTextOnFocus
+            returnKeyType="next"
             onSubmitEditing={() => artistInputRef.current?.focus()}
           />
-          <TextInput
-            ref={artistInputRef}
-            style={dyn.modalInput}
+          <FocusableTextInput
+            inputRef={artistInputRef}
             placeholder="艺术家（选填）"
-            placeholderTextColor="#888"
             value={newArtist}
             onChangeText={setNewArtist}
-            editable={true}
-            focusable={true}
-            showSoftInputOnFocus={true}
+            returnKeyType="next"
             onSubmitEditing={() => urlInputRef.current?.focus()}
           />
-          <View style={dyn.urlPrefixRow}>
-            <ThemedText style={dyn.urlPrefix}>https://</ThemedText>
-            <TextInput
-              ref={urlInputRef}
-              style={[dyn.modalInput, dyn.urlInput]}
-              placeholder="example.com/music.mp3"
-              placeholderTextColor="#888"
-              value={newUrl}
-              onChangeText={setNewUrl}
-              editable={true}
-              focusable={true}
-              showSoftInputOnFocus={true}
-              autoCapitalize="none"
-              autoCorrect={false}
-              keyboardType="url"
-              returnKeyType="done"
-              onSubmitEditing={() => void handleAddSource()}
-            />
-          </View>
+          <FocusableTextInput
+            inputRef={urlInputRef}
+            prefix="https://"
+            placeholder="example.com/music.mp3"
+            value={newUrl}
+            onChangeText={setNewUrl}
+            autoCapitalize="none"
+            autoCorrect={false}
+            keyboardType="url"
+            returnKeyType="done"
+            onSubmitEditing={() => void handleAddSource()}
+          />
           <View style={dyn.modalActions}>
             <FocusablePressable
               onPress={() => setAddModalVisible(false)}
@@ -1171,19 +1163,6 @@ const createStyles = (m: CompactMetrics, spacing: number, rightWidth: number) =>
     modalHeader: { flexDirection: "row", justifyContent: "space-between", alignItems: "center" },
     modalTitle: { fontSize: m.sectionTitle + 1, fontWeight: "bold" },
     modalHint: { fontSize: m.caption + 1, color: Colors.text.tertiary, marginTop: 5, marginBottom: 12 },
-    modalInput: {
-      height: 42, borderWidth: 1, borderColor: Colors.surface.border, borderRadius: m.radiusSm - 2,
-      paddingHorizontal: 10, fontSize: m.body, backgroundColor: Colors.surface.overlay,
-      color: "#fff", marginBottom: 8,
-    },
-    urlPrefixRow: { flexDirection: "row", alignItems: "center" },
-    urlPrefix: {
-      fontSize: m.body, color: Colors.brand.accent, fontWeight: "600", backgroundColor: Colors.surface.overlay,
-      borderLeftWidth: 1, borderTopWidth: 1, borderBottomWidth: 1, borderColor: Colors.surface.border,
-      borderTopLeftRadius: m.radiusSm - 2, borderBottomLeftRadius: m.radiusSm - 2,
-      paddingHorizontal: 8, height: 42, textAlignVertical: "center",
-    },
-    urlInput: { flex: 1, borderTopLeftRadius: 0, borderBottomLeftRadius: 0, borderLeftWidth: 0 },
     modalIconFocused: {
       borderRadius: 8,
       borderWidth: m.focusBorderWidth,

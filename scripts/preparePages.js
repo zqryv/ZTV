@@ -70,7 +70,6 @@ const pkg = JSON.parse(fs.readFileSync(path.join(projectRoot, "package.json"), "
 writeFile("version.json", JSON.stringify({
   version: pkg.version,
   appVersion: pkg.version,
-  moduleRegistry: "module-registry.json",
   updatedAt: new Date().toISOString(),
 }, null, 2) + "\n");
 
@@ -83,22 +82,6 @@ if (fs.existsSync(buildInfoSrc)) {
   console.log("[preparePages] build-info.json 已发布到站点");
 } else {
   console.warn("[preparePages] 警告：根目录缺少 build-info.json，客户端将退回只比版本号");
-}
-
-// v2.5.0：把模块清单与资源包一并发布到站点，便于查看与外部系统集成
-const registrySrc = path.join(projectRoot, "module-registry.json");
-if (fs.existsSync(registrySrc)) {
-  fs.copyFileSync(registrySrc, path.join(root, "module-registry.json"));
-}
-const packsSrc = path.join(projectRoot, "module-packs");
-if (fs.existsSync(packsSrc)) {
-  const packsDst = path.join(root, "module-packs");
-  fs.mkdirSync(packsDst, { recursive: true });
-  for (const file of fs.readdirSync(packsSrc)) {
-    if (file.endsWith(".json")) {
-      fs.copyFileSync(path.join(packsSrc, file), path.join(packsDst, file));
-    }
-  }
 }
 
 // PWA manifest：子路径安装时 start_url / scope / icons 必须是相对或带 base 的路径

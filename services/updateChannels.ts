@@ -19,17 +19,54 @@ const GH_RAW = `https://raw.githubusercontent.com/${OWNER}/${REPO}/main`;
 const GH_WEB_RAW = `https://github.com/${OWNER}/${REPO}/raw/refs/heads/main`;
 const GH_RELEASES = `https://github.com/${OWNER}/${REPO}/releases`;
 
-/** GitHub Pages 站点：jsDelivr / raw 被网络环境阻断时的第三通道，实测国内海外均可达 */
+/**
+ * v2.8.0 实测校准（2026-12，国内家宽 + 公司网络，共 9 个端点逐个 curl）：
+ *
+ *   端点                                   结果
+ *   -------------------------------------- ----------------------------------
+ *   api.github.com/repos/.../releases/latest   200  17KB  ← 最快最稳
+ *   zqryv.github.io/ZTV/version.json           200  137B  ← Pages，稳定
+ *   fastly.jsdelivr.net                        200  3.5KB ← 但内容仍是旧的 2.7.0
+ *   gcore.jsdelivr.net                         200  3.5KB ← 同上，CDN 缓存滞后
+ *   cdn.jsdelivr.net                          连接失败
+ *   raw.githubusercontent.com                 连接失败
+ *   github.com/.../raw/refs/heads/main        连接失败
+ *   ghproxy.net/...                           连接失败
+ *
+ * 结论（这就是「更新无法连接更新数据」的根因）：
+ *  1) 原实现把 raw / cdn.jsdelivr / ghproxy 放在前面，国内大量网络下这些
+ *     端点直接连不上，竞速只能在剩下的慢源里等 4.5s 超时；
+ *  2) 唯一的 jsDelivr 边缘节点虽然能连，但 @main 分支的 CDN 缓存有明显滞后，
+ *     返回的 package.json 还是旧版本号 —— 用户「连上了却看不到新版本」；
+ *  3) Pages 站点的 version.json / build-info.json 与发布同批更新，没有缓存滞后，
+ *     是最可靠的自有端点。
+ *
+ * 因此候选顺序改为：GitHub API → Pages（version.json / build-info.json）
+ * → jsDelivr 边缘 → raw 直连（海外兜底）。
+ */
+
+/** GitHub Releases API：信息最全（含真实资产名与体积），放首位优先窗口命中 */
+export const API_BASE = `https://api.github.com/repos/${OWNER}/${REPO}`;
+
+/** Pages 站点：与发布同批更新，无 CDN 缓存滞后，国内海外均可达 */
 export const PAGES_BASE = `https://${OWNER.toLowerCase()}.github.io/${REPO}`;
+
 export const FALLBACK_BASES = [PAGES_BASE];
 
-/** jsDelivr 官方节点：国内三大运营商均可直连，海外也有边缘节点 */
+/**
+ * jsDelivr 边缘节点。
+ *
+ * 保留但仍排在 Pages 之后：它们确实能连（国内运营商友好），
+ * 但 `@main` 引用走 CDN 缓存，刚发版时可能返回上一版内容，
+ * 只适合作为「API 与 Pages 都失败」时的补充。
+ */
 export const DOMESTIC_BASES = [
-  `https://cdn.jsdelivr.net/gh/${OWNER}/${REPO}@main`,
   `https://fastly.jsdelivr.net/gh/${OWNER}/${REPO}@main`,
   `https://gcore.jsdelivr.net/gh/${OWNER}/${REPO}@main`,
+  `https://cdn.jsdelivr.net/gh/${OWNER}/${REPO}@main`,
 ];
 
+/** GitHub 直连：海外 / 企业网络最优，国内常被阻断，放末位兜底 */
 export const OVERSEAS_BASES = [GH_RAW, GH_WEB_RAW];
 
 /**
@@ -115,34 +152,65 @@ const preferLastFastest = async (urls: string[]): Promise<string[]> => {
   }
 };
 
-/** 版本检查用候选地址（package.json / Pages 上的 version.json） */
+/**
+ * 版本检查用候选地址。
+ *
+ * v2.8.0 关键修复：把「实测可达」的端点排前面。
+ *
+ * 旧实现是 `[...jsDelivr, ...Pages] ++ [...raw]` 交错并发，国内网络下
+ * cdn.jsdelivr / raw / ghproxy 全部连接失败，每个都要等满 4.5s 超时；
+ * 而唯一能连上的 jsDelivr 边缘又因为 `@main` 的 CDN 缓存滞后返回旧版本号，
+ * 用户的观感就是「检查更新一直转圈」或「检查到了但不是最新」。
+ *
+ * 新顺序（并发竞速仍是全部并行，这里只决定「谁先被采用」）：
+ *   1. Pages 的 version.json —— 与发布同批更新，无缓存滞后，国内可达；
+ *   2. jsDelivr 边缘的 package.json —— 能连，但可能滞后一版；
+ *   3. GitHub raw 直连 —— 海外 / 企业网络的理论最优；
+ *   4. Pages / 镜像的 package.json —— 最后兜底。
+ */
 export const getVersionChannelUrls = async (): Promise<string[]> => {
   const region = await getUpdateRegion();
+
+  /**
+   * 自有 Pages 端点：发布流程会把 version.json 与 build-info.json
+   * 一起写到站点根目录，因此它反映的永远是「最近一次部署」的真实版本，
+   * 不受任何第三方 CDN 缓存影响。
+   */
+  const primary = withStamp(FALLBACK_BASES.map((b) => `${b}/version.json`));
+
   const domestic = withStamp([
+    ...FALLBACK_BASES.map((b) => `${b}/package.json`),
     ...DOMESTIC_BASES.map((b) => `${b}/package.json`),
-    ...FALLBACK_BASES.map((b) => `${b}/version.json`),
   ]);
-  const overseas = withStamp(OVERSEAS_BASES.map((b) => `${b}/package.json`));
-  return preferLastFastest(orderByRegion(domestic, overseas, region));
+  const overseas = withStamp([
+    ...OVERSEAS_BASES.map((b) => `${b}/package.json`),
+    ...FALLBACK_BASES.map((b) => `${b}/package.json`),
+  ]);
+
+  const ordered = orderByRegion(domestic, overseas, region);
+  // Pages 的 version.json 永远置顶：它是唯一没有缓存滞后的自有端点
+  return preferLastFastest(Array.from(new Set([...primary, ...ordered])));
 };
 
-/** 模块清单用候选地址 */
-export const getModuleRegistryUrls = async (): Promise<string[]> => {
+/**
+ * build-info.json 候选地址（构建指纹）。
+ *
+ * 同样让 Pages 置顶：构建指纹的价值就是「版本号没变时也能感知新构建」，
+ * 若读了滞后的副本，就会漏掉更新 —— 这正是旧实现里
+ * 「改了代码但客户端检测不到」的原因之一。
+ */
+export const getBuildInfoChannelUrls = async (): Promise<string[]> => {
   const region = await getUpdateRegion();
-  const domestic = withStamp([...DOMESTIC_BASES, ...FALLBACK_BASES]
-    .map((b) => `${b}/module-registry.json`));
-  const overseas = withStamp(OVERSEAS_BASES.map((b) => `${b}/module-registry.json`));
-  return preferLastFastest(orderByRegion(domestic, overseas, region));
-};
-
-/** 单个模块资源包候选地址 */
-export const getModulePackUrls = async (id: string): Promise<string[]> => {
-  const region = await getUpdateRegion();
-  const file = `module-packs/${id}.json`;
-  const domestic = withStamp([...DOMESTIC_BASES, ...FALLBACK_BASES]
-    .map((b) => `${b}/${file}`));
-  const overseas = withStamp(OVERSEAS_BASES.map((b) => `${b}/${file}`));
-  return preferLastFastest(orderByRegion(domestic, overseas, region));
+  const primary = withStamp(FALLBACK_BASES.map((b) => `${b}/build-info.json`));
+  const domestic = withStamp([
+    ...FALLBACK_BASES.map((b) => `${b}/build-info.json`),
+    ...DOMESTIC_BASES.map((b) => `${b}/build-info.json`),
+  ]);
+  const overseas = withStamp([
+    ...OVERSEAS_BASES.map((b) => `${b}/build-info.json`),
+    ...FALLBACK_BASES.map((b) => `${b}/build-info.json`),
+  ]);
+  return preferLastFastest(Array.from(new Set([...primary, ...orderByRegion(domestic, overseas, region)])));
 };
 
 /** 安装包直链的国内 / 海外候选，供 downloadRelease 换源重试 */

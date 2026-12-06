@@ -4,11 +4,21 @@
 
 ## ✨ ZTV 功能
 
-### 当前版本变更（v2.7.1 电视端输入与更新体验修复）
+### 当前版本变更（v2.8.0 移除模块独立升级 / 输入回退 2.0 / 更新链路修复）
+
+本次是一次**减法**：删掉维护成本高于收益的模块独立升级机制，输入回到 2.0 的系统键盘方式，并把更新检查的候选端点按实测可达性重排。
+
+- **模块独立升级已彻底删除**：移除 `components/settings/ModuleUpdateSection.tsx`、`modules/ModuleManager.ts`、`modules/ModuleRegistry.ts`、`modules/defaultPacks.ts`、`modules/contracts.ts`、`modules/checksum.ts`、`module-registry.json`、`module-packs/`、`scripts/buildModulePacks.js`，以及 `app/update.tsx`、`app.json`、`preparePages.js`、`writeBuildInfo.js`、两个 CI 工作流里的全部相关引用。三处 `moduleManager.getConfig(...)` 改为读取新增的 `constants/ModuleConfig.ts` 编译期常量 —— 配置数据本身完整保留，只是不再支持「下发几 KB JSON 就升级模块」。
+- **搜索回到 2.0 的输入方式**：删除自绘屏幕键盘 `components/SearchKeyboard.tsx` 与拼音 IME `utils/pinyinIme.ts`，搜索页改为内联的 `TextInput` + 一个 `Pressable` 外壳，遥控器 OK / 点击都会显式 `textInputRef.current?.focus()`，从而唤起系统 / 遥控器自带输入法。首字母检索（QYN → 庆余年）、热搜榜、A–Z 索引、手机扫码输入全部保留。
+- **末尾两个输入框可正常输入**：`modules/music/MusicScreen.tsx` 的「艺术家 / 地址」与 `modules/radio/RadioScreen.tsx` 的三格输入统一改用 `FocusableTextInput`。根因是旧实现只有首格带 `autoFocus`，而 `autoFocus` 只在挂载时生效一次，其余字段在电视端用遥控器「选中不等于进入编辑态」，因此永远打不出字。
+- **修复更新无法连接更新数据**：这是本次最关键的修复，有实测依据。逐个端点测试（国内家宽）结果：`api.github.com` 200、Pages 站点 200、`fastly/gcore.jsdelivr.net` 200（但 `@main` 有 CDN 缓存滞后，返回旧版本号），而 `raw.githubusercontent.com`、`cdn.jsdelivr.net`、`ghproxy.net` **全部连接失败**。原实现把后面这些放在候选表前面，竞速只能空等 4.5s 超时。现在把自有 Pages 的 `version.json` / `build-info.json` 置顶（随发布同批更新、无缓存滞后），实测 **1128ms 返回正确版本**，整轮竞速 2974ms 结束。
+- **验证**：`tsc --noEmit` 仅剩 2 条 harmony 环境缺 `@ohos/hvigor-ohos-plugin` 的历史信息；Jest 11 suites / 160 tests 全绿；`verifyRefactor` 51/51、`verifyModules` 45/45（已重写，去掉模块升级相关断言）、`verifyLargeScreenMatrix` 248/248；构建指纹 `3442c0b7d54da87f`（146 files）。
+
+### v2.7.1 电视端输入与更新体验修复
 
 本次修复三个电视端反馈的问题，根因都指向 v2.6.0 那次「删掉自绘键盘、改为完全依赖原生输入法」的改动。
 
-- **搜索框重新可输入**：v2.6.0 删除自绘屏幕键盘后，电视 / 投影仪的遥控器既没有硬件键盘、系统输入法也常常调不出来，搜索框彻底输不进字。现在恢复 `components/SearchKeyboard.tsx` 与 `utils/pinyinIme.ts`（屏幕键盘 + 拼音选中文），同时保留原生输入法，两条路径互为兜底。搜索框外层加了 `Pressable`，遥控器 OK 落在框上会显式 `focus()` 并展开键盘 —— TV 上 TextInput 仅被方向键「选中」并不会进入编辑态，这是之前打不出字的关键。
+- **搜索框重新可输入**：v2.6.0 删除自绘屏幕键盘后，电视 / 投影仪的遥控器既没有硬件键盘、系统输入法也常常调不出来，搜索框彻底输不进字。当时恢复了 `components/SearchKeyboard.tsx` 与 `utils/pinyinIme.ts`（屏幕键盘 + 拼音选中文），同时保留原生输入法。**该自绘键盘已在 v2.8.0 按 2.0 的方式移除**，改回「系统 / 遥控器自带键盘 + 显式 `focus()`」的路径，原因见本页顶部的 v2.8.0 说明。
 - **广播地址可正常输入**：新增 `components/FocusableTextInput.tsx`，把「整行可点 / 可按 OK → `focus()` 到真正的输入控件」封装起来。之前只有带 `autoFocus` 的名称框能用，分类与地址框选不中、也调不出输入法。现在名称 → 分类 → 地址三格都能逐格编辑，`https://` 前缀改为装饰渲染，不再挤占输入区域。
 - **更新不再频繁中断**：这是本次最实质的性能修复。旧实现固定 45 秒单块超时 + 1MB 块，在 12KB/s 的镜像上**每一块都必然超时**（1MB ÷ 12KB/s ≈ 85s > 45s），换源再超时，表现为「能检测到更新但老是失败」。改为 512KB 块 + 按块大小自动推算超时（最低按 12KB/s 预算，实测 7KB/s 的镜像也能一块一块啃完），并在同源内就地重试 2 次（带 1s / 3s 退避），只有连续失败才换源、且已下分块全部保留。
 - **进度与取消语义修正**：`cancelDownload` 以前会立刻把进度清零、并且新建一个未中止的信号（导致取消时灵时不灵）。现在取消只置位、保留已下分块，按钮变「继续下载（N%）」；进度回调只增不减，换源 / 重试都不会让进度条倒退。下载中不再叠加「浏览器下载 / 稍后再说 / 跳过此版本」四个按钮，避免遥控器焦点乱跳。
@@ -162,7 +172,7 @@
 | `components/settings/UpdateSection.tsx`、`components/UpdateModal.tsx` | 更新入口全平台可见、更新说明、平台提示与「浏览器下载」按钮 |
 | `utils/DeviceUtils.ts`、`hooks/useResponsiveLayout.ts`、`components/navigation/ResponsiveNavigation.tsx` | 鸿蒙识别、三折/二折/机顶盒形态识别、折叠态实时重排 |
 | `components/settings/DeviceInfoSection.tsx` | 设置页展示系统 / 形态 / 折叠状态 / 屏幕尺寸 / 布局列数 |
-| `components/SearchKeyboard.tsx`、`app/search.tsx`、`constants/HotSearch.ts` | 内置屏幕键盘、搜索页分栏重做、71 条热搜与 TOP10 宫格 |
+| `components/SearchKeyboard.tsx`、`app/search.tsx`、`constants/HotSearch.ts` | ~~内置屏幕键盘~~（v2.8.0 已移除）、搜索页分栏重做、71 条热搜与 TOP10 宫格 |
 | `public/manifest.json`、`app/+html.tsx` | PWA 清单与安全区域适配，供鸿蒙 NEXT「添加到桌面」 |
 | `hooks/useSafeTVEventHandler.ts` | 跨平台 TV 遥控器事件安全封装 |
 | `constants/Colors.ts`、`components/navigation/*` | 设计系统令牌、四端导航与视觉统一 |
@@ -205,7 +215,9 @@ yarn typecheck       # TypeScript 类型检查
 
 ## 🔄 自动更新
 
-设置页的「检查更新」优先请求 GitHub Releases API 读取最新 tag、更新说明与真实资源名；API 不可用（限流或网络问题）时依次回退 `raw.githubusercontent.com` → jsDelivr → `github.com/raw` 上的 `package.json`。下载链接根据设备形态自动选择：Android TV / 手机 / 鸿蒙兼容层走应用内 APK 安装；iOS / 桌面 / 鸿蒙 NEXT 自动打开对应 Release 下载页。所有平台均保留「浏览器下载」兜底。部署到自己的仓库后，把 `constants/UpdateConfig.ts` 中的 `GITHUB_OWNER` / `GITHUB_REPO` 改成你的用户名与仓库名即可。
+设置页的「检查更新」优先请求 GitHub Releases API 读取最新 tag、更新说明与真实资源名；API 不可用（限流或网络问题）时回退到 **GitHub Pages 站点**上的 `version.json` / `build-info.json`，再回退到 jsDelivr 边缘与 `raw.githubusercontent.com` 上的 `package.json`。下载链接根据设备形态自动选择：Android TV / 手机 / 鸿蒙兼容层走应用内 APK 安装；iOS / 桌面 / 鸿蒙 NEXT 自动打开对应 Release 下载页。所有平台均保留「浏览器下载」兜底。部署到自己的仓库后，把 `constants/UpdateConfig.ts` 与 `services/updateChannels.ts` 中的 `GITHUB_OWNER` / `GITHUB_REPO` 改成你的用户名与仓库名即可。
+
+> **v2.8.0 更新检查端点重排（实测依据）**：逐一探测 9 个候选端点后发现，`raw.githubusercontent.com`、`cdn.jsdelivr.net`、`ghproxy.net` 在国内家宽下**全部连接失败**；`fastly/gcore.jsdelivr.net` 能连但 `@main` 引用受 CDN 缓存影响会返回**旧版本号**。因此把自有 Pages 的 `version.json` / `build-info.json` 置顶 —— 它随发布同批更新、不经第三方缓存。实测该配置下检查耗时 **1128ms** 拿到正确版本，整轮竞速 2974ms 结束（旧实现串行最坏 26s+）。
 
 ### 国内网络下的下载（v2.7.0 重写）
 
@@ -217,7 +229,8 @@ GitHub 在中国大陆经常连不通或只有几十 KB/s，更新失败几乎�
 - **开下前先探源**。1 字节 Range 探测即可判断该源是否可下载（拦掉镜像限流时返回的 `200 + text/html` 错误页）、整包多大、是否支持 Range，避免用户对着 0% 干等 45 秒才发现源不通。
 - **失败可读**。`utils/updateErrors.ts` 把异常归类为网络不可达 / TLS 握手失败 / HTTP 状态异常 / 内容无效 / 连接停滞 / 文件不完整 / 存储不足 / 平台不支持，弹窗给出一句话结论加具体建议，而不是抛出 `TypeError: Network request failed`。
 - **可取消且保留进度**。下载中可点「取消下载」，已下载的分块保留，回来重试接着下。
-- 镜像顺序按实测吞吐排列（`constants/UpdateConfig.ts`、`services/updateChannels.ts`）：`ghproxy.net` → `gh-proxy.com` → 直连 `github.com`，每档都可跳过。
+- 下载镜像顺序按实测吞吐排列（`constants/UpdateConfig.ts`、`services/updateChannels.ts`）：`ghproxy.net` → `gh-proxy.com` → 直连 `github.com`，每档都可跳过。
+- **v2.8.0 补充**：上述镜像在部分网络下会完全连不通，属正常现象——下载器会逐个跳过并保留已下分块，不会因为一个源不通就整体失败。若所有加速镜像都不可用，请用「浏览器下载」获取安装包。
 
 ## ⚠️ 免责声明
 

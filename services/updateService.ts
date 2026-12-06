@@ -19,10 +19,9 @@ import {
   getUpdateRegion,
   setUpdateRegion,
   getVersionChannelUrls,
+  getBuildInfoChannelUrls,
   UpdateRegion,
 } from "@/services/updateChannels";
-import { moduleManager } from "@/modules/ModuleManager";
-import { ModuleApplyResult, ModuleId, ModuleUpdateInfo } from "@/modules/contracts";
 import { downloadAsset, findExistingAsset } from "@/services/updateDownloader";
 import {
   classifyUpdateFailure,
@@ -322,9 +321,13 @@ class UpdateService {
    * 这是「版本号不变也能感知更新」的关键：清单里的 buildId 由源码/数据内容算出，
    * 任何改动都会让它变化。全部端点失败时返回 null，此时判定退回版本号比较，
    * 保证更新功能不会因单一清单缺失而整体失效。
+   *
+   * v2.8.0：候选来源改为 `getBuildInfoChannelUrls()`，把 Pages 站点置顶 ——
+   * 实测 jsDelivr 的 `@main` 有 CDN 缓存滞后，会读到上一版指纹从而漏掉更新。
    */
   private async fetchRemoteBuildInfo(timeoutMs: number): Promise<RemoteBuildInfo | null> {
-    const urls = UPDATE_CONFIG.getBuildInfoUrls();
+    const channelUrls = await getBuildInfoChannelUrls().catch(() => [] as string[]);
+    const urls = Array.from(new Set([...channelUrls, ...UPDATE_CONFIG.getBuildInfoUrls()]));
     try {
       return await firstFulfilled<RemoteBuildInfo>(
         urls.map((url) =>
@@ -620,22 +623,9 @@ class UpdateService {
     return localBuildId !== remote;
   }
 
-  // ── v2.5.0 模块级独立更新：不下载整包 App，不影响其它模块 ──────────────
-  async checkModuleUpdates(): Promise<ModuleUpdateInfo[]> {
-    return moduleManager.checkModuleUpdates();
-  }
-
-  async updateModule(id: ModuleId): Promise<ModuleApplyResult> {
-    return moduleManager.updateModule(id);
-  }
-
-  async rollbackModule(id: ModuleId): Promise<void> {
-    await moduleManager.rollback(id);
-  }
-
-  async getModuleStates() {
-    return moduleManager.getStates();
-  }
+  // ── v2.8.0：模块级独立更新已整体移除 ─────────────────────────────────
+  // 原先这里转发 moduleManager 的 checkModuleUpdates / updateModule /
+  // rollback / getStates 四个方法。模块包机制删除后它们没有调用方，一并移除。
 
   getUpdateRegion(): Promise<UpdateRegion> {
     return getUpdateRegion();
