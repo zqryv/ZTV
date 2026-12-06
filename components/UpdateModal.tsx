@@ -24,12 +24,14 @@ export function UpdateModal() {
     installUpdate,
     openReleasePage,
     skipThisVersion,
+    cancelDownload,
     inAppInstall,
     target,
     releaseNotes,
     downloadedPath,
     currentBuildId,
     remoteBuildId,
+    assetSize,
   } = useUpdateStore();
 
   async function handleUpdate() {
@@ -53,12 +55,22 @@ export function UpdateModal() {
     await skipThisVersion();
   }
 
+  /**
+   * 按钮文案要能反映当前处境：
+   *  - 失败过（error 非空）时显示「重试下载」，让用户知道点下去是继续而不是重来；
+   *  - 已下了一部分再失败，同样显示「继续下载」。
+   */
+  const hasPartialOrError = !!error && !downloadedPath;
   const getButtonText = () => {
     if (!inAppInstall) return "前往下载页面";
     if (downloading) return `下载中 ${downloadProgress}%`;
     if (downloadedPath) return "立即安装";
+    if (hasPartialOrError) return "重试下载";
     return "立即更新";
   };
+
+  /** 安装包体积，用于在弹窗里给出「还要下多少」的预期 */
+  const sizeText = assetSize > 0 ? `${(assetSize / 1048576).toFixed(1)} MB` : "";
 
   return (
     <Modal visible={showUpdateModal} transparent animationType="fade" onRequestClose={handleLater}>
@@ -95,11 +107,33 @@ export function UpdateModal() {
               <View style={styles.progressBar}>
                 <View style={[styles.progressFill, { width: `${downloadProgress}%` }]} />
               </View>
-              <ThemedText style={styles.progressText}>{downloadProgress}%</ThemedText>
+              <ThemedText style={styles.progressText}>
+                {downloadProgress}%
+                {sizeText ? ` · 共 ${sizeText}` : ""}
+              </ThemedText>
+              {/*
+                可取消很重要：国内镜像 75KB/s 时 70MB 要下十几分钟，
+                用户想放弃却只能杀掉 App。取消后已下分块保留，下次续传。
+              */}
+              <FocusablePressable
+                onPress={cancelDownload}
+                accessibilityLabel="取消下载"
+                style={styles.cancelButton}
+                focusStyle={styles.buttonFocused}
+              >
+                <ThemedText style={styles.cancelText}>取消下载（已下载部分会保留）</ThemedText>
+              </FocusablePressable>
             </View>
           )}
 
           {error && <ThemedText style={styles.errorText}>{error}</ThemedText>}
+
+          {/* 失败时给出明确的下一步，而不是只显示红字 */}
+          {!!error && inAppInstall && !downloading && (
+            <ThemedText style={styles.hintText}>
+              已自动尝试国内加速镜像；若仍失败，请用下方「浏览器下载」。
+            </ThemedText>
+          )}
 
           <View style={styles.buttonContainer}>
             <FocusablePressable
@@ -239,8 +273,28 @@ const styles = StyleSheet.create({
   errorText: {
     fontSize: Platform.isTV ? 16 : 14,
     color: "#ff4444",
-    marginBottom: 16,
+    marginBottom: 8,
     textAlign: "center",
+  },
+  hintText: {
+    fontSize: Platform.isTV ? 13 : 11,
+    color: Colors.text.tertiary,
+    marginBottom: 14,
+    textAlign: "center",
+    lineHeight: Platform.isTV ? 19 : 16,
+  },
+  cancelButton: {
+    marginTop: 10,
+    paddingVertical: 8,
+    paddingHorizontal: 14,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: Colors.surface.border,
+    alignSelf: "center",
+  },
+  cancelText: {
+    fontSize: Platform.isTV ? 14 : 12,
+    color: Colors.text.secondary,
   },
   buttonContainer: {
     width: "100%",

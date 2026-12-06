@@ -13,7 +13,19 @@
 - **分片仍走原 CDN**：清洗后的播放列表落到本地缓存文件，其中的相对分片地址已被改写为绝对地址，清晰度、带宽、拖动行为与原来完全一致。
 - **失败自动兜底**：拉取、解析、落盘任一步出错，都回退到原始地址，保证「去广告坏掉也不能让片子播不了」。
 - **参考实现**：思路参照 [MoonTVPlus](https://github.com/mtvpls/MoonTVPlus) 的「智能去广告 / 自定义去广告代码」（其基于 ArtPlayer + hls.js 的 `xhrSetup` 拦截播放列表）。本项目播放器为 expo-av 原生解析，无法用 hls.js，因此在等价位置（URL 进入播放器之前）完成同样的「拉取 → 识别 → 重写」。
-- **验证**：`tsc --noEmit` 0 错误、Jest 11 suites / 133 tests（新增 `hlsAdFilter` 26 项）、`verifyRefactor` 49/49、`verifyModules` 54/54、`verifyAudioSources` 12/12、`verifyLargeScreenMatrix` 248/248。
+- **验证**：`tsc --noEmit` 0 错误、Jest 13 suites / 164 tests（新增 `hlsAdFilter` 26 项）、`verifyRefactor` 51/51、`verifyModules` 54/54、`verifyAudioSources` 12/12、`verifyLargeScreenMatrix` 248/248。
+
+### 同一版本（v2.7.0）的国内网络更新优化
+
+版本号保持 2.7.0 不变，只替换下载层实现，发布方式仍是 GitHub Releases：
+
+- **重写安装包下载**：新增 `services/updateDownloader.ts`，用 `react-native-blob-util` 做 1 MB Range 分块续传。旧实现的 `resumeData` 只有 iOS 提供，Android 上从未真正续传过。
+- **跨进程续传**：分块与同源指纹（`ETag / Last-Modified / 整包长度`）都落盘，App 被杀后重开仍能只补未完成的块；指纹不一致则丢弃分块重下，避免拼出「字节数正确但装不上」的包。
+- **失败原因归类**：新增 `utils/updateErrors.ts`，把八类底层异常翻成可操作的中文提示（含「哪些镜像失败了、建议怎么办」）。
+- **版本检查加固**：镜像返回 `200 + HTML` 错误页时不再抛 `SyntaxError`，而是识别为「内容无效」并换源。
+- **镜像顺序按实测吞吐重排**：`ghproxy.net` → `gh-proxy.com` → 直连，见 `constants/UpdateConfig.ts` 与 `services/updateChannels.ts`。
+<!-- 版本策略：常规改动必须升版本号以便客户端自动检测；本次为同版本内替换下载实现，刻意不升，避免出现「两个 2.7.0 内容不同」的困扰 -->
+- **验证**：`tsc --noEmit` 仅剩 2 条 harmony 环境缺 `@ohos/hvigor-ohos-plugin` 的历史信息；Jest 13 suites / 164 tests（新增 `updateDownloader` 10 项、`updateErrors` 21 项）；四个 verify 脚本全绿；`build-info.json` 已按新源码重新生成并通过 `--check`。
 
 ### v2.6.0 遥控器交互修复 / 焦点高亮 / 分类更名
 
@@ -184,6 +196,18 @@ yarn typecheck       # TypeScript 类型检查
 ## 🔄 自动更新
 
 设置页的「检查更新」优先请求 GitHub Releases API 读取最新 tag、更新说明与真实资源名；API 不可用（限流或网络问题）时依次回退 `raw.githubusercontent.com` → jsDelivr → `github.com/raw` 上的 `package.json`。下载链接根据设备形态自动选择：Android TV / 手机 / 鸿蒙兼容层走应用内 APK 安装；iOS / 桌面 / 鸿蒙 NEXT 自动打开对应 Release 下载页。所有平台均保留「浏览器下载」兜底。部署到自己的仓库后，把 `constants/UpdateConfig.ts` 中的 `GITHUB_OWNER` / `GITHUB_REPO` 改成你的用户名与仓库名即可。
+
+### 国内网络下的下载（v2.7.0 重写）
+
+GitHub 在中国大陆经常连不通或只有几十 KB/s，更新失败几乎都发生在下载阶段。v2.7.0 把下载层换成 **Range 分块续传**（`services/updateDownloader.ts`，基于项目已有的 `react-native-blob-util` 原生 OkHttp / NSURLSession）：
+
+- **真断点续传**。每 1 MB 一块单独落盘，中断后重跑只补没下完的块。旧实现用的 `expo-file-system` `createDownloadResumable` 的 `resumeData` **只有 iOS 提供**，Android 恒为空 —— 也就是说以前在 Android 上从未真正续传过，每次换源都从 0 开始。
+- **换源不丢进度**。镜像 A 下到 60% 挂掉，切到镜像 B 时已完成的块直接复用，只重下失败的那一块。
+- **跨镜像一致性校验**。不同镜像可能缓存了不同时刻的同一个 release 资产，把 A 的前 30 MB 和 B 的后 40 MB 拼在一起会得到「字节数完全正确但装不上」的包。因此首块成功时把 `ETag / Last-Modified / 整包长度` 作为指纹**落盘**（`<target>.chunks/fingerprint.meta`），换源或跨进程重启后指纹不一致就丢弃分块重下。用整包长度而不是 `Content-Length`，因为探测请求只取 1 字节，`Content-Length` 恒为 1。
+- **开下前先探源**。1 字节 Range 探测即可判断该源是否可下载（拦掉镜像限流时返回的 `200 + text/html` 错误页）、整包多大、是否支持 Range，避免用户对着 0% 干等 45 秒才发现源不通。
+- **失败可读**。`utils/updateErrors.ts` 把异常归类为网络不可达 / TLS 握手失败 / HTTP 状态异常 / 内容无效 / 连接停滞 / 文件不完整 / 存储不足 / 平台不支持，弹窗给出一句话结论加具体建议，而不是抛出 `TypeError: Network request failed`。
+- **可取消且保留进度**。下载中可点「取消下载」，已下载的分块保留，回来重试接着下。
+- 镜像顺序按实测吞吐排列（`constants/UpdateConfig.ts`、`services/updateChannels.ts`）：`ghproxy.net` → `gh-proxy.com` → 直连 `github.com`，每档都可跳过。
 
 ## ⚠️ 免责声明
 

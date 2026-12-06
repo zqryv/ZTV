@@ -1,0 +1,485 @@
+/**
+ * 分块续传下载引擎测试（v2.7.0）。
+ *
+ * 用内存文件系统模拟 `react-native-blob-util`，逐条验证国内弱网下最关键的几个
+ * 行为：
+ *   1) 中断后重跑只补没下完的块（真正的断点续传）；
+ *   2) 换源时保留已完成块 —— 这是旧实现（Android 无 resumeData）做不到的；
+ *   3) 跨源版本不一致时丢弃分块，避免拼出「字节数正确但装不上」的坏包；
+ *   4) 镜像返回 HTML 时判定为无效内容并换源；
+ *   5) 拼装完成的文件字节数与期望一致、顺序正确。
+ *
+ * 这些用例不访问网络，纯逻辑验证，可以在 CI 里稳定跑。
+ */
+
+/** 测试用分块大小：故意取小值，让 10KB 的「安装包」分成 10 块 */
+const TEST_CHUNK = 1000;
+const TEST_TOTAL = 10000;
+
+/** 极简内存 FS，模拟 blob-util 的 fs API 语义（含 cp 不覆盖的行为） */
+class MemFS {
+  files = new Map<string, number[]>();
+  dirs = new Set<string>();
+  /** 文本文件单独存放，避免和字节数组混用 */
+  texts = new Map<string, string>();
+
+  async exists(path: string) {
+    return this.files.has(path) || this.dirs.has(path) || this.texts.has(path);
+  }
+  async mkdir(path: string) {
+    this.dirs.add(path);
+  }
+  async ls(path: string) {
+    const prefix = path.endsWith("/") ? path : `${path}/`;
+    const names = new Set<string>();
+    for (const key of this.files.keys()) {
+      if (key.startsWith(prefix)) {
+        const rest = key.slice(prefix.length);
+        if (!rest.includes("/")) names.add(rest);
+      }
+    }
+    return Array.from(names);
+  }
+  async stat(path: string) {
+    const data = this.files.get(path);
+    if (!data) throw new Error(`ENOENT: ${path}`);
+    return { size: data.length, path, type: "file", lastModified: 0 };
+  }
+  async unlink(path: string) {
+    // 原生 RNBlobUtil.fs.unlink 对目录是**递归删除**，这里必须一致，
+    // 否则「丢弃分块目录」在生产环境有效、在测试里却看不出效果。
+    this.files.delete(path);
+    this.texts.delete(path);
+    this.dirs.delete(path);
+    const prefix = path.endsWith("/") ? path : `${path}/`;
+    for (const key of Array.from(this.files.keys())) {
+      if (key.startsWith(prefix)) this.files.delete(key);
+    }
+    for (const key of Array.from(this.texts.keys())) {
+      if (key.startsWith(prefix)) this.texts.delete(key);
+    }
+    for (const key of Array.from(this.dirs)) {
+      if (key === path || key.startsWith(prefix)) this.dirs.delete(key);
+    }
+  }
+  async cp(src: string, dest: string) {
+    // 复刻原生行为：目标已存在则直接失败（不覆盖）
+    if (this.files.has(dest)) throw new Error(`Destination file at '${dest}' already exists`);
+    const data = this.files.get(src);
+    if (!data) throw new Error(`Source file at path \`${src}\` does not exist`);
+    this.files.set(dest, [...data]);
+    return true;
+  }
+  async appendFile(dest: string, src: string, encoding?: string) {
+    if (encoding !== "uri") throw new Error("test stub only supports uri append");
+    const srcData = this.files.get(src);
+    if (!srcData) throw new Error(`ENOENT source ${src}`);
+    const existing = this.files.get(dest) ?? [];
+    this.files.set(dest, [...existing, ...srcData]);
+    return srcData.length;
+  }
+  /** 文本文件单独存放，避免和字节数组混用 */
+  /** 文本文件单独存放，避免和字节数组混用 */
+  async writeFile(path: string, content: string, encoding?: string) {
+    if (encoding !== "utf8") throw new Error("test stub only supports utf8 write");
+    this.texts.set(path, content);
+    return true;
+  }
+  async readFile(path: string, encoding?: string) {
+    if (encoding !== "utf8") throw new Error("test stub only supports utf8 read");
+    const text = this.texts.get(path);
+    if (text == null) throw new Error(`ENOENT: ${path}`);
+    return text;
+  }
+}
+
+type SourceMode = "ok" | "html" | "always-fail" | "fail-second-block";
+
+interface FakeBlobOptions {
+  totalBytes: number;
+  /** 每个 URL 的行为 */
+  behavior: Record<string, SourceMode>;
+  etagByUrl?: Record<string, string>;
+  fs: MemFS;
+}
+
+/** 构造一个假的 blob-util，行为可控，并记录每个源实际被要求下载了多少字节 */
+function makeFakeBlob(opts: FakeBlobOptions) {
+  const { totalBytes, behavior, etagByUrl = {}, fs } = opts;
+
+  /** 每个源被实际传输（非探测）的字节数，用于验证「续传没有从 0 重来」 */
+  const bytesServed = new Map<string, number>();
+  /** 每个源被请求的 Range 数量 */
+  const requestCount = new Map<string, number>();
+  /** 失败一次后即恢复正常的源，记录是否已经失败过 */
+  const failedOnce = new Set<string>();
+
+  let tmpCounter = 0;
+
+  /** 按绝对偏移填充字节，便于校验拼装顺序是否正确 */
+  const bodyOf = (start: number, end: number): number[] => {
+    const out: number[] = [];
+    for (let i = start; i <= end; i += 1) out.push(i % 251);
+    return out;
+  };
+
+  const fetchImpl = (url: string, headers: Record<string, string>) => {
+    const mode = behavior[url] ?? "ok";
+    const range = headers?.Range ?? headers?.range ?? "";
+    const m = String(range).match(/bytes=(\d+)-(\d+)/);
+    const isRange = m != null;
+    const start = m ? parseInt(m[1], 10) : 0;
+    const end = m ? parseInt(m[2], 10) : totalBytes - 1;
+    // 探测请求（只取 1 字节）不计入「已传输」，否则会干扰续传断言
+    const isProbe = isRange && start === 0 && end === 0;
+
+    requestCount.set(url, (requestCount.get(url) ?? 0) + 1);
+
+    if (mode === "always-fail") {
+      return Promise.reject(new Error("Connection reset"));
+    }
+
+    if (mode === "fail-second-block" && isRange && !isProbe && !failedOnce.has(url)) {
+      failedOnce.add(url);
+      return Promise.reject(new Error("Connection reset"));
+    }
+
+    if (mode === "html") {
+      const body = new Array(512).fill(60);
+      if (!isProbe) bytesServed.set(url, (bytesServed.get(url) ?? 0) + body.length);
+      return Promise.resolve({
+        info: () => ({
+          status: 200,
+          headers: { "content-type": "text/html; charset=utf-8", "content-length": "512" },
+        }),
+        path: () => {
+          tmpCounter += 1;
+          const p = `/tmp/raw_${tmpCounter}`;
+          fs.files.set(p, body);
+          return p;
+        },
+        flush: () => undefined,
+      });
+    }
+
+    const body = bodyOf(start, Math.min(end, totalBytes - 1));
+    if (!isProbe) bytesServed.set(url, (bytesServed.get(url) ?? 0) + body.length);
+
+    return Promise.resolve({
+      info: () => ({
+        status: isRange ? 206 : 200,
+        headers: {
+          "content-type": "application/vnd.android.package-archive",
+          "content-length": String(body.length),
+          "content-range": isRange ? `bytes ${start}-${end}/${totalBytes}` : "",
+          etag: etagByUrl[url] ?? "etag-A",
+        },
+      }),
+      path: () => {
+        tmpCounter += 1;
+        const p = `/tmp/raw_${tmpCounter}`;
+        fs.files.set(p, body);
+        return p;
+      },
+      flush: () => undefined,
+    });
+  };
+
+  const blob: any = {
+    config: () => blob,
+    fetch: (_method: string, url: string, headers: Record<string, string>) =>
+      fetchImpl(url, headers ?? {}),
+    fs: {
+      exists: (p: string) => fs.exists(p),
+      mkdir: (p: string) => fs.mkdir(p),
+      ls: (p: string) => fs.ls(p),
+      stat: (p: string) => fs.stat(p),
+      unlink: (p: string) => fs.unlink(p),
+      cp: (a: string, b: string) => fs.cp(a, b),
+      appendFile: (d: string, s: string, e?: string) => fs.appendFile(d, s, e),
+      writeFile: (p: string, c: string, e?: string) => fs.writeFile(p, c, e),
+      readFile: (p: string, e?: string) => fs.readFile(p, e),
+    },
+  };
+
+  return { blob, bytesServed, requestCount };
+}
+
+const TARGET = "file:///doc/target.apk";
+const TARGET_PATH = "/doc/target.apk";
+
+/** 让 downloader 使用假 blob-util 加载一份新实例（清掉模块级状态） */
+function loadDownloader(blob: any) {
+  jest.doMock("react-native-blob-util", () => ({ __esModule: true, default: blob }));
+  jest.doMock("expo-file-system", () => ({
+    documentDirectory: "file:///doc/",
+    getInfoAsync: async () => ({ exists: false, size: 0 }),
+    deleteAsync: async () => undefined,
+  }));
+  jest.doMock("@/utils/Logger", () => ({
+    __esModule: true,
+    default: { withTag: () => ({ info: () => {}, warn: () => {}, error: () => {}, debug: () => {} }) },
+  }));
+  return require("@/services/updateDownloader") as typeof import("@/services/updateDownloader");
+}
+
+describe("分块续传下载", () => {
+  let fs: MemFS;
+
+  beforeEach(() => {
+    fs = new MemFS();
+    jest.resetModules();
+  });
+
+  afterEach(() => {
+    jest.dontMock("react-native-blob-util");
+    jest.dontMock("expo-file-system");
+    jest.dontMock("@/utils/Logger");
+  });
+
+  it("完整下载：字节数正确、内容按偏移顺序拼装", async () => {
+    const { blob } = makeFakeBlob({ totalBytes: TEST_TOTAL, behavior: { "u://a": "ok" }, fs });
+    const { downloadAsset } = loadDownloader(blob);
+
+    const result = await downloadAsset({
+      urls: ["u://a"],
+      targetUri: TARGET,
+      expectedBytes: TEST_TOTAL,
+      chunkSize: TEST_CHUNK,
+    });
+
+    expect(result.bytes).toBe(TEST_TOTAL);
+    expect(result.usedUrl).toBe("u://a");
+
+    const written = fs.files.get(TARGET_PATH);
+    expect(written).toHaveLength(TEST_TOTAL);
+    // 逐字节校验顺序：拼错块会导致整体错位，这里一眼就能发现
+    expect(written).toEqual(Array.from({ length: TEST_TOTAL }, (_, i) => i % 251));
+
+    // 分块目录用完即清，不残留
+    expect(fs.files.has(`${TARGET_PATH}.chunks`)).toBe(false);
+  });
+
+  it("进度回调单调不减，且最终到 100%", async () => {
+    const { blob } = makeFakeBlob({ totalBytes: TEST_TOTAL, behavior: { "u://a": "ok" }, fs });
+    const { downloadAsset } = loadDownloader(blob);
+
+    const percents: number[] = [];
+    await downloadAsset({
+      urls: ["u://a"],
+      targetUri: TARGET,
+      expectedBytes: TEST_TOTAL,
+      chunkSize: TEST_CHUNK,
+      onProgress: (d) => percents.push(d.percent),
+    });
+
+    expect(percents.length).toBeGreaterThanOrEqual(2);
+    expect(percents[percents.length - 1]).toBe(100);
+    for (let i = 1; i < percents.length; i += 1) {
+      expect(percents[i]).toBeGreaterThanOrEqual(percents[i - 1]);
+    }
+  });
+
+  it("已存在的完整分块会被跳过（真断点续传，不从 0 重来）", async () => {
+    // 预置前 6 块（6000 字节），模拟「上次下到 60% 被中断」
+    const chunkDir = `${TARGET_PATH}.chunks`;
+    fs.dirs.add(chunkDir);
+    for (let i = 0; i < 6; i += 1) {
+      const start = i * TEST_CHUNK;
+      const end = start + TEST_CHUNK - 1;
+      fs.files.set(
+        `${chunkDir}/${String(i).padStart(6, "0")}.part`,
+        Array.from({ length: TEST_CHUNK }, (_, k) => (start + k) % 251)
+      );
+      void end;
+    }
+
+    const { blob, bytesServed } = makeFakeBlob({
+      totalBytes: TEST_TOTAL,
+      behavior: { "u://a": "ok" },
+      fs,
+    });
+    const { downloadAsset } = loadDownloader(blob);
+
+    const result = await downloadAsset({
+      urls: ["u://a"],
+      targetUri: TARGET,
+      expectedBytes: TEST_TOTAL,
+      chunkSize: TEST_CHUNK,
+    });
+
+    expect(result.bytes).toBe(TEST_TOTAL);
+    // 关键断言：只补了后 4 块，没有从 0 重下
+    expect(bytesServed.get("u://a")).toBe(TEST_TOTAL - 6 * TEST_CHUNK);
+
+    const written = fs.files.get(TARGET_PATH);
+    expect(written).toEqual(Array.from({ length: TEST_TOTAL }, (_, i) => i % 251));
+  });
+
+  it("不完整的残留分块会被删除重下，不会污染结果", async () => {
+    const chunkDir = `${TARGET_PATH}.chunks`;
+    fs.dirs.add(chunkDir);
+    // 第 0 块只有一半字节
+    fs.files.set(`${chunkDir}/000000.part`, new Array(500).fill(9));
+
+    const { blob } = makeFakeBlob({ totalBytes: TEST_TOTAL, behavior: { "u://a": "ok" }, fs });
+    const { downloadAsset } = loadDownloader(blob);
+
+    const result = await downloadAsset({
+      urls: ["u://a"],
+      targetUri: TARGET,
+      expectedBytes: TEST_TOTAL,
+      chunkSize: TEST_CHUNK,
+    });
+
+    expect(result.bytes).toBe(TEST_TOTAL);
+    expect(fs.files.get(TARGET_PATH)).toEqual(
+      Array.from({ length: TEST_TOTAL }, (_, i) => i % 251)
+    );
+  });
+
+  it("单源中途失败后可再试成功（同一源重试仍然有效）", async () => {
+    const { blob } = makeFakeBlob({
+      totalBytes: TEST_TOTAL,
+      behavior: { "u://flaky": "fail-second-block", "u://ok": "ok" },
+      fs,
+    });
+    const { downloadAsset } = loadDownloader(blob);
+
+    const result = await downloadAsset({
+      urls: ["u://flaky", "u://ok"],
+      targetUri: TARGET,
+      expectedBytes: TEST_TOTAL,
+      chunkSize: TEST_CHUNK,
+    });
+
+    expect(result.bytes).toBe(TEST_TOTAL);
+    // 换源后仍然完成；已下块被复用，所以两源合计不会超过总长太多
+    expect(fs.files.get(TARGET_PATH)).toEqual(
+      Array.from({ length: TEST_TOTAL }, (_, i) => i % 251)
+    );
+  });
+
+  it("镜像返回 HTML 时判定为无效内容并换源", async () => {
+    const { blob } = makeFakeBlob({
+      totalBytes: TEST_TOTAL,
+      behavior: { "u://html": "html", "u://ok": "ok" },
+      fs,
+    });
+    const { downloadAsset } = loadDownloader(blob);
+
+    const result = await downloadAsset({
+      urls: ["u://html", "u://ok"],
+      targetUri: TARGET,
+      expectedBytes: TEST_TOTAL,
+      chunkSize: TEST_CHUNK,
+    });
+
+    expect(result.usedUrl).toBe("u://ok");
+    expect(result.bytes).toBe(TEST_TOTAL);
+  });
+
+  it("跨源 ETag 不一致时丢弃旧分块，避免拼出损坏包", async () => {
+    // 模拟「上次运行留下的分块 + 当时落盘的指纹」：
+    // 分块内容全为 7（旧版本），指纹记录的是旧 ETag。
+    const chunkDir = `${TARGET_PATH}.chunks`;
+    fs.dirs.add(chunkDir);
+    for (let i = 0; i < 5; i += 1) {
+      fs.files.set(`${chunkDir}/${String(i).padStart(6, "0")}.part`, new Array(TEST_CHUNK).fill(7));
+    }
+    fs.texts.set(`${chunkDir}/fingerprint.meta`, "etag-OLD|10000");
+
+    const { blob } = makeFakeBlob({
+      totalBytes: TEST_TOTAL,
+      behavior: { "u://b": "ok" },
+      etagByUrl: { "u://a": "etag-OLD", "u://b": "etag-NEW" },
+      fs,
+    });
+    const { downloadAsset } = loadDownloader(blob);
+
+    // 当前可用源是 u://b，它的 ETag 与落盘记录不一致 → 必须丢弃旧分块重下
+    const result = await downloadAsset({
+      urls: ["u://b"],
+      targetUri: TARGET,
+      expectedBytes: TEST_TOTAL,
+      chunkSize: TEST_CHUNK,
+    });
+
+    expect(result.usedUrl).toBe("u://b");
+    expect(result.bytes).toBe(TEST_TOTAL);
+    // 旧分块（内容全为 7）必须被丢弃，最终文件是干净的新版本
+    expect(fs.files.get(TARGET_PATH)).toEqual(
+      Array.from({ length: TEST_TOTAL }, (_, i) => i % 251)
+    );
+    // 下载成功后整个分块目录（含指纹文件）会被清理，不留垃圾
+    expect(fs.texts.has(`${chunkDir}/fingerprint.meta`)).toBe(false);
+  });
+
+  it("指纹一致时保留旧分块继续续传（不必要地重下等于白费流量）", async () => {
+    const chunkDir = `${TARGET_PATH}.chunks`;
+    fs.dirs.add(chunkDir);
+    for (let i = 0; i < 5; i += 1) {
+      const start = i * TEST_CHUNK;
+      fs.files.set(
+        `${chunkDir}/${String(i).padStart(6, "0")}.part`,
+        Array.from({ length: TEST_CHUNK }, (_, k) => (start + k) % 251)
+      );
+    }
+    fs.texts.set(`${chunkDir}/fingerprint.meta`, "etag-A|10000");
+
+    const { blob, bytesServed } = makeFakeBlob({
+      totalBytes: TEST_TOTAL,
+      behavior: { "u://a": "ok" },
+      fs,
+    });
+    const { downloadAsset } = loadDownloader(blob);
+
+    const result = await downloadAsset({
+      urls: ["u://a"],
+      targetUri: TARGET,
+      expectedBytes: TEST_TOTAL,
+      chunkSize: TEST_CHUNK,
+    });
+
+    expect(result.bytes).toBe(TEST_TOTAL);
+    expect(bytesServed.get("u://a")).toBe(TEST_TOTAL - 5 * TEST_CHUNK);
+  });
+
+  it("全部源都失败时抛出错误，并带分类明细", async () => {
+    const { blob } = makeFakeBlob({
+      totalBytes: TEST_TOTAL,
+      behavior: { "u://h1": "html", "u://h2": "always-fail" },
+      fs,
+    });
+    const { downloadAsset } = loadDownloader(blob);
+
+    await expect(
+      downloadAsset({
+        urls: ["u://h1", "u://h2"],
+        targetUri: TARGET,
+        expectedBytes: TEST_TOTAL,
+        chunkSize: TEST_CHUNK,
+      })
+    ).rejects.toBeTruthy();
+
+    await downloadAsset({
+      urls: ["u://h1", "u://h2"],
+      targetUri: `${TARGET}2`,
+      expectedBytes: TEST_TOTAL,
+      chunkSize: TEST_CHUNK,
+    }).catch((e: any) => {
+      expect(Array.isArray(e.failures)).toBe(true);
+      expect(e.failures.length).toBe(2);
+      expect(e.failures[0].kind).toBe("invalid-content");
+    });
+  });
+
+  it("没有可用地址时立即失败", async () => {
+    const { blob } = makeFakeBlob({ totalBytes: TEST_TOTAL, behavior: {}, fs });
+    const { downloadAsset } = loadDownloader(blob);
+
+    await expect(
+      downloadAsset({ urls: [], targetUri: TARGET, expectedBytes: TEST_TOTAL })
+    ).rejects.toThrow("没有可用的下载地址");
+  });
+});

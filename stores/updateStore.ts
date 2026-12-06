@@ -35,12 +35,15 @@ interface UpdateState {
   remoteBuiltAt: string;
   /** 已提示过的构建：同一构建只自动弹一次，避免每次启动都打扰 */
   notifiedBuildId: string | null;
+  /** 安装包体积（字节），未知为 0 */
+  assetSize: number;
   /** AsyncStorage 中的上次检查时间是否已读入，避免启动时用 0 触发一次无效检查 */
   initialized: boolean;
 
   // 操作
   checkForUpdate: (silent?: boolean) => Promise<void>;
   startDownload: () => Promise<void>;
+  cancelDownload: () => void;
   installUpdate: () => Promise<void>;
   openReleasePage: () => Promise<void>;
   setShowUpdateModal: (show: boolean) => void;
@@ -78,6 +81,7 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
   remoteBuildId: "",
   remoteBuiltAt: "",
   notifiedBuildId: null,
+  assetSize: 0,
   initialized: false,
 
   checkForUpdate: async (silent = false) => {
@@ -112,6 +116,7 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
         downloadUrl: info.downloadUrl,
         releasePageUrl: info.releasePageUrl,
         assetName: info.assetName,
+        assetSize: info.assetSize,
         releaseNotes: info.releaseNotes,
         target: info.target,
         inAppInstall: info.inAppInstall,
@@ -159,7 +164,7 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
   },
 
   startDownload: async () => {
-    const { downloadUrl, releasePageUrl, inAppInstall, assetName, remoteVersion, target } = get();
+    const { downloadUrl, releasePageUrl, inAppInstall, assetName, remoteVersion, target, assetSize } = get();
 
     // 不支持应用内安装的平台（iOS / macOS / Windows / 鸿蒙 NEXT）直接打开浏览器
     if (!inAppInstall) {
@@ -174,6 +179,8 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
     }
 
     try {
+      // 把资产体积交给下载器：分块数、进度百分比与完整性校验都依赖它
+      updateService.setExpectedAssetBytes(assetSize);
       set({ downloading: true, downloadProgress: 0, error: null });
       const fileName = assetName || `ZTV-v${remoteVersion}.apk`;
       const path = await updateService.downloadRelease(
@@ -187,12 +194,29 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
       set({ downloadedPath: path, downloading: false, downloadProgress: 100 });
     } catch (error) {
       const message = error instanceof Error ? error.message : "下载失败";
-      set({ downloading: false, downloadProgress: 0, error: message });
-      // 下载失败时给出浏览器兜底入口，避免用户卡死
+      // 失败明细里带着「每个源各因何失败」，转成一条可读的补充说明
+      const failures = updateService.getLastDownloadFailures();
+      const detail = failures.length
+        ? failures.map((f) => `${f.text1}`).join("，")
+        : "";
+      set({
+        downloading: false,
+        downloadProgress: 0,
+        error: detail ? `${message}（${detail}）` : message,
+      });
       if (releasePageUrl) {
         logger.warn(`下载失败，可前往 Release 页面: ${releasePageUrl}`);
       }
     }
+  },
+
+  /**
+   * 取消下载。已下载的分块会保留，下次点「立即更新」可从断点继续，
+   * 不必从 0 重来 —— 这是国内弱网下最实际的体验改进。
+   */
+  cancelDownload: () => {
+    updateService.cancelDownload();
+    set({ downloading: false, downloadProgress: 0, error: null });
   },
 
   installUpdate: async () => {

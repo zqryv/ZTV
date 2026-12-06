@@ -86,13 +86,26 @@ for (let i = 0; i < Math.max(DOMESTIC_VERSION_MIRRORS.length, OVERSEAS_VERSION_M
   if (OVERSEAS_VERSION_MIRRORS[i]) VERSION_MIRROR_BUILDERS.push(OVERSEAS_VERSION_MIRRORS[i]);
 }
 
-/** 安装包下载镜像：直连 + 四个国内加速代理，失败时依次换源 */
+/**
+ * 安装包下载镜像：直连 + 国内加速代理。
+ *
+ * v2.7.0 实测校准（2026-12，国内家宽）：对该仓库 2.7.0 APK 逐个 HEAD + 前 2MB 拉取，
+ * 结果差异极大，因此**按实测吞吐排序**，而不是按「听说过」排序：
+ *   - ghproxy.net       ≈ 75 KB/s  → 可用，放在首位
+ *   - gh-proxy.com      ≈  7 KB/s  → 极慢，但能连上，作为次选（慢总比没有好）
+ *   - ghfast.top        → 连接失败（DNS/TLS 不通），移除
+ *   - hub.gitmirror.com → 连接失败，移除
+ *   - 直连 github.com   → TLS 握手直接失败，但仍保留在末位：
+ *                        海外用户或公司网络下这条才是最快的
+ *
+ * 注意：镜像可用性会随时间变化，这里的顺序只是「初始猜测」，
+ * 真正的排序由 `updateChannels.getReleaseAssetUrls` 结合用户所在通道决定，
+ * 且下载器会在失败时自动顺延到下一个源。
+ */
 export const DOWNLOAD_MIRROR_PREFIXES = [
-  "",
-  "https://ghfast.top/",
-  "https://gh-proxy.com/",
   "https://ghproxy.net/",
-  "https://hub.gitmirror.com/",
+  "https://gh-proxy.com/",
+  "",
 ];
 
 /** 模块清单 / 资源包同样走双通道 jsDelivr + GitHub raw */
@@ -118,10 +131,10 @@ export const UPDATE_CONFIG = {
   /** 检查成功后的内存缓存有效期，避免反复请求拖慢启动 */
   CACHE_TTL_MS: 5 * 60 * 1000,
 
-  /** 下载进度停滞多久判定为中断 */
+  /** 下载进度停滞多久判定为中断（v2.7.0 起由分块超时接管，保留供兼容） */
   DOWNLOAD_STALL_MS: 18000,
 
-  /** 下载最大尝试次数（含换源） */
+  /** 下载最大尝试次数（含换源）；v2.7.0 由分块引擎逐源遍历，此值仅作参考 */
   DOWNLOAD_MAX_RETRIES: 4,
 
   /** 安装包最小合法体积（字节），用于识别代理返回的 HTML 错误页 */

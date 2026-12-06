@@ -85,10 +85,25 @@ check("自动检查等待初始化完成", has("app/_layout.tsx", "!initialized"
   has("stores/updateStore.ts", "initialized: true"));
 check("多下载源候选", has("constants/UpdateConfig.ts", "getDownloadCandidates") &&
   has("stores/updateStore.ts", "UPDATE_CONFIG.getDownloadCandidates"));
-check("下载停滞检测与完整性校验", has("services/updateService.ts", "DOWNLOAD_STALL_MS") &&
-  has("services/updateService.ts", "MIN_ASSET_BYTES"));
-check("断点续传 resumeData", has("services/updateService.ts", "resumeData") &&
-  has("services/updateService.ts", "pauseAsync"));
+// v2.7.0：下载改为 Range 分块续传；断言从「旧 resumeData / 停滞看门狗」
+// 改为验证分块引擎、跨源一致性校验与完整性校验真实存在。
+check("下载分块续传与完整性校验",
+  has("services/updateDownloader.ts", "CHUNK_SIZE") &&
+  has("services/updateDownloader.ts", "bytes=${start}-${end}") &&
+  has("services/updateDownloader.ts", "MIN_ASSET_BYTES") &&
+  has("services/updateService.ts", "downloadAsset"));
+check("跨镜像续传有同源一致性校验",
+  has("services/updateDownloader.ts", "chunkFingerprint") &&
+  has("services/updateDownloader.ts", "丢弃已下分块"));
+// 指纹必须落盘，否则「下到 60% 杀进程、次日重开」时会信任旧分块拼出坏包
+check("同源指纹落盘以支持跨进程校验",
+  has("services/updateDownloader.ts", "fingerprint.meta") &&
+  has("services/updateDownloader.ts", "writeStoredFingerprint") &&
+  has("services/updateDownloader.ts", "readStoredFingerprint"));
+check("下载失败按原因归类并给出可操作提示",
+  has("utils/updateErrors.ts", "classifyUpdateFailure") &&
+  has("utils/updateErrors.ts", "summarizeFailures") &&
+  has("stores/updateStore.ts", "getLastDownloadFailures"));
 check("版本号不变也能感知更新（构建指纹）", has("services/updateService.ts", "isUpdateAvailable(remoteVersion: string, remoteBuildId") &&
   has("services/updateService.ts", "getLocalBuildId()") &&
   has("constants/UpdateConfig.ts", "getBuildInfoUrls") &&

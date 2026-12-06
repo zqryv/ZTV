@@ -23,6 +23,12 @@ import {
 } from "@/services/updateChannels";
 import { moduleManager } from "@/modules/ModuleManager";
 import { ModuleApplyResult, ModuleId, ModuleUpdateInfo } from "@/modules/contracts";
+import { downloadAsset, findExistingAsset } from "@/services/updateDownloader";
+import {
+  classifyUpdateFailure,
+  summarizeFailures,
+  UpdateFailure,
+} from "@/utils/updateErrors";
 
 const logger = Logger.withTag("UpdateService");
 const ANDROID_MIME_TYPE = "application/vnd.android.package-archive";
@@ -40,6 +46,8 @@ export interface VersionInfo {
   buildId: string;
   /** 远端构建时间（仅用于展示，不参与判定） */
   builtAt: string;
+  /** 安装包体积（字节，来自 Release 资产元数据；未知时为 0） */
+  assetSize: number;
 }
 
 /** build-info.json 的结构 */
@@ -54,6 +62,8 @@ interface GithubReleaseAsset {
   name: string;
   state: string;
   browser_download_url: string;
+  /** 资产体积（字节）。用于下载分块数与完整性校验，缺失时按 0 处理 */
+  size?: number;
 }
 
 interface GithubRelease {
@@ -102,8 +112,44 @@ class UpdateService {
   private cached: { info: VersionInfo; at: number } | null = null;
   /** 并发去重：同一时刻只发起一轮检查 */
   private inFlight: Promise<VersionInfo> | null = null;
-  /** 下载中断时保留的续传数据（iOS 提供；Android 拿不到时自动改为换源重下） */
+  /** 下载中断时保留的续传数据（仅用于单文件兜底路径） */
   private resumeData: string | null = null;
+
+  /**
+   * 本次下载的期望体积（字节）。来自 Release 资产元数据，
+   * 用于分块下载时算出总分块数，也用于最终完整性校验。
+   */
+  private expectedAssetBytes = 0;
+
+  /** 中止标记：用户在下载过程中关闭弹窗 / 退出页面时置为 aborted */
+  private downloadSignal: { aborted: boolean } = { aborted: false };
+
+  /** 最近一次下载的失败明细，供界面展示「试过哪些源、各自为什么失败」 */
+  private lastDownloadFailures: UpdateFailure[] = [];
+
+  /** 最近一次版本检查的失败归类，供界面给出针对性建议 */
+  private lastCheckFailure: UpdateFailure | null = null;
+
+  /** 取回最近一次检查失败的归类结果 */
+  getLastCheckFailure(): UpdateFailure | null {
+    return this.lastCheckFailure;
+  }
+
+  /** 由 store 在开始下载前调用，注入资产体积 */
+  setExpectedAssetBytes(bytes: number): void {
+    this.expectedAssetBytes = Number.isFinite(bytes) && bytes > 0 ? bytes : 0;
+  }
+
+  /** 取消正在进行的下载（保留已下分块，下次可续传） */
+  cancelDownload(): void {
+    this.downloadSignal.aborted = true;
+    this.downloadSignal = { aborted: false };
+  }
+
+  /** 取回最近一次下载的失败明细 */
+  getLastDownloadFailures(): UpdateFailure[] {
+    return this.lastDownloadFailures;
+  }
 
   /** 统一带超时的 JSON 请求，支持外部取消（首个源成功后终止其余请求） */
   private async fetchJson<T>(
@@ -131,7 +177,31 @@ class UpdateService {
         },
       });
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      return (await response.json()) as T;
+
+      /**
+       * 内容校验（v2.7.0）：国内加速代理在限流或需人机校验时，
+       * 常常返回 **200 + HTML 拦截页**，而不是 4xx。旧实现直接 `response.json()`
+       * 抛 SyntaxError，错误信息对用户毫无意义，且会掩盖「这个源该换掉」的事实。
+       * 这里先按 Content-Type 与体积粗筛，给出可归类的错误，让上层能换源重试。
+       */
+      const contentType = String(response.headers?.get?.("content-type") ?? "").toLowerCase();
+      if (contentType.includes("text/html")) {
+        throw new Error("镜像返回 HTML 而非 JSON（invalid content）");
+      }
+      const text = await response.text();
+      if (!text || text.trim().length === 0) {
+        throw new Error("响应为空");
+      }
+      // 防御：有些代理会返回 `<!DOCTYPE ...` 但 content-type 仍是 application/octet-stream
+      const head = text.slice(0, 64).trimStart().toLowerCase();
+      if (head.startsWith("<!doctype") || head.startsWith("<html")) {
+        throw new Error("镜像返回 HTML 而非 JSON（invalid content）");
+      }
+      try {
+        return JSON.parse(text) as T;
+      } catch {
+        throw new Error("响应不是合法 JSON（可能是镜像错误页）");
+      }
     } finally {
       clearTimeout(timer);
       try {
@@ -190,6 +260,7 @@ class UpdateService {
       source: "github-api",
       buildId,
       builtAt,
+      assetSize: Number(asset?.size ?? 0) || 0,
     };
   }
 
@@ -207,6 +278,7 @@ class UpdateService {
       source: "package-json",
       buildId,
       builtAt,
+      assetSize: 0,
     };
   }
 
@@ -311,7 +383,10 @@ class UpdateService {
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       logger.error("checkVersion failed", error);
-      throw new Error(`无法获取版本信息（${message}）`);
+      // 归类后再抛：界面拿到的是「用户能照做」的提示，而不是一堆 URL 报错
+      const failure = classifyUpdateFailure(error, "check");
+      this.lastCheckFailure = failure;
+      throw new Error(failure.text1);
     } finally {
       // 终止仍在等待的请求，避免后台继续占用连接
       try {
@@ -359,73 +434,13 @@ class UpdateService {
   }
 
   /**
-   * 单次下载：进度停滞看门狗 + 主动暂停保存 resumeData。
-   * 大安装包（APK 60MB+）在网络抖动时最容易「卡住不动」，这里主动判定并换源续传。
+   * 通用下载：多源换线 + Range 分块续传 + 完整性校验（v2.7.0 重构）。
+   *
+   * 与旧实现的区别：旧实现依赖 `expo-file-system` 的 `resumeData`，而该字段
+   * 只有 iOS 提供 —— Android 上从未真正续传过，换源必然从 0 重来。
+   * 现在交给 `updateDownloader` 的 Range 分块引擎：每块独立落盘，
+   * 换源后只补没下完的块，国内弱网下可用性提升最明显。
    */
-  private downloadOnce(
-    url: string,
-    fileUri: string,
-    onProgress: ((percent: number) => void) | undefined,
-    resumeData: string | null,
-  ): Promise<string> {
-    return new Promise<string>((resolve, reject) => {
-      let lastProgressAt = Date.now();
-      let settled = false;
-      const factory = FileSystem as any;
-      const task = factory.createDownloadResumable(
-        url,
-        fileUri,
-        {},
-        (progress: any) => {
-          lastProgressAt = Date.now();
-          if (onProgress && progress?.totalBytesExpectedToWrite) {
-            onProgress(
-              Math.floor((progress.totalBytesWritten / progress.totalBytesExpectedToWrite) * 100),
-            );
-          }
-        },
-        resumeData ?? undefined,
-      );
-
-      const watchdog = setInterval(() => {
-        if (settled || Date.now() - lastProgressAt < UPDATE_CONFIG.DOWNLOAD_STALL_MS) return;
-        settled = true;
-        clearInterval(watchdog);
-        void (async () => {
-          try {
-            const paused = await task.pauseAsync?.();
-            this.resumeData = paused?.resumeData ?? null;
-          } catch {
-            this.resumeData = null;
-          }
-          try {
-            await task.cancelAsync?.();
-          } catch {
-            // ignore
-          }
-          reject(new Error("下载进度停滞，准备换源续传"));
-        })();
-      }, 2000);
-
-      void task
-        .downloadAsync()
-        .then((result: any) => {
-          if (settled) return;
-          settled = true;
-          clearInterval(watchdog);
-          if (result?.uri) resolve(result.uri);
-          else reject(new Error("下载未返回文件地址"));
-        })
-        .catch((error: unknown) => {
-          if (settled) return;
-          settled = true;
-          clearInterval(watchdog);
-          reject(error);
-        });
-    });
-  }
-
-  /** 通用下载：多源换线 + 断点续传 + 停滞检测 + 完整性校验 */
   async downloadRelease(
     url: string,
     fileName: string,
@@ -439,51 +454,50 @@ class UpdateService {
     const safeName = fileName.replace(/[^a-zA-Z0-9._-]/g, "_");
     const fileUri = `${dirUri}${safeName}`;
     const baseUrls = (candidates?.length ? candidates : [url]).filter(Boolean);
+
     // 按当前网络通道重排：国内优先加速代理，海外优先 GitHub 直连
     const directUrl = baseUrls.find((item) => item.includes("/releases/download/")) ?? url;
     const regionUrls = await getReleaseAssetUrls(directUrl).catch(() => [] as string[]);
     const urls = Array.from(new Set([...regionUrls, ...baseUrls]));
-    const maxAttempts = Math.min(UPDATE_CONFIG.DOWNLOAD_MAX_RETRIES, Math.max(urls.length, 2));
-    let lastError: unknown = null;
 
-    for (let attempt = 0; attempt < maxAttempts; attempt++) {
-      const downloadUrl = urls[attempt % urls.length];
-      try {
-        // 已完整下载过的安装包直接复用，避免重复流量
-        const existing = await FileSystem.getInfoAsync(fileUri);
-        if (existing.exists && (existing.size ?? 0) >= UPDATE_CONFIG.MIN_ASSET_BYTES) {
-          onProgress?.(100);
-          return fileUri;
-        }
-
-        const resultUri = await this.downloadOnce(downloadUrl, fileUri, onProgress, this.resumeData);
-        const info = await FileSystem.getInfoAsync(resultUri);
-        if (!info.exists || (info.size ?? 0) < UPDATE_CONFIG.MIN_ASSET_BYTES) {
-          throw new Error("下载文件不完整（可能是镜像返回了错误页）");
-        }
-        this.resumeData = null;
-        return resultUri;
-      } catch (error) {
-        lastError = error;
-        logger.warn(`downloadRelease attempt ${attempt + 1}/${maxAttempts}`, error);
-        if (!this.resumeData) {
-          // 没有续传数据时清掉残缺文件，保证下一次是干净下载
-          await FileSystem.deleteAsync(fileUri, { idempotent: true }).catch(() => undefined);
-        }
-        if (attempt < maxAttempts - 1) {
-          onProgress?.(0);
-          await delay(600 * (attempt + 1));
-        }
-      }
+    // 已完整下载过的安装包直接复用，避免重复消耗流量
+    const existingBytes = await findExistingAsset(fileUri);
+    if (existingBytes > 0) {
+      onProgress?.(100);
+      return fileUri;
     }
 
-    this.resumeData = null;
-    Toast.show({
-      type: "error",
-      text1: "下载失败",
-      text2: "可尝试点击「浏览器下载」获取安装包",
-    });
-    throw lastError instanceof Error ? lastError : new Error("下载失败");
+    this.lastDownloadFailures = [];
+
+    try {
+      const result = await downloadAsset({
+        urls,
+        targetUri: fileUri,
+        expectedBytes: this.expectedAssetBytes,
+        onProgress: (detail) => {
+          onProgress?.(detail.percent);
+        },
+        signal: this.downloadSignal,
+      });
+      logger.info(
+        `[Update] 下载完成 ${result.bytes} 字节，共 ${urls.length} 个候选源，实际用 ${result.usedUrl.slice(0, 60)}`
+      );
+      return result.uri;
+    } catch (error) {
+      const failures = ((error as any)?.failures ?? []) as UpdateFailure[];
+      this.lastDownloadFailures = failures;
+      const summary = summarizeFailures(
+        failures.length ? failures : [classifyUpdateFailure(error, "download")],
+      );
+      logger.error(`[Update] 下载失败：${summary.text1} / ${summary.text2}`);
+      Toast.show({
+        type: "error",
+        text1: summary.text1,
+        text2: summary.text2,
+        visibilityTime: 6000,
+      });
+      throw new Error(summary.text1);
+    }
   }
 
   /** 兼容旧调用方 */

@@ -32,13 +32,17 @@ export const DOMESTIC_BASES = [
 
 export const OVERSEAS_BASES = [GH_RAW, GH_WEB_RAW];
 
-/** 安装包下载的 GitHub 加速前缀（只作用于 /releases/download/ 直链） */
+/**
+ * 安装包下载的 GitHub 加速前缀（只作用于 /releases/download/ 直链）。
+ *
+ * 顺序按 v2.7.0 实测吞吐排列（详见 `constants/UpdateConfig.ts` 的说明）：
+ * ghproxy.net 可用且较快，gh-proxy.com 可连但很慢，直连在受限网络下通常失败
+ * ——但它仍是海外/企业网络下的最优路径，因此保留在末位。
+ */
 export const DOWNLOAD_MIRROR_PREFIXES = [
-  "",
-  "https://ghfast.top/",
-  "https://gh-proxy.com/",
   "https://ghproxy.net/",
-  "https://hub.gitmirror.com/",
+  "https://gh-proxy.com/",
+  "",
 ];
 
 const REGION_KEY = "ztv_update_region";
