@@ -2,7 +2,12 @@ name: Auto release on source change
 
 # 版本号保持不变时也要能发新版。
 #
-# 触发条件：main 上有源码 / 数据 / 资源改动（纯文档与校验脚本改动会被跳过）。
+# 触发条件：main 上有源码 / 数据 / 资源 / 构建配置改动（纯文档与校验脚本改动会被跳过）。
+#
+# v2.8.1 教训：此前 paths 里没有 tsconfig.json，于是「只改 tsconfig」的修复
+# 提交（fe4c6f6）没有触发任何发版 —— 当次 CI 的 Type check 一直是红的，
+# 修复上线了但 Release 没重跑。构建配置的每一处改动都可能改变产物，
+# 因此 babel / metro / eas / build-info 等一并纳入。
 # 做法：创建一个「v{版本号}-{序号}」的 tag（如 v2.6.0-1、v2.6.0-2）来触发
 # release.yml 重新构建；release.yml 会把产物发布/覆盖到 v{版本号} 这个固定
 # Release 上，因此客户端的下载地址始终稳定，不需要跟着 tag 变。
@@ -25,6 +30,12 @@ on:
       - 'assets/**'
       - 'app.json'
       - 'package.json'
+      # 构建配置类：改动会影响产物内容，必须重发
+      - 'tsconfig.json'
+      - 'babel.config.js'
+      - 'metro.config.js'
+      - 'eas.json'
+      - 'build-info.json'
   workflow_dispatch:
 
 permissions:
