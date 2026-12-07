@@ -13,5 +13,14 @@
     "**/*.tsx",
     ".expo/types/**/*.ts",
     "expo-env.d.ts"
+  ],
+  "exclude": [
+    "node_modules",
+    "dist",
+    "web-build",
+    ".expo",
+    "harmony/hvigorfile.ts",
+    "harmony/entry/hvigorfile.ts",
+    "harmony/entry/src/main/ets/**/*"
   ]
 }
