@@ -3,6 +3,7 @@ import { View, StyleSheet, Platform } from "react-native";
 import { ThemedText } from "../ThemedText";
 import { useResponsiveLayout, FoldState } from "@/hooks/useResponsiveLayout";
 import { DeviceUtils } from "@/utils/DeviceUtils";
+import { DeviceProfile, getAndroidApiLevel } from "@/constants/DeviceProfiles";
 import { Colors } from "@/constants/Colors";
 
 const FOLD_LABELS: Record<FoldState, string> = {
@@ -40,10 +41,19 @@ export function DeviceInfoSection() {
 
   const form = deviceForm ?? DeviceUtils.getDeviceForm();
   const fold = foldState ?? "single";
+  // 已登记机型档案：命中时才展示机型专属行，其余设备完全不受影响
+  const legacyProfile = DeviceProfile.get();
+  const apiLevel = getAndroidApiLevel();
 
   return (
     <View style={styles.sectionContainer}>
       <ThemedText style={styles.sectionTitle}>设备与显示</ThemedText>
+      {legacyProfile ? (
+        <View style={styles.row}>
+          <ThemedText style={styles.label}>机型</ThemedText>
+          <ThemedText style={styles.value}>{legacyProfile.displayName}</ThemedText>
+        </View>
+      ) : null}
       <View style={styles.row}>
         <ThemedText style={styles.label}>设备形态</ThemedText>
         <ThemedText style={styles.value}>{DeviceUtils.getFormLabel(form)}</ThemedText>
@@ -64,15 +74,31 @@ export function DeviceInfoSection() {
         <ThemedText style={styles.label}>操作系统</ThemedText>
         <ThemedText style={styles.value}>{systemLabel}</ThemedText>
       </View>
+      {apiLevel > 0 ? (
+        <View style={styles.row}>
+          <ThemedText style={styles.label}>系统 API</ThemedText>
+          <ThemedText style={styles.value}>
+            {apiLevel}
+            {apiLevel < 21 ? `（低于最低要求 21）` : ""}
+          </ThemedText>
+        </View>
+      ) : null}
       <ThemedText style={styles.hint}>
-        {isSetTopBox
-          ? "机顶盒模式：大字体、大卡片、遥控器焦点导航已启用"
-          : isHarmonyOSNext
-            ? "鸿蒙原生模式：请使用鸿蒙 Web 包或浏览器访问完整功能"
-            : isHarmonyOS
-              ? "鸿蒙兼容模式：可直接安装 Android 版应用，界面已适配折叠形态"
-              : "界面自动适配手机 / 折叠屏 / 平板 / 电视 / 机顶盒"}
+        {legacyProfile?.unsupportedRuntime
+          ? `${legacyProfile.displayName} 为 Android 4.0.4 设备，低于本应用运行要求（Android 5.0 / API 21）。`
+          : isSetTopBox
+            ? "机顶盒模式：大字体、大卡片、遥控器焦点导航已启用"
+            : isHarmonyOSNext
+              ? "鸿蒙原生模式：已在鸿蒙 App 内以原生方式运行"
+              : isHarmonyOS
+                ? "鸿蒙兼容模式：可直接安装 Android 版应用，界面已适配折叠形态"
+                : "界面自动适配手机 / 折叠屏 / 平板 / 电视 / 机顶盒"}
       </ThemedText>
+      {legacyProfile?.unsupportedRuntime ? (
+        <ThemedText style={styles.warn}>
+          建议改用电脑浏览器或手机访问网页版，或在支持 Android 5.0 及以上的设备上安装。
+        </ThemedText>
+      ) : null}
     </View>
   );
 }
@@ -113,5 +139,11 @@ const styles = StyleSheet.create({
     color: Colors.brand.accent,
     lineHeight: Platform.isTV ? 21 : 18,
     marginTop: 4,
+  },
+  warn: {
+    fontSize: Platform.isTV ? 14 : 12,
+    color: "#F5A524",
+    lineHeight: Platform.isTV ? 21 : 18,
+    marginTop: 6,
   },
 });

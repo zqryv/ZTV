@@ -23,6 +23,7 @@ import {
   UpdateRegion,
 } from "@/services/updateChannels";
 import { downloadAsset, findExistingAsset } from "@/services/updateDownloader";
+import { HarmonyBridge } from "@/services/harmonyBridge";
 import {
   classifyUpdateFailure,
   summarizeFailures,
@@ -223,6 +224,10 @@ class UpdateService {
   /** 根据设备形态决定下载哪个 Release 资源（v2.1.0 逻辑，保持不变） */
   detectTarget(): UpdateTarget {
     const os = String((Platform as any)?.OS ?? "").toLowerCase();
+
+    // 鸿蒙原生 App（带 ArkTS 桥）优先：它不应该去下 harmony-web.zip，
+    // 那是纯 Web 包的产物，装不进原生工程
+    if (HarmonyBridge.isAvailable()) return "harmony-app";
 
     if (DeviceUtils.isHarmonyOSNext()) return "harmony-next";
 
@@ -490,13 +495,38 @@ class UpdateService {
     onProgress?: (percent: number) => void,
     candidates?: string[],
   ): Promise<string> {
+    const baseUrls = (candidates?.length ? candidates : [url]).filter(Boolean);
+
+    /**
+     * 鸿蒙 App 分支：Web 容器里没有 expo-file-system 与原生 blob 实现，
+     * 旧代码走到下面 `FileSystem.documentDirectory` 为 null 时会直接抛
+     * 「当前平台不支持应用内下载」——这就是鸿蒙用户只能手动去网页下载的原因。
+     * 现在改由 ArkTS 原生桥用系统 Kit 下载，失败再退回原有路径。
+     */
+    if (HarmonyBridge.isAvailable()) {
+      const safeName = fileName.replace(/[^a-zA-Z0-9._-]/g, "_");
+      for (const candidateUrl of baseUrls) {
+        try {
+          logger.info(`[Update] 鸿蒙原生下载 ${candidateUrl.slice(0, 60)}`);
+          const localPath = await HarmonyBridge.download(candidateUrl, safeName, (received, total) => {
+            if (total > 0) onProgress?.(Math.floor((received / total) * 100));
+          });
+          onProgress?.(100);
+          return localPath;
+        } catch (error) {
+          logger.warn(`[Update] 鸿蒙原生下载失败，换下一源`, error);
+        }
+      }
+      // 全部候选都失败：继续走下面的通用实现，让原有的错误归类与提示生效
+      logger.warn("[Update] 鸿蒙原生下载全部失败，回退通用下载路径");
+    }
+
     const dirUri = FileSystem.documentDirectory;
     if (!dirUri) throw new Error("当前平台不支持应用内下载，请在浏览器中下载");
 
     await this.cleanOldDownloads();
     const safeName = fileName.replace(/[^a-zA-Z0-9._-]/g, "_");
     const fileUri = `${dirUri}${safeName}`;
-    const baseUrls = (candidates?.length ? candidates : [url]).filter(Boolean);
 
     // 按当前网络通道重排：国内优先加速代理，海外优先 GitHub 直连
     const directUrl = baseUrls.find((item) => item.includes("/releases/download/")) ?? url;
@@ -555,6 +585,32 @@ class UpdateService {
 
   /** 安装 APK（仅 Android / 兼容 Android 的鸿蒙系统） */
   async installApk(fileUri: string): Promise<void> {
+    /**
+     * 鸿蒙 App 分支：鸿蒙 NEXT 禁止应用静默安装，平台只允许「交给系统打开」。
+     * 旧实现在这里因 Platform.OS !== "android" 直接抛错，用户下载完成后
+     * 什么也不会发生——看起来就像更新失败。现在改为调起系统安装界面，
+     * 失败时明确提示去文件管理器手动安装，而不是静默无响应。
+     */
+    if (HarmonyBridge.isAvailable()) {
+      const opened = await HarmonyBridge.openFile(fileUri, ANDROID_MIME_TYPE);
+      if (opened) {
+        Toast.show({
+          type: "info",
+          text1: "已交给系统安装",
+          text2: "请在系统弹出的界面中完成安装",
+          visibilityTime: 6000,
+        });
+        return;
+      }
+      Toast.show({
+        type: "error",
+        text1: "无法自动安装",
+        text2: "已在系统下载目录保存安装包，请用文件管理器打开手动安装",
+        visibilityTime: 8000,
+      });
+      return;
+    }
+
     const exists = await FileSystem.getInfoAsync(fileUri);
     if (!exists.exists) throw new Error(`安装文件不存在：${fileUri}`);
 

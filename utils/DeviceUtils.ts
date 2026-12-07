@@ -1,5 +1,6 @@
 import { Platform, Dimensions } from "react-native";
 import type { DeviceType } from "@/hooks/useResponsiveLayout";
+import { detectLegacyTvProfile, isUnsupportedAndroidRuntime } from "@/constants/DeviceProfiles";
 
 /**
  * 设备形态：在原有 deviceType（mobile/tablet/desktop/tv）之上做更细的区分，
@@ -82,7 +83,7 @@ export const DeviceUtils = {
     return this.getHarmonyPlatform() !== null;
   },
 
-  /** 鸿蒙 NEXT：不能安装 APK，只能走 Web 包 / 浏览器下载 */
+  /** 鸿蒙 NEXT：不能安装 APK，需用鸿蒙 App（.hap）或浏览器访问 */
   isHarmonyOSNext(): boolean {
     return this.getHarmonyPlatform() === "native";
   },
@@ -116,6 +117,10 @@ export const DeviceUtils = {
       // 小尺寸 4K 以下且遥控器交互的盒子，按机顶盒密度布局
       return screenWidth <= 1280 ? "setTopBox" : "tv";
     }
+
+    // 已登记的旧电视（如 ideatv40E31Y）：Platform.isTV 未必可靠，
+    // 但 1080p 横屏 + 命中机型档案即可确认是电视形态
+    if (detectLegacyTvProfile() && w >= 1280 && w > h) return "tv";
 
     if (os === "web") return w >= 768 ? "desktop" : "phone";
 
@@ -162,6 +167,22 @@ export const DeviceUtils = {
   /** 检测是否为TV环境 */
   isTV(): boolean {
     return this.getDeviceType() === "tv";
+  },
+
+  /**
+   * 该设备是否可以运行本应用的原生层。
+   *
+   * React Native 0.74 原生层要求 Android API 21+；Android 4.0.4（API 15）
+   * 这类机型无法加载 so 与 Java 侧新符号。命中时调用方可直接展示
+   * 「请改用网页版 / 升级设备」的说明页，避免白屏与闪退。
+   */
+  isRuntimeSupported(): boolean {
+    return !isUnsupportedAndroidRuntime();
+  },
+
+  /** 已登记的旧电视档案（未命中返回 null） */
+  getLegacyTvProfile() {
+    return detectLegacyTvProfile();
   },
 
   /** 检测是否为移动设备 */

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Dimensions, Platform, useWindowDimensions } from "react-native";
 import { DeviceUtils, DeviceForm, FoldState } from "@/utils/DeviceUtils";
+import { detectLegacyTvProfile } from "@/constants/DeviceProfiles";
 
 export type { DeviceForm, FoldState } from "@/utils/DeviceUtils";
 
@@ -29,6 +30,8 @@ export interface ResponsiveConfig {
   isHarmonyOS?: boolean;
   isHarmonyOSNext?: boolean;
   isSetTopBox?: boolean;
+  /** 是否命中已登记的低配电视档案（联想 40E31Y 等 1GB 内存机型） */
+  isLegacyTv?: boolean;
 }
 
 const BREAKPOINTS = {
@@ -40,6 +43,9 @@ const BREAKPOINTS = {
 
 const getDeviceType = (width: number): DeviceType => {
   if (Platform_isTV()) return "tv";
+  // 已登记旧电视（如联想 ideatv40E31Y）的 Platform.isTV 未必上报，
+  // 命中档案且为 1080p 横屏时按电视处理，保证遥控器交互路径生效
+  if (detectLegacyTvProfile() && width >= 1280) return "tv";
   if (Platform_OS() === "web") {
     return width >= BREAKPOINTS.tablet.min ? "desktop" : "mobile";
   }
@@ -114,6 +120,7 @@ const getLayoutConfig = (
     isHarmonyOS: DeviceUtils.isHarmonyOS(),
     isHarmonyOSNext: DeviceUtils.isHarmonyOSNext(),
     isSetTopBox: deviceForm === "setTopBox",
+    isLegacyTv: detectLegacyTvProfile() !== null,
     columns,
     cardWidth,
     cardHeight,

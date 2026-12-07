@@ -15,9 +15,35 @@ permissions:
   contents: write
 
 jobs:
+  verify:
+    name: Static checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 18
+          cache: yarn
+      - name: Install dependencies
+        run: yarn install --frozen-lockfile
+      - name: Type check
+        run: npx tsc --noEmit
+      - name: Unit tests
+        run: npx jest --ci --silent
+      - name: Invariant checks
+        # 这些脚本守的是「不该退化的行为」，历史上曾因缺 CI 而漏掉坏引用
+        run: |
+          node scripts/verifyRefactor.js
+          node scripts/verifyModules.js
+          node scripts/verifyLargeScreenMatrix.js
+          node scripts/verifyAudioSources.js
+          node scripts/verifyHarmonyApp.js
+          node scripts/syncHarmonyVersion.js --check
+
   version:
     name: Read version
     runs-on: ubuntu-latest
+    needs: verify
     outputs:
       version: ${{ steps.ver.outputs.version }}
     steps:
@@ -137,8 +163,8 @@ jobs:
           name: ${{ matrix.name }}
           path: ${{ matrix.pattern }}
 
-  harmony-web:
-    name: HarmonyOS NEXT web package (PWA)
+  harmony-assets:
+    name: HarmonyOS offline front-end assets
     runs-on: ubuntu-latest
     needs: version
     steps:
@@ -153,7 +179,10 @@ jobs:
         run: node scripts/writeBuildInfo.js
       - name: Export web bundle (含 manifest.json，含折叠屏/鸿蒙适配)
         run: npx expo export --platform web --output-dir harmony-web-build
-      - name: Package web bundle
+      - name: Package front-end assets
+        # v2.8.1 起鸿蒙交付为 APP（harmony/ ArkTS 工程，在 DevEco 里签名构建）。
+        # 本产物是 App 内页面的离线资源包，供 `syncWeb` 注入 rawfile 使用；
+        # 它不再是「鸿蒙应用本体」，也不作为应用内更新目标。
         run: |
           mkdir -p artifacts
           cd harmony-web-build
@@ -232,8 +261,8 @@ jobs:
   release:
     name: Publish GitHub Release
     runs-on: ubuntu-latest
-    needs: [version, android-tv, android, desktop, harmony-web, ios-project, ios-ipa]
-    if: ${{ always() && needs.android-tv.result == 'success' && needs.android.result == 'success' && needs.desktop.result == 'success' && needs.harmony-web.result == 'success' && needs.ios-project.result == 'success' }}
+    needs: [version, android-tv, android, desktop, harmony-assets, ios-project, ios-ipa]
+    if: ${{ always() && needs.android-tv.result == 'success' && needs.android.result == 'success' && needs.desktop.result == 'success' && needs.harmony-assets.result == 'success' && needs.ios-project.result == 'success' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -251,9 +280,9 @@ jobs:
           body: |
             ZTV v${{ needs.version.outputs.version }}
 
-            - ZTV-v${{ needs.version.outputs.version }}-android-tv.apk — Android TV（联想/乐视等）
+            - ZTV-v${{ needs.version.outputs.version }}-android-tv.apk — Android TV 5.0+（联想/乐视等智能电视、电视盒子）
             - ZTV-v${{ needs.version.outputs.version }}-android.apk — Android 手机/平板 / HarmonyOS 4.x（兼容 APK）
-            - ZTV-v${{ needs.version.outputs.version }}-harmony-web.zip — HarmonyOS NEXT / 三折叠屏 PWA 离线包（解压后用浏览器打开，可添加到桌面）
+            - ZTV-v${{ needs.version.outputs.version }}-harmony-web.zip — 鸿蒙 App 的离线前端资源包（不是应用本体，说明见下）
             - ZTV-v${{ needs.version.outputs.version }}-windows-setup.exe — Windows x64
             - ZTV-v${{ needs.version.outputs.version }}-linux-amd64.deb — Ubuntu x64
             - ZTV-v${{ needs.version.outputs.version }}-macos-universal.dmg — macOS 苹果电脑（Intel / Apple Silicon 通用）
@@ -265,10 +294,19 @@ jobs:
             下载后用个人 Apple ID 免费签名即可安装到自己的 iPhone/iPad，或用付费开发者账号上架 App Store。
             如已在仓库配置 EXPO_TOKEN 开发者令牌，ios-ipa job 会自动产出已签名的真机 IPA。
 
-            ### 鸿蒙与折叠屏说明
+            ### 鸿蒙说明
             - HarmonyOS 4.x / 荣耀 MagicOS：直接安装 android.apk，系统识别为鸿蒙兼容模式。
-            - HarmonyOS NEXT：下载 harmony-web.zip，解压后通过浏览器打开并可「添加到桌面」使用。
+            - HarmonyOS NEXT：自 v2.8.1 起交付为**原生 App**（ArkTS 工程，位于仓库 harmony/ 目录）。
+              因 .hap 必须用开发者证书签名，CI 不产出该包；请用 DevEco Studio 5.0+ / API 12
+              打开 harmony/ 目录构建并签名。构建步骤与限制见 harmony/README.md。
+            - harmony-web.zip 是鸿蒙 App 内页面的**离线资源包**，供 `harmony/scripts/sync-web.js`
+              注入 rawfile 使用，不再作为「鸿蒙应用本体」分发。
             - 三折叠 / 二折叠 / 单屏手机 / 平板 / 电视 / 机顶盒：界面随窗口尺寸实时切换网格密度与导航样式。
+
+            ### Android 版本要求（重要）
+            Android 端最低要求 **Android 5.0 / API 21**（React Native 0.74 原生层限制）。
+            联想 ideatv40E31Y（Android 4.0.4 / API 15）、软件版本 S0054.97.0353 等老机型
+            无法运行本应用的 APK 原生层，请改用电脑浏览器 / 手机访问网页版。
           draft: false
           prerelease: false
           files: artifacts/*

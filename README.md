@@ -4,7 +4,22 @@
 
 ## ✨ ZTV 功能
 
-### 当前版本变更（v2.8.0 移除模块独立升级 / 输入回退 2.0 / 更新链路修复）
+### 当前版本变更（v2.8.1 联想电视兼容 / 鸿蒙转 APP 模式）
+
+本次三项改动，都有一条必须说清的前提在下面。
+
+- **新增联想 ideatv40E31Y 设备档案与兼容支持**：新增 `constants/DeviceProfiles.ts`，按 `ro.product.model`（`ideatv40E31Y`）、平台代号（`E31Y` / `H-E31Y-1`）三项识别该机型，命中后：
+  - 在 `Platform.isTV` 未上报时也能正确归为电视形态（旧实现在这类老固件上会误判成桌面端）；
+  - 布局与大屏标尺额外收紧一档（字号 −8%、间距 −12%），换滚动流畅度；
+  - 1GB DDR3 下把并发图片压到 3、交互防抖放宽到 520ms、关闭重特效；
+  - 设置页新增「机型 / 系统 API」两行，并在不支持时给出**明确的中文说明**，而不是白屏或闪退。
+- **鸿蒙从 Web 套壳改为 APP 模式**：新增 `harmony/entry/.../common/NativeBridge.ets`，用 `@kit.NetworkKit`、`@kit.CoreFileKit`、`@kit.AbilityKit` 实现**下载（512KB 分块 + 断点续传）/ 缓存（读写统计清理）/ 交给系统打开安装包**三项原生能力，通过 `javaScriptProxy` 注入 `window.ztvNative` 交给页面。Web 侧新增 `services/harmonyBridge.ts` 做探测与降级：**探测不到桥就完整退回旧行为**，Android / iOS / 桌面端一行未改。鸿蒙 `module.json5` 补上 `tv` 设备类型，鸿蒙电视可安装。
+- **版本号统一为 2.8.1**：`package.json` / `app.json` / `desktop/package.json` / 鸿蒙三处共六处；并新增 `scripts/syncHarmonyVersion.js`，把 `versionCode` 按 `MAJOR*1e6 + MINOR*1e3 + PATCH` 从版本号自动派生（2.8.1 → `2008001`），避免手工写错。
+- **必须说清的限制**：ideatv40E31Y 运行 **Android 4.0.4（API 15）**，而本项目基于 React Native 0.74，原生层要求 **API 21+**。这是 ABI 与运行时硬限制，改配置绕不过去——`.so` 与 Java 侧 API 21 符号在 API 15 上无法加载。因此本次对它做的是「**诚实兼容**」：真实识别、为它调优、并明确告知不可用，而不是假装支持。这台电视请用电脑浏览器 / 手机访问网页版。
+- **验证**：`tsc --noEmit` 仅剩 2 条 harmony 环境缺 `@ohos/hvigor-ohos-plugin` 的历史信息；Jest **13 suites / 181 tests**（新增 `DeviceProfiles` 13 项、`harmonyBridge` 8 项）；`verifyRefactor` 51/51、`verifyModules` 45/45、`verifyLargeScreenMatrix` 248/248、`verifyAudioSources` 12/12、新增 `verifyHarmonyApp` **39/39**；`syncHarmonyVersion --check` 通过。
+- **顺手修掉的遗留问题**：`package.json` 里还挂着 `build:packs` 脚本，而 `scripts/buildModulePacks.js` 在 v2.8.0 已删除——这是一个会直接报「找不到文件」的坏引用，本次清理。同时给 `release.yml` 增加 `verify` job 跑类型检查、单测与五个校验脚本，避免同类问题再漏进发布。
+
+### v2.8.0 移除模块独立升级 / 输入回退 2.0 / 更新链路修复
 
 本次是一次**减法**：删掉维护成本高于收益的模块独立升级机制，输入回到 2.0 的系统键盘方式，并把更新检查的候选端点按实测可达性重排。
 
@@ -196,16 +211,18 @@ yarn typecheck       # TypeScript 类型检查
 
 | 平台 | 资源文件 | 安装方式 |
 | --- | --- | --- |
-| Android TV（联想/乐视等） | `ZTV-v{version}-android-tv.apk` | U 盘拷贝或 adb `install -r` 安装；长按桌面图标设为启动器 |
+| Android TV 5.0+（联想/乐视等智能电视、电视盒子） | `ZTV-v{version}-android-tv.apk` | U 盘拷贝或 adb `install -r` 安装；长按桌面图标设为启动器 |
 | Android 手机/平板 | `ZTV-v{version}-android.apk` | 直接安装，允许「未知来源」 |
 | 华为鸿蒙 4.x / 荣耀 MagicOS | `ZTV-v{version}-android.apk` | 兼容 Android 应用，直接安装；应用内自动识别为鸿蒙兼容模式 |
-| 华为鸿蒙 NEXT（PWA） | `ZTV-v{version}-harmony-web.zip` | 解压后用浏览器打开，菜单「添加到桌面」即可全屏使用 |
-| 华为鸿蒙 NEXT（原生 App） | 仓库 `harmony/` 目录 | 用 DevEco Studio 5.0+（SDK API 12）打开构建 `.hap`，复用全部功能与界面；详见 `harmony/README.md` |
+| 华为鸿蒙 NEXT（原生 App） | 仓库 `harmony/` 目录，用 DevEco Studio 5.0+（SDK API 12）构建 `.hap` | v2.8.1 起为 **APP 模式**（原生能力 + Web 界面），支持 phone / tablet / 2in1 / tv；详见 `harmony/README.md` |
+| 华为鸿蒙 NEXT（离线前端资源） | `ZTV-v{version}-harmony-web.zip` | 不是应用本体：供 `harmony/scripts/sync-web.js` 注入 App 内 `rawfile` 使用 |
 | Ubuntu（x86_64） | `ZTV-v{version}-linux-amd64.deb` | `sudo apt install ./ZTV-v{version}-linux-amd64.deb` |
 | Windows（x86_64） | `ZTV-v{version}-windows-setup.exe` | 双击安装 |
 | macOS（Intel / Apple Silicon 通用） | `ZTV-v{version}-macos-universal.dmg` | 双击挂载，拖入「应用程序」；首次打开若提示，右键→打开 |
 | iOS（iPhone / iPad） | `ZTV-v{version}-ios-xcode-project.zip` | 解压后用 Xcode 打开 `ios/ZTV.xcworkspace`，个人 Apple ID 免费签名即可安装到自己的设备；付费开发者账号可上架 App Store |
 | iOS 真机 IPA（可选） | `ZTV-v{version}-ios.ipa` | 配置 `EXPO_TOKEN` 等 EAS 凭证后由 CI 自动签名构建 |
+
+> **Android 版本要求**：Android 端最低 **Android 5.0 / API 21**（React Native 0.74 原生层限制）。联想 ideatv40E31Y（Android 4.0.4 / API 15，软件版本 S0054.97.0353）等老机型无法运行 APK 原生层，请在应用内查看明确提示，或改用电脑 / 手机浏览器访问网页版。
 
 > 说明：本项目为 React Native TVOS 应用，原生支持 Android TV / Apple TV。Windows / Ubuntu / macOS 安装包通过 Web 版（react-native-web）+ Electron 封装提供，用于在大屏/电脑上体验界面；直播播放能力以 Android TV 版为准。
 >

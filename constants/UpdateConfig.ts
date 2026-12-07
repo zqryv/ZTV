@@ -22,6 +22,8 @@ export type UpdateTarget =
   | "android"
   | "harmony-android"
   | "harmony-next"
+  /** 鸿蒙原生 App（ArkTS 工程，v2.8.1 起由 Web 套壳改为 APP 模式） */
+  | "harmony-app"
   | "ios"
   | "windows"
   | "macos"
@@ -33,6 +35,15 @@ const ASSET_SUFFIX: Record<UpdateTarget, string | null> = {
   android: "android.apk",
   "harmony-android": "android.apk",
   "harmony-next": "harmony-web.zip",
+  /**
+   * 鸿蒙原生 App 没有可直接分发的单文件安装包：
+   * .hap 必须在 DevEco Studio 中用开发者证书签名，CI 里没有签名材料，
+   * 因此这里返回 null，让 `getDownloadUrl` 退化为「打开 Release 页面」。
+   *
+   * 这样做是为了不给出一个必然 404 的下载地址——宁可少一个按钮，
+   * 也不让用户点下去才发现下不了。
+   */
+  "harmony-app": null,
   ios: "ios.ipa",
   windows: "windows-setup.exe",
   macos: "macos-universal.dmg",
@@ -51,7 +62,8 @@ export const TARGET_LABELS: Record<UpdateTarget, string> = {
   "android-tv": "Android TV / 电视",
   android: "Android 手机 / 平板",
   "harmony-android": "HarmonyOS（兼容 Android 应用）",
-  "harmony-next": "HarmonyOS NEXT",
+  "harmony-next": "HarmonyOS NEXT（Web 包）",
+  "harmony-app": "HarmonyOS NEXT（App）",
   ios: "iPhone / iPad",
   windows: "Windows",
   macos: "macOS",

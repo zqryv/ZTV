@@ -81,6 +81,8 @@ export const useCompactLayout = (): CompactMetrics => {
   const options: ViewportOptions = {
     chromeWidth: nativeTV ? 0 : width >= 900 ? 200 : 0,
     chromeHeight: nativeTV ? 72 : width >= 900 ? 116 : 96,
+    // 低配电视（联想 40E31Y 等）收紧字号与间距，换滚动流畅度
+    legacyCompact: config.isLegacyTv === true,
   };
 
   return getCompactMetrics(

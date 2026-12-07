@@ -11,6 +11,10 @@
     {
       "name": "app_name",
       "value": "ZTV"
+    },
+    {
+      "name": "permission_background_reason",
+      "value": "用于在后台继续播放音频与下载更新包"
     }
   ]
 }

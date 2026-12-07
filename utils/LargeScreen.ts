@@ -44,6 +44,11 @@ export interface ViewportOptions {
   chromeWidth?: number;
   /** 顶栏 + 页头等占用的高度；不传则按设备形态自动推断 */
   chromeHeight?: number;
+  /**
+   * 是否启用「低配电视」紧凑标尺（联想 40E31Y 等 1GB 内存机型）。
+   * 由 hook 层读取设备档案后注入，本文件保持纯计算、可在 Node 中直接测试。
+   */
+  legacyCompact?: boolean;
 }
 
 export interface CompactMetrics {
@@ -120,6 +125,8 @@ export const getCompactMetrics = (
   const nativeTV = deviceType === "tv" || isSetTopBox;
   const isLargeScreen = isLargeScreenResolution(w, h);
   const isTVLike = nativeTV || isLargeScreen;
+  // 低配电视档案：由调用方注入，保持本文件「不依赖 react-native」的纯计算特性
+  const legacyCompact = options.legacyCompact === true;
 
   const chromeWidth = options.chromeWidth ?? (nativeTV ? 0 : w >= 900 ? NAV_SIDEBAR_WIDTH : 0);
   const chromeHeight =
@@ -133,13 +140,25 @@ export const getCompactMetrics = (
   // 相对 1080p 的几何缩放（面积开方），720p 收紧、4K 放大
   const resolutionScale = clampRange(Math.sqrt((w * h) / (1920 * 1080)), 0.82, 1.6);
   const heightScale = clampRange(contentHeight / 900, 0.72, 1.25);
+  /**
+   * 低配电视（联想 40E31Y：Cortex-A9 双核 + 1GB DDR3）额外收紧一档。
+   *
+   * 这台机器逻辑分辨率就是 1920×1080，按通用公式会拿到满额字号与间距，
+   * 但它的 GPU（Mali-400 MP2）与内存都不足以支撑同等渲染量。
+   * 字号下压 8%、间距下压 12%，同时减少一次卡片内边距，
+   * 换来的滚动流畅度提升远大于视觉损失。
+   */
+  const legacyFactor = legacyCompact ? 0.92 : 1;
+  const legacySpace = legacyCompact ? 0.88 : 1;
   const fontScale =
     (deviceType === "tv" ? 1.22 : deviceType === "desktop" ? 1.06 : deviceType === "tablet" ? 1.02 : 1) *
-    (isLargeScreen ? clampRange(resolutionScale, 0.9, 1.35) : 1);
+    (isLargeScreen ? clampRange(resolutionScale, 0.9, 1.35) : 1) *
+    legacyFactor;
   const spaceScale =
     (deviceType === "tv" ? 1.12 : deviceType === "desktop" ? 0.96 : deviceType === "tablet" ? 0.92 : 0.86) *
     (isLargeScreen ? clampRange(resolutionScale, 0.85, 1.3) : 1) *
-    heightScale;
+    heightScale *
+    legacySpace;
 
   const leftRatio = isTVLike ? (aspect > 1.9 ? 0.38 : 0.4) : deviceType === "desktop" ? 0.38 : 0.4;
   const leftWidth = isWide

@@ -1,4 +1,4 @@
-# ZTV 部署与发布指南（v2.7.0）
+# ZTV 部署与发布指南
 
 ## 0. 版本号策略：**每次改动都必须升版本号**
 
@@ -74,14 +74,14 @@ curl -X POST \
 
 | 平台 | 资源文件 |
 | --- | --- |
-| Android TV | `ZTV-v2.7.0-android-tv.apk` |
-| Android 手机/平板 / 鸿蒙 4.x | `ZTV-v2.7.0-android.apk` |
-| 鸿蒙 NEXT（离线 PWA） | `ZTV-v2.7.0-harmony-web.zip` |
-| 鸿蒙 NEXT（原生 App） | 仓库 `harmony/` 目录（DevEco 构建 `.hap`） |
-| Windows | `ZTV-v2.7.0-windows-setup.exe` |
-| Ubuntu | `ZTV-v2.7.0-linux-amd64.deb` |
-| macOS | `ZTV-v2.7.0-macos-universal.dmg` |
-| iOS（iPhone / iPad） | `ZTV-v2.7.0-ios-xcode-project.zip` |
+| Android TV（5.0+） | `ZTV-v{version}-android-tv.apk` |
+| Android 手机/平板 / 鸿蒙 4.x | `ZTV-v{version}-android.apk` |
+| 鸿蒙 NEXT（原生 App，v2.8.1 起） | 仓库 `harmony/` 目录（DevEco 构建 `.hap`） |
+| 鸿蒙 NEXT（离线前端资源，非应用本体） | `ZTV-v{version}-harmony-web.zip` |
+| Windows | `ZTV-v{version}-windows-setup.exe` |
+| Ubuntu | `ZTV-v{version}-linux-amd64.deb` |
+| macOS | `ZTV-v{version}-macos-universal.dmg` |
+| iOS（iPhone / iPad） | `ZTV-v{version}-ios-xcode-project.zip` |
 
 > 签名 IPA 为可选 job，需配置 `EXPO_TOKEN` 与 `ENABLE_IOS_EAS`，默认跳过。
 
@@ -96,10 +96,12 @@ curl -X POST \
 
 ## 5. 各平台安装方式
 
-- **Android TV**：U 盘拷贝 APK 安装，或 `adb install -r ZTV-v2.7.0-android-tv.apk`。
+- **Android TV**：U 盘拷贝 APK 安装，或 `adb install -r ZTV-v{version}-android-tv.apk`。
 - **Android 手机/平板 / 鸿蒙 4.x**：直接安装 APK，允许「未知来源」。
-- **鸿蒙 NEXT**：解压 `ZTV-v2.7.0-harmony-web.zip`，浏览器打开 `index.html` →「添加到桌面」；或直接访问上面的 Pages 网址。若需要原生 `.hap`（可上架应用市场），用 DevEco Studio 5.0+ 打开仓库 `harmony/` 目录构建，步骤与限制见 `harmony/README.md`。
-- **Windows / Ubuntu / macOS**：双击安装包 / `sudo apt install ./ZTV-v2.7.0-linux-amd64.deb`。
+- **鸿蒙 NEXT**：自 v2.8.1 起交付为**原生 App（APP 模式）**——用 DevEco Studio 5.0+（SDK API 12）打开仓库 `harmony/` 目录构建 `.hap` 并签名，支持 phone / tablet / 2in1 / **tv**；下载、缓存、安装包打开由 `NativeBridge.ets` 用系统 Kit 实现。步骤与限制见 `harmony/README.md`。
+  - `harmony-web.zip` 已改为**离线前端资源包**（供 `sync-web.js` 注入 App 内 `rawfile`），不再是应用本体，也不再作为应用内更新目标。
+  - `.hap` 必须用开发者证书签名，CI 无签名材料，因此 `UpdateConfig` 中 `harmony-app` 的下载后缀为 `null`，客户端更新入口退化为「打开 Release 页面」。
+- **Windows / Ubuntu / macOS**：双击安装包 / `sudo apt install ./ZTV-v{version}-linux-amd64.deb`。
 - **电视 / 投影仪浏览器**：打开 Pages 网址，方向键移动焦点、Enter/OK 确认、Escape 返回；媒体键可播放/暂停。
 
 > Windows / Ubuntu / macOS 安装包由 `desktop/` 下的 Electron 外壳封装 Web 导出物生成，视频解码能力弱于 Android TV 版，主要用于大屏浏览与设置体验。
@@ -117,17 +119,22 @@ node scripts/verifyAudioSources.js  # 音源真实可用性
 npx expo export --platform web      # Web/PWA 静态导出
 ```
 
-## 7. v2.8.0 验证结果
+## 7. v2.8.1 验证结果
 
 - `tsc --noEmit`：**0 错误**（仅 harmony 工程缺 `@ohos/hvigor-ohos-plugin` 的环境提示）。
-- Jest：**11 suites / 160 tests / 1 snapshot 全通过**。
-- `verifyRefactor.js`：**51/51**（自绘键盘已移除、搜索框走系统键盘、三处版本号一致）。
+- Jest：**13 suites / 181 tests** 全通过（新增 `DeviceProfiles` 13 项、`harmonyBridge` 8 项）。
+- `verifyRefactor.js`：**51/51**。
+- `verifyModules.js`：**45/45**。
 - `verifyLargeScreenMatrix.js`：**248/248**，8 分辨率 × 3 平台。
-- `verifyModules.js`：**45/45**（输入焦点、三格可编辑、模块升级机制已彻底删除、离线广播、更新端点顺序）。
 - `verifyAudioSources.js`：**12/12**。
-- 构建指纹：`build-info.json` 的 `buildId=3442c0b7d54da87f`，146 files。
-- 更新链路实测：`version.json` 1128ms 返回正确版本，并发竞速 2974ms 结束。
-- Web 静态导出与线上多视口 headless 渲染通过。
+- `verifyHarmonyApp.js`：**39/39**（联想机型识别精确性、低配预算、鸿蒙原生桥三项能力、Web 侧完整降级、六处版本号统一、坏引用已清理）。
+- `syncHarmonyVersion.js --check`：版本 `2.8.1` → `versionCode 2008001` 一致。
+- CI：`release.yml` 新增 `verify` job，先跑 tsc + Jest + 五个校验脚本，通过后才允许构建发版。
+
+### v2.8.0 验证结果（历史）
+
+- Jest 11 suites / 160 tests；`verifyRefactor` 51/51、`verifyModules` 45/45、`verifyLargeScreenMatrix` 248/248、`verifyAudioSources` 12/12。
+- 构建指纹 `buildId=3442c0b7d54da87f`（146 files）；更新链路实测 `version.json` 1128ms 返回正确版本，并发竞速 2974ms 结束。
 - 完整说明：`docs/MODULAR_ARCHITECTURE.md`、`docs/OFFLINE_RADIO.md`、`docs/LARGE_SCREEN_ADAPTATION.md`。
 
 ## 8. 单独升级一个模块（不发版）
