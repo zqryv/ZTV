@@ -44,6 +44,14 @@ interface UpdateState {
   initialized: boolean;
   /** 上次成功检查到的远端版本（本次检查失败时用于兜底展示） */
   lastKnownVersion: string;
+  /**
+   * 用户是否开启「自动检查更新」（v2.8.1 新增）。
+   *
+   * 旧实现把「要不要自动检查」写死在 `UPDATE_CONFIG.AUTO_CHECK` 常量里，
+   * 用户既看不到也关不掉；而电视常年不关机，静默检查一旦出问题就只能靠
+   * 卸载重装来停。现在它是可持久化的用户偏好，设置页有明确开关。
+   */
+  autoCheckEnabled: boolean;
 
   // 操作
   checkForUpdate: (silent?: boolean) => Promise<void>;
@@ -53,6 +61,8 @@ interface UpdateState {
   openReleasePage: () => Promise<void>;
   setShowUpdateModal: (show: boolean) => void;
   skipThisVersion: () => Promise<void>;
+  /** 打开 / 关闭自动检查，并同步启停常驻自动更新循环 */
+  setAutoCheckEnabled: (enabled: boolean) => Promise<void>;
   reset: () => void;
 }
 
@@ -61,6 +71,8 @@ const STORAGE_KEYS = {
   SKIP_VERSION: "update_skip_version",
   /** 已提示过的构建指纹 */
   NOTIFIED_BUILD: "update_notified_build",
+  /** 自动检查开关（"0" / "1"，缺省时按 UPDATE_CONFIG.AUTO_CHECK 兜底） */
+  AUTO_CHECK: "update_auto_check_enabled",
 };
 
 export const useUpdateStore = create<UpdateState>((set, get) => ({
@@ -90,6 +102,7 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
   cancelled: false,
   initialized: false,
   lastKnownVersion: "",
+  autoCheckEnabled: UPDATE_CONFIG.AUTO_CHECK,
 
   checkForUpdate: async (silent = false) => {
     if (get().checking) return;
@@ -299,6 +312,36 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
     set({ skipVersion: key, showUpdateModal: false });
   },
 
+  /**
+   * 开关自动检查更新。
+   *
+   * 三个动作必须同时发生，缺一个用户就会觉得「开关没生效」：
+   *   1) 立刻改内存态 —— UI 马上翻转，不等磁盘；
+   *   2) 写 AsyncStorage —— 重启后仍然是用户的选择；
+   *   3) 启停常驻定时器 —— 关掉后不再有后台网络请求，
+   *      打开后立即补一次检查（否则用户要等 12 小时才看到效果）。
+   */
+  setAutoCheckEnabled: async (enabled: boolean) => {
+    set({ autoCheckEnabled: enabled });
+    try {
+      await AsyncStorage.setItem(STORAGE_KEYS.AUTO_CHECK, enabled ? "1" : "0");
+    } catch (error) {
+      logger.warn("保存自动检查开关失败:", error);
+    }
+
+    if (!enabled) {
+      stopAutoUpdateLoop();
+      return;
+    }
+
+    startAutoUpdateLoop();
+    // 打开开关即视为「用户希望现在就知道有没有更新」，超过间隔就补检一次
+    const { checking, lastCheckTime } = get();
+    if (!checking && Date.now() - lastCheckTime > UPDATE_CONFIG.CHECK_INTERVAL) {
+      void get().checkForUpdate(true);
+    }
+  },
+
   reset: () =>
     set({
       downloading: false,
@@ -316,17 +359,21 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
 
 export const initUpdateStore = async () => {
   try {
-    const [lastCheckTime, skipVersion, notifiedBuildId] = await Promise.all([
+    const [lastCheckTime, skipVersion, notifiedBuildId, autoCheckRaw] = await Promise.all([
       AsyncStorage.getItem(STORAGE_KEYS.LAST_CHECK_TIME),
       AsyncStorage.getItem(STORAGE_KEYS.SKIP_VERSION),
       AsyncStorage.getItem(STORAGE_KEYS.NOTIFIED_BUILD),
+      AsyncStorage.getItem(STORAGE_KEYS.AUTO_CHECK),
     ]);
     const snapshot = await updateService.getCachedVersionInfo().catch(() => null);
+    // 只有明确存过 "0" 才算用户关掉了；没存过（新装 / 升级）沿用默认值
+    const autoCheckEnabled = autoCheckRaw === null ? UPDATE_CONFIG.AUTO_CHECK : autoCheckRaw === "1";
     useUpdateStore.setState({
       lastCheckTime: lastCheckTime ? parseInt(lastCheckTime, 10) : 0,
       skipVersion: skipVersion || null,
       notifiedBuildId: notifiedBuildId || null,
       lastKnownVersion: snapshot?.version ?? "",
+      autoCheckEnabled,
       initialized: true,
     });
   } catch (error) {
@@ -345,6 +392,9 @@ export const initUpdateStore = async () => {
  *  1) 常驻定时器：每 CHECK_INTERVAL 静默检查一次；
  *  2) 回前台补检：从后台恢复时若已超过间隔，立即补一次。
  * 两条路径都走 `checkForUpdate(true)`，失败只记录不打扰。
+ *
+ * v2.8.1 补充：两条路径都先看 `autoCheckEnabled`。用户关了开关还偷偷发请求，
+ * 既费流量也会让人觉得「设置项是假的」—— 这是必须守住的行为边界。
  */
 let autoLoopStarted = false;
 let autoInterval: ReturnType<typeof setInterval> | null = null;
@@ -352,20 +402,23 @@ let appStateSub: { remove: () => void } | null = null;
 
 export const startAutoUpdateLoop = (): void => {
   if (autoLoopStarted) return;
+  if (!useUpdateStore.getState().autoCheckEnabled) return;
   autoLoopStarted = true;
 
-  autoInterval = setInterval(() => {
-    const { checking } = useUpdateStore.getState();
-    if (!checking) void useUpdateStore.getState().checkForUpdate(true);
-  }, UPDATE_CONFIG.CHECK_INTERVAL);
+  const tick = (reason: string) => {
+    const { checking, autoCheckEnabled: enabled } = useUpdateStore.getState();
+    if (!enabled || checking) return;
+    logger.info(`自动检查更新（${reason}）`);
+    void useUpdateStore.getState().checkForUpdate(true);
+  };
+
+  autoInterval = setInterval(() => tick("定时"), UPDATE_CONFIG.CHECK_INTERVAL);
 
   appStateSub = AppState.addEventListener("change", (next: AppStateStatus) => {
     if (next !== "active") return;
-    const { lastCheckTime, checking } = useUpdateStore.getState();
-    if (checking) return;
-    if (Date.now() - lastCheckTime > UPDATE_CONFIG.CHECK_INTERVAL) {
-      void useUpdateStore.getState().checkForUpdate(true);
-    }
+    const { lastCheckTime, checking, autoCheckEnabled: enabled } = useUpdateStore.getState();
+    if (!enabled || checking) return;
+    if (Date.now() - lastCheckTime > UPDATE_CONFIG.CHECK_INTERVAL) tick("回到前台");
   });
 };
 

@@ -1,20 +1,51 @@
-import React from "react";
-import { View, StyleSheet, Platform, ActivityIndicator } from "react-native";
+/**
+ * 设置页 · 应用更新面板（v2.8.1 重做）。
+ *
+ * ── 为什么要重做 ──────────────────────────────────────────────────────────
+ * 更新链路（版本竞速、构建指纹、分块续传下载）本身在 v2.7/v2.8 已经做完了，
+ * 但**用户看不到入口**：这个面板从来没有被挂进 `app/settings.tsx`，
+ * 而且「自动检查更新」是一条写死的常量 `UPDATE_CONFIG.AUTO_CHECK = true`，
+ * 既没有状态行也没有开关。结果就是「功能有实现、体验上等于没有」。
+ *
+ * ── 这一版做到四件事 ──────────────────────────────────────────────────────
+ *  1) **入口可见**：挂进设置页（`app/settings.tsx` 的 rawSections），
+ *     与「接口配置 / 直播源 / 设备信息」同级，无需去首页找刷新图标；
+ *  2) **状态可见**：当前版本、本机构建指纹、远端版本 / 构建 / 构建时间、
+ *     上次检查时间、本次检查结果，一行一项讲清楚；
+ *  3) **开关可用**：`FocusablePressable` 实现的自动检查开关，
+ *     开 / 关态文案与配色都不同，遥控器焦点环清晰，改动立即持久化；
+ *  4) **动作可达**：立即检查、立即更新（应用内）/ 前往下载页面（外部），
+ *     下载时把进度与取消做在同一行，长按也不用翻页。
+ *
+ * TV 端特别注意：整个面板全部走 `FocusablePressable`。旧实现用裸
+ * `StyledButton` + 手写 `Platform.isTV` 描边，遥控器聚焦时没有明确高亮，
+ * 与搜索 / 音乐 / 收音机三页的焦点规则不一致。
+ */
+import React, { useMemo } from "react";
+import { View, StyleSheet, ActivityIndicator } from "react-native";
 import { ThemedText } from "../ThemedText";
-import { StyledButton } from "../StyledButton";
+import { FocusablePressable } from "../FocusablePressable";
 import { useUpdateStore } from "@/stores/updateStore";
-import { TARGET_LABELS } from "@/constants/UpdateConfig";
+import { TARGET_LABELS, UPDATE_CONFIG } from "@/constants/UpdateConfig";
+import { Colors } from "@/constants/Colors";
+import { useCompactLayout, CompactMetrics } from "@/utils/DesignTokens";
+import { useResponsiveLayout } from "@/hooks/useResponsiveLayout";
+import { formatUpdateTime, describeCheckResult, describeAutoCheck } from "./updateFormat";
 
 export function UpdateSection() {
   const {
     currentVersion,
+    currentBuildId,
     remoteVersion,
+    remoteBuildId,
+    remoteBuiltAt,
     updateAvailable,
     downloading,
     checking,
     downloadProgress,
     checkForUpdate,
     startDownload,
+    cancelDownload,
     openReleasePage,
     isLatestVersion,
     target,
@@ -22,185 +53,352 @@ export function UpdateSection() {
     assetName,
     releaseNotes,
     error,
+    lastCheckTime,
+    lastKnownVersion,
+    autoCheckEnabled,
+    setAutoCheckEnabled,
   } = useUpdateStore();
 
-  const handleCheckUpdate = async () => {
-    await checkForUpdate(false);
+  const responsive = useResponsiveLayout();
+  const metrics = useCompactLayout();
+  const dyn = useMemo(
+    () => createStyles(metrics, responsive.deviceType === "mobile"),
+    [metrics, responsive.deviceType],
+  );
+
+  const statusText = describeCheckResult({
+    checking,
+    error,
+    updateAvailable,
+    isLatestVersion,
+    remoteVersion: remoteVersion || lastKnownVersion,
+  });
+
+  const toggleAutoCheck = () => {
+    void setAutoCheckEnabled(!autoCheckEnabled);
   };
 
   return (
-    <View style={styles.sectionContainer}>
-      <ThemedText style={styles.sectionTitle}>应用更新</ThemedText>
-
-      <View style={styles.row}>
-        <ThemedText style={styles.label}>当前版本</ThemedText>
-        <ThemedText style={styles.value}>v{currentVersion}</ThemedText>
-      </View>
-
-      <View style={styles.row}>
-        <ThemedText style={styles.label}>当前设备</ThemedText>
-        <ThemedText style={styles.value}>{TARGET_LABELS[target]}</ThemedText>
-      </View>
-
-      {updateAvailable && (
-        <>
-          <View style={styles.row}>
-            <ThemedText style={styles.label}>最新版本</ThemedText>
-            <ThemedText style={[styles.value, styles.newVersion]}>v{remoteVersion}</ThemedText>
-          </View>
-          {!!assetName && (
-            <View style={styles.row}>
-              <ThemedText style={styles.label}>安装包</ThemedText>
-              <ThemedText style={styles.value} numberOfLines={1}>{assetName}</ThemedText>
-            </View>
-          )}
-          {!!releaseNotes && (
-            <View style={styles.notesBox}>
-              <ThemedText style={styles.notesTitle}>更新说明</ThemedText>
-              <ThemedText style={styles.notesText} numberOfLines={5}>{releaseNotes}</ThemedText>
-            </View>
-          )}
-        </>
-      )}
-
-      {isLatestVersion && remoteVersion && (
-        <View style={styles.row}>
-          <ThemedText style={styles.label}>状态</ThemedText>
-          <ThemedText style={[styles.value, styles.latestVersion]}>已是最新版本</ThemedText>
+    <View style={dyn.sectionContainer}>
+      <View style={dyn.sectionHeader}>
+        <ThemedText style={dyn.sectionTitle}>应用更新</ThemedText>
+        <View style={[dyn.badge, updateAvailable ? dyn.badgeNew : dyn.badgeOk]}>
+          <ThemedText style={[dyn.badgeText, updateAvailable ? dyn.badgeTextNew : dyn.badgeTextOk]}>
+            {updateAvailable ? `可更新 v${remoteVersion}` : `v${currentVersion}`}
+          </ThemedText>
         </View>
-      )}
+      </View>
 
-      {error && (
-        <View style={styles.row}>
-          <ThemedText style={styles.label}>检查结果</ThemedText>
-          <ThemedText style={[styles.value, styles.errorText]} numberOfLines={2}>{error}</ThemedText>
+      {/* ── 自动检查开关（本版核心新增） ───────────────────────────────── */}
+      <FocusablePressable
+        style={[dyn.toggleRow, autoCheckEnabled && dyn.toggleRowOn]}
+        onPress={toggleAutoCheck}
+        accessibilityRole="switch"
+        accessibilityState={{ checked: autoCheckEnabled }}
+        accessibilityLabel={`自动检查更新，当前${autoCheckEnabled ? "已开启" : "已关闭"}`}
+      >
+        <View style={dyn.toggleTextBox}>
+          <ThemedText style={dyn.toggleTitle}>自动检查更新</ThemedText>
+          <ThemedText style={dyn.toggleDesc}>
+            {describeAutoCheck(autoCheckEnabled, UPDATE_CONFIG.CHECK_INTERVAL)}
+          </ThemedText>
+        </View>
+        <View style={[dyn.track, autoCheckEnabled && dyn.trackOn]}>
+          <View style={[dyn.knob, autoCheckEnabled && dyn.knobOn]} />
+        </View>
+        <ThemedText style={[dyn.toggleState, autoCheckEnabled ? dyn.toggleStateOn : dyn.toggleStateOff]}>
+          {autoCheckEnabled ? "已开启" : "已关闭"}
+        </ThemedText>
+      </FocusablePressable>
+
+      {/* ── 版本 / 构建信息 ───────────────────────────────────────────── */}
+      <View style={dyn.infoBox}>
+        <Row metrics={metrics} label="当前版本" value={`v${currentVersion}`} />
+        <Row metrics={metrics} label="本机构建" value={currentBuildId || "旧版本安装包，无指纹"} muted={!currentBuildId} />
+        <Row metrics={metrics} label="当前设备" value={TARGET_LABELS[target]} />
+
+        {updateAvailable && (
+          <>
+            <View style={dyn.divider} />
+            <Row
+              metrics={metrics}
+              label="最新版本"
+              value={`v${remoteVersion}`}
+              highlight
+            />
+            {!!remoteBuildId && (
+              <Row metrics={metrics} label="最新构建" value={remoteBuildId} />
+            )}
+            {!!remoteBuiltAt && (
+              <Row metrics={metrics} label="构建时间" value={formatUpdateTime(remoteBuiltAt, "未知")} />
+            )}
+            {!!assetName && (
+              <Row metrics={metrics} label="安装包" value={assetName} numberOfLines={1} />
+            )}
+          </>
+        )}
+
+        <View style={dyn.divider} />
+        <Row metrics={metrics} label="上次检查" value={formatUpdateTime(lastCheckTime, "尚未检查")} />
+        <Row
+          metrics={metrics}
+          label="检查结果"
+          value={statusText.text}
+          tone={statusText.tone}
+        />
+      </View>
+
+      {!!releaseNotes && updateAvailable && (
+        <View style={dyn.notesBox}>
+          <ThemedText style={dyn.notesTitle}>更新说明</ThemedText>
+          <ThemedText style={dyn.notesText} numberOfLines={5}>
+            {releaseNotes}
+          </ThemedText>
         </View>
       )}
 
       {downloading && (
-        <View style={styles.row}>
-          <ThemedText style={styles.label}>下载进度</ThemedText>
-          <ThemedText style={styles.value}>{downloadProgress}%</ThemedText>
+        <View style={dyn.progressBox}>
+          <View style={dyn.progressHead}>
+            <ThemedText style={dyn.progressLabel}>正在下载安装包</ThemedText>
+            <ThemedText style={dyn.progressValue}>{`${downloadProgress}%`}</ThemedText>
+          </View>
+          <View style={dyn.progressTrack}>
+            <View style={[dyn.progressFill, { width: `${Math.max(2, downloadProgress)}%` }]} />
+          </View>
         </View>
       )}
 
-      <View style={styles.buttonContainer}>
-        <StyledButton onPress={handleCheckUpdate} disabled={checking || downloading} style={styles.button}>
+      {/* ── 操作区 ───────────────────────────────────────────────────── */}
+      <View style={dyn.actions}>
+        <FocusablePressable
+          style={[dyn.actionBtn, dyn.actionBtnGhost, (checking || downloading) && dyn.actionBtnDisabled]}
+          onPress={() => void checkForUpdate(false)}
+          disabled={checking || downloading}
+          accessibilityLabel="立即检查更新"
+        >
           {checking ? (
-            <ActivityIndicator color="#fff" size="small" />
+            <ActivityIndicator color={Colors.brand.accent} size="small" />
           ) : (
-            <ThemedText style={styles.buttonText}>检查更新</ThemedText>
+            <ThemedText style={dyn.actionBtnGhostText}>立即检查</ThemedText>
           )}
-        </StyledButton>
+        </FocusablePressable>
 
-        {updateAvailable && (
-          <StyledButton
-            onPress={startDownload}
-            disabled={downloading}
-            variant="primary"
-            style={styles.button}
+        {updateAvailable && !downloading && (
+          <FocusablePressable
+            style={[dyn.actionBtn, dyn.actionBtnPrimary]}
+            onPress={() => void startDownload()}
+            accessibilityLabel={inAppInstall ? "立即更新并安装" : "前往下载页面"}
           >
-            <ThemedText style={styles.buttonText}>
-              {downloading
-                ? `下载中 ${downloadProgress}%`
-                : inAppInstall
-                  ? "立即更新"
-                  : "前往下载页面"}
+            <ThemedText style={dyn.actionBtnPrimaryText}>
+              {inAppInstall ? "立即更新" : "前往下载页面"}
             </ThemedText>
-          </StyledButton>
+          </FocusablePressable>
         )}
 
-        {updateAvailable && inAppInstall && (
-          <StyledButton onPress={openReleasePage} variant="ghost" style={styles.button}>
-            <ThemedText style={styles.buttonText}>浏览器下载</ThemedText>
-          </StyledButton>
+        {downloading && (
+          <FocusablePressable
+            style={[dyn.actionBtn, dyn.actionBtnGhost]}
+            onPress={cancelDownload}
+            accessibilityLabel="取消下载"
+          >
+            <ThemedText style={dyn.actionBtnGhostText}>取消下载</ThemedText>
+          </FocusablePressable>
+        )}
+
+        {updateAvailable && !inAppInstall && (
+          <FocusablePressable
+            style={[dyn.actionBtn, dyn.actionBtnGhost]}
+            onPress={() => void openReleasePage()}
+            accessibilityLabel="在浏览器中打开发布页"
+          >
+            <ThemedText style={dyn.actionBtnGhostText}>浏览器打开</ThemedText>
+          </FocusablePressable>
         )}
       </View>
+
+      <ThemedText style={dyn.footHint}>
+        {autoCheckEnabled
+          ? "发现新版本会弹窗提示，可在弹窗中一键更新；本页也可随时手动检查。"
+          : "自动检查已关闭，仅在你点击「立即检查」时才访问更新服务器。"}
+      </ThemedText>
     </View>
   );
 }
 
-const styles = StyleSheet.create({
-  sectionContainer: {
-    marginBottom: 24,
-    padding: 16,
-    backgroundColor: Platform.select({
-      ios: "rgba(255, 255, 255, 0.05)",
-      android: "rgba(255, 255, 255, 0.05)",
-      default: "transparent",
-    }),
-    borderRadius: 8,
-  },
-  sectionTitle: {
-    fontSize: Platform.isTV ? 24 : 20,
-    fontWeight: "bold",
-    marginBottom: 16,
-    paddingTop: 8,
-  },
-  row: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center",
-    marginBottom: 12,
-    gap: 8,
-  },
-  label: {
-    fontSize: Platform.isTV ? 18 : 16,
-    color: "#999",
-  },
-  value: {
-    fontSize: Platform.isTV ? 18 : 16,
-    flexShrink: 1,
-    textAlign: "right",
-  },
-  newVersion: {
-    color: "#00E6A8",
-    fontWeight: "bold",
-  },
-  latestVersion: {
-    color: "#00E6A8",
-    fontWeight: "500",
-  },
-  errorText: {
-    color: "#ff6b6b",
-    fontWeight: "500",
-  },
-  notesBox: {
-    backgroundColor: "rgba(0,230,168,0.07)",
-    borderRadius: 8,
-    padding: 10,
-    marginBottom: 12,
-  },
-  notesTitle: {
-    color: "#00E6A8",
-    fontSize: Platform.isTV ? 15 : 13,
-    fontWeight: "600",
-    marginBottom: 5,
-  },
-  notesText: {
-    color: "#bbb",
-    fontSize: Platform.isTV ? 14 : 12,
-    lineHeight: Platform.isTV ? 21 : 18,
-  },
-  buttonContainer: {
-    flexDirection: "row",
-    flexWrap: "wrap",
-    gap: 12,
-    marginTop: 16,
-    justifyContent: "center",
-    alignItems: "center",
-  },
-  button: {
-    width: "90%",
-    ...(Platform.isTV && {
-      borderWidth: 2,
-      borderColor: "transparent",
-    }),
-  },
-  buttonText: {
-    color: "#ffffff",
-    fontSize: Platform.isTV ? 16 : 14,
-    fontWeight: "500",
-    textAlign: "center",
-  },
+/** 信息行：label 左、value 右，按 tone 上色 */
+function Row({
+  metrics,
+  label,
+  value,
+  highlight,
+  muted,
+  tone,
+  numberOfLines = 2,
+}: {
+  metrics: CompactMetrics;
+  label: string;
+  value: string;
+  highlight?: boolean;
+  muted?: boolean;
+  tone?: "ok" | "warn" | "error" | "normal";
+  numberOfLines?: number;
+}) {
+  const toneStyle =
+    tone === "ok"
+      ? { color: Colors.brand.accent }
+      : tone === "error"
+        ? { color: "#FF6B6B" }
+        : tone === "warn"
+          ? { color: "#FFB86B" }
+          : null;
+  return (
+    <View style={rowStyles.row}>
+      <ThemedText style={[rowStyles.label, { fontSize: metrics.caption + 1 }]}>{label}</ThemedText>
+      <ThemedText
+        style={[
+          rowStyles.value,
+          { fontSize: metrics.caption + 1 },
+          highlight && rowStyles.valueHighlight,
+          muted && rowStyles.valueMuted,
+          toneStyle,
+        ]}
+        numberOfLines={numberOfLines}
+      >
+        {value}
+      </ThemedText>
+    </View>
+  );
+}
+
+const rowStyles = StyleSheet.create({
+  row: { flexDirection: "row", alignItems: "center", gap: 10, paddingVertical: 3 },
+  label: { color: Colors.text.tertiary, flexShrink: 0 },
+  value: { color: Colors.text.secondary, flex: 1, textAlign: "right" },
+  valueHighlight: { color: Colors.brand.accent, fontWeight: "700" },
+  valueMuted: { color: Colors.text.disabled },
 });
+
+const createStyles = (m: CompactMetrics, isMobile: boolean) => {
+  const rowGap = m.gapSm;
+  return StyleSheet.create({
+    sectionContainer: {
+      backgroundColor: Colors.surface.raised,
+      borderRadius: m.radius,
+      borderWidth: 1,
+      borderColor: Colors.surface.border,
+      padding: m.cardPadding,
+      gap: rowGap,
+    },
+    sectionHeader: {
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "space-between",
+      gap: rowGap,
+    },
+    sectionTitle: { fontSize: m.sectionTitle - 2, fontWeight: "700", color: Colors.text.primary },
+
+    badge: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: 10 },
+    badgeOk: { backgroundColor: "rgba(0,230,168,0.12)" },
+    badgeNew: { backgroundColor: "rgba(255,184,107,0.16)" },
+    badgeText: { fontSize: m.caption, fontWeight: "600" },
+    badgeTextOk: { color: Colors.brand.accent },
+    badgeTextNew: { color: "#FFB86B" },
+
+    // 开关行
+    toggleRow: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 10,
+      paddingHorizontal: 12,
+      paddingVertical: 10,
+      borderRadius: m.radiusSm + 2,
+      borderWidth: 1,
+      borderColor: Colors.surface.border,
+      backgroundColor: Colors.surface.overlay,
+      minHeight: Math.max(m.minTouchTarget, 48),
+    },
+    toggleRowOn: { borderColor: "rgba(0,230,168,0.45)", backgroundColor: "rgba(0,230,168,0.08)" },
+    toggleTextBox: { flex: 1, gap: 2, minWidth: 0 },
+    toggleTitle: { fontSize: m.body, fontWeight: "600", color: Colors.text.primary },
+    toggleDesc: { fontSize: m.caption, color: Colors.text.tertiary },
+    track: {
+      width: 46,
+      height: 26,
+      borderRadius: 13,
+      backgroundColor: Colors.surface.border,
+      padding: 3,
+      justifyContent: "center",
+    },
+    trackOn: { backgroundColor: Colors.brand.accent },
+    knob: {
+      width: 20,
+      height: 20,
+      borderRadius: 10,
+      backgroundColor: "#8B98AA",
+    },
+    knobOn: { backgroundColor: Colors.brand.onAccent, alignSelf: "flex-end" },
+    toggleState: { fontSize: m.caption, fontWeight: "600", width: 48, textAlign: "right" },
+    toggleStateOn: { color: Colors.brand.accent },
+    toggleStateOff: { color: Colors.text.disabled },
+
+    // 信息区
+    infoBox: {
+      backgroundColor: "rgba(255,255,255,0.03)",
+      borderRadius: m.radiusSm,
+      paddingHorizontal: 12,
+      paddingVertical: 8,
+    },
+    divider: { height: 1, backgroundColor: Colors.surface.divider, marginVertical: 6 },
+
+    notesBox: {
+      backgroundColor: "rgba(0,230,168,0.07)",
+      borderRadius: m.radiusSm,
+      padding: 10,
+    },
+    notesTitle: { color: Colors.brand.accent, fontSize: m.caption + 1, fontWeight: "600", marginBottom: 4 },
+    notesText: { color: Colors.text.secondary, fontSize: m.caption, lineHeight: m.caption * 1.6 },
+
+    // 下载进度
+    progressBox: { gap: 6 },
+    progressHead: { flexDirection: "row", justifyContent: "space-between", alignItems: "center" },
+    progressLabel: { fontSize: m.caption, color: Colors.text.secondary },
+    progressValue: { fontSize: m.caption, color: Colors.brand.accent, fontWeight: "600" },
+    progressTrack: {
+      height: 6,
+      borderRadius: 3,
+      backgroundColor: Colors.surface.overlay,
+      overflow: "hidden",
+    },
+    progressFill: { height: "100%", borderRadius: 3, backgroundColor: Colors.brand.accent },
+
+    // 操作按钮
+    actions: {
+      flexDirection: "row",
+      flexWrap: "wrap",
+      gap: 10,
+      marginTop: 2,
+      justifyContent: isMobile ? "center" : "flex-start",
+    },
+    actionBtn: {
+      minHeight: Math.max(m.minTouchTarget, 44),
+      paddingHorizontal: 18,
+      borderRadius: m.radiusSm + 2,
+      alignItems: "center",
+      justifyContent: "center",
+      flexGrow: isMobile ? 1 : 0,
+      flexBasis: isMobile ? "45%" : "auto",
+    },
+    actionBtnPrimary: { backgroundColor: Colors.brand.accent },
+    actionBtnPrimaryText: { color: Colors.brand.onAccent, fontSize: m.body, fontWeight: "700" },
+    actionBtnGhost: {
+      borderWidth: 1,
+      borderColor: Colors.surface.border,
+      backgroundColor: Colors.surface.overlay,
+    },
+    actionBtnGhostText: { color: Colors.text.primary, fontSize: m.body, fontWeight: "600" },
+    actionBtnDisabled: { opacity: 0.5 },
+
+    footHint: { fontSize: m.caption, color: Colors.text.disabled, lineHeight: m.caption * 1.6 },
+  });
+};

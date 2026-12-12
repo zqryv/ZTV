@@ -9,11 +9,20 @@
 版本号仍为 **2.8.1**，替换的是实现本身。三个「不能用」的功能这次按根因重做，不是补丁。
 
 - **先说根因**：三处故障都不在播放器。搜索只有后端一次聚合、无超时无取消无排序；音乐只有 iTunes 试听（中国区恒 0 结果）与电台流，**根本没有完整曲目**；收音机要求手动点刷新，且把 `http://` 与 `m3u8` 流全过滤掉。因此重写的是数据层，界面层跟着改。
-- **搜索（参考 LibreTV / OrionTV / LunaTV）**：新增 `services/searchAggregator.ts`，改为**客户端逐源并发**——源列表缓存 10 分钟、并发上限 6、单源 8s 超时、`onPartial` 增量回调边搜边渲染、`AbortController` 取消上一次请求（消除「连点两次出旧结果」的竞态）、按标题/副标题相关度打分去重。界面新增**源级状态条**（成功 / 空 / 超时 / 失败）与「重试 N 个失败源」，并保留首字母检索、热搜 TOP5、A–Z 索引与搜索历史（本地 10 条）。`services/api.ts` 的 `searchVideo` 增加 `exact` 参数，不再因为「标题不完全等于关键词」把带副标题的结果丢掉。
+- **搜索（参考 LibreTV / OrionTV / LunaTV，v2.8.1 二次重写）**：数据层仍是 `services/searchAggregator.ts` 的**客户端逐源并发**（源列表缓存 10 分钟、并发上限 6、单源 8s 超时、`onPartial` 增量回调、`AbortController` 取消上一次请求、按相关度打分去重）。**界面与结果展示本轮推倒重做**，新增 `modules/search/grouping.ts` 做「按剧合并」——这是旧版最难受的地方：多源聚合后同一部剧在十几个源各出现一次，用户看到的是同一张海报刷屏十几遍，真正想看的被挤到第二屏。现在：
+  - **一部片一张卡**，角标「N 源」，结果从「几十条重复」变成「十几部片」；卡片点开先展开源列表（`源A / 源B / …`），选定源再进详情，返回键语义是「收起来源 → 收键盘 → 退页」。
+  - **三段式一屏布局**：顶部输入条（始终可见可聚焦）+ 左栏「探索」（最近搜索 / 匹配影片 / 猜你想搜 TOP5 / A–Z 榜单索引）+ 右栏「结果区」（源状态条 + 结果网格）。未搜索时右栏直接是完整榜单，不需要先打一个字才知道能搜什么。
+  - **合并规则有测试兜底**：`normalizeForGrouping` 抹掉「国语 / 粤语 / 高清 / 中字 / 第 N 季 / Season N / 年份」等噪声；`groupKey` 用「标题|年份」避免把 1994 与 2019 的《倚天》并成一部，但对「一边缺年份」刻意放宽（很多源不回年份，严格相等会让同一部片裂成两张卡）。
+  - `services/api.ts` 的 `searchVideo` 保留 `exact` 参数，不再因「标题不完全等于关键词」丢掉带副标题的结果。
 - **在线音乐（参考 Solara 的取流与降级思路，自行实现）**：新增 `services/musicApi.ts`（Meting 协议：检索 / 取流 / 歌词 / 封面 / 榜单）与 `services/musicNative.ts`（**原生直连兜底**：聚合接口 429 / 521 时改走网易云、酷我 Web 接口）。取流按 `999 → 320 → 192 → 128` 降级，仍失败则用「歌名 + 歌手」跨库换源，最后才报「暂无可播放地址」。**检索阶段不取流、播放前才解析**（`preparePlayback`），所以点歌能立刻响，而不是 30 条结果各等一个来回。界面重做为五板块（推荐 / 搜索 / 榜单 / 收藏 / 最近）+ 左栏 hero 播放器（封面取色氛围、可点进度条 seek、五键控制、时间轴歌词高亮）+ 右栏曲目网格与精选榜单；新增音质档位、收藏与最近收听持久化。
 - **广播**：进页面**自动加载**（失败自动重试一次），不再依赖手动刷新；流地址清洗改为保留 `http://` 与 `m3u8`、只排除 `.pls/.asx`，并按码率与 https 优先级排序、同名去重；调谐器界面由 `positionMs` 驱动波形与刻度高亮，新增台名搜索、收藏、最近收听、睡眠定时（0/15/30/60 分钟，带倒计时）与失败重试按钮；恢复「仅离线」筛选与预缓存（点播型音源可缓存到本地，命中缓存后断网也能听）。
-- **自动更新**：版本候选改为**收齐响应后按优先级取第一个带 `buildId` 的**（不再「谁快用谁」，避免 jsDelivr 边缘缓存滞后漏更新）；`pickBest()` 在 GitHub API 明确更高版本时提前返回，否则取最高版本；新增 `startAutoUpdateLoop()` 常驻定时 + 回前台补检（电视常年不关机的场景原本再也不会检查）；检查失败时回落上次成功快照，离线也能看到版本信息；版本比较支持 `2.8.1-beta < 2.8.1`。
-- **验证**：`tsc --noEmit` 0 错误；Jest **13 suites / 183 tests**；`verifyRefactor` **56/56**、`verifyModules` **45/45**、`verifyLargeScreenMatrix` **248/248**、`verifyHarmonyApp` **43/43**、`verifyAudioSources` **14/14**（真实网络：检索、榜单、取流均返回可播地址）。
+- **自动更新（v2.8.1 接入设置界面）**：更新链路本身在 2.7 / 2.8 已做完——版本候选**收齐响应后按优先级取第一个带 `buildId` 的**（不再「谁快用谁」，避免 jsDelivr 边缘缓存滞后漏更新）、`pickBest()` 在 GitHub API 明确更高版本时提前返回、`startAutoUpdateLoop()` 常驻定时 + 回前台补检、检查失败回落上次成功快照、版本比较支持 `2.8.1-beta < 2.8.1`。
+  **但用户看不到入口**：`components/settings/UpdateSection.tsx` 从来没有被挂进 `app/settings.tsx`，「要不要自动检查」还是一条写死的常量 `UPDATE_CONFIG.AUTO_CHECK`。本轮补齐：
+  - **入口**：设置页新增「应用更新」区块（`key: "update"`，与接口配置 / 直播源 / 设备信息同级），不必再去首页找刷新图标。
+  - **开关**：`updateStore` 新增 `autoCheckEnabled` + `setAutoCheckEnabled()`，落 AsyncStorage（`update_auto_check_enabled`）；**关闭后定时器与回前台补检都不再发请求**，打开即按「已超过间隔则立即补检」补一次，不用等满 12 小时。常量 `AUTO_CHECK` 降级为「未存过偏好时的缺省值」。
+  - **状态展示**：当前版本 / 本机构建指纹 / 当前设备 / 远端版本与构建 / 构建时间 / 安装包名 / 上次检查时间 / 本次检查结果，一行一项；检查中、失败、有更新、已最新四种状态互斥，不会出现「正在检查… 已是最新版本」这种同屏矛盾文案。
+  - **TV 焦点**：面板全部走 `FocusablePressable`（旧实现是裸 `StyledButton` + `Platform.isTV` 手写描边，遥控器聚焦无明确高亮，与搜索 / 音乐 / 收音机三页的焦点规则不一致）。
+- **验证**：`tsc --noEmit` 0 错误；Jest **17 suites / 236 tests**（新增 `grouping` 24 项、`searchPipeline` 7 项端到端、`updateFormat` 13 项、`autoUpdateToggle` 9 项）；`verifyRefactor` **62/62**、`verifyModules` **45/45**、`verifyLargeScreenMatrix` **248/248**、`verifyHarmonyApp` **43/43**、`verifyAudioSources` **14/14**（真实网络：检索、榜单、取流均返回可播地址）。
 
 ### v2.8.1 联想电视兼容 / 鸿蒙转 APP 模式
 
@@ -187,6 +196,10 @@
 | `stores/homeStore.ts`、`app/index.tsx` | 首页分类置末 TV / MUSIC，追加音乐播放、收音机入口并跳转 |
 | `app/live.tsx` | 按入口加载对应源、遥控器交互、空状态引导页 |
 | `app/search.tsx`、`utils/pinyin.ts`、`constants/HotSearch.ts` | 首字母检索、热搜影视榜、A–Z 索引与点击快搜 |
+| `modules/search/grouping.ts` | **按剧合并**：同名片跨源合并为一张卡（`TitleGroup`），归一化抹掉国语 / 高清 / 第 N 季 / 年份等噪声 |
+| `modules/search/SearchScreen.tsx` | 搜索页三段式界面：输入条 / 探索栏（历史 · 建议 · 猜你想搜 TOP5 · A–Z）/ 结果区（源状态条 + 合并卡片网格） |
+| `components/settings/UpdateSection.tsx` | 设置页「应用更新」：自动检查开关、版本与构建指纹、上次检查时间与结果、检查 / 更新 / 取消下载 |
+| `components/settings/updateFormat.ts` | 更新面板的纯展示逻辑（相对时间、检查结论文案、开关副标题），有单测覆盖 |
 | `app/music.tsx`、`app/radio.tsx`、`constants/AudioLibrary.ts` | 音乐播放页（在线搜索/风格分国）、收音机页（在线电台/分国）、曲库与电台类型定义 |
 | `services/musicApi.ts` | 在线音乐数据层：Meting 协议多曲库检索 / 取流（码率降级 + 跨库换源）/ 歌词 / 封面 / 榜单 |
 | `services/musicNative.ts` | 原生直连兜底：聚合接口 429 / 停机时改走网易云、酷我 Web 接口，保证仍能出歌 |

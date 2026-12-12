@@ -11,7 +11,7 @@ import { useSettingsStore } from "@/stores/settingsStore";
 import { useRemoteControlStore } from "@/stores/remoteControlStore";
 import LoginModal from "@/components/LoginModal";
 import useAuthStore from "@/stores/authStore";
-import { useUpdateStore, initUpdateStore, startAutoUpdateLoop } from "@/stores/updateStore";
+import { useUpdateStore, initUpdateStore, startAutoUpdateLoop, stopAutoUpdateLoop } from "@/stores/updateStore";
 import { UpdateModal } from "@/components/UpdateModal";
 import { UPDATE_CONFIG } from "@/constants/UpdateConfig";
 import { useResponsiveLayout } from "@/hooks/useResponsiveLayout";
@@ -32,7 +32,7 @@ export default function RootLayout() {
   const { loadSettings, remoteInputEnabled, apiBaseUrl } = useSettingsStore();
   const { startServer, stopServer } = useRemoteControlStore();
   const { checkLoginStatus } = useAuthStore();
-  const { checkForUpdate, lastCheckTime, initialized } = useUpdateStore();
+  const { checkForUpdate, lastCheckTime, initialized, autoCheckEnabled } = useUpdateStore();
   const responsiveConfig = useResponsiveLayout();
   const autoCheckedRef = useRef(false);
 
@@ -63,13 +63,19 @@ export default function RootLayout() {
   }, [loaded, error]);
 
   // 检查更新：Android / 兼容 Android 的鸿蒙设备静默检查，其余平台在设置页手动检查
+  // v2.8.1：自动检查改为「用户开关 + 平台能力」双条件，开关状态来自 updateStore
+  // （设置页可改、AsyncStorage 持久化），常量 AUTO_CHECK 只作为缺省值。
   useEffect(() => {
     const canAutoCheck =
       Platform.OS === 'android' ||
       DeviceUtils.isHarmonyOSAndroid() ||
       (Platform.OS as string) === 'harmony' ||
       (Platform.OS as string) === 'ohos';
-    if (!loaded || !initialized || !UPDATE_CONFIG.AUTO_CHECK || !canAutoCheck || autoCheckedRef.current) return;
+    if (!loaded || !initialized || !autoCheckEnabled || !canAutoCheck || autoCheckedRef.current) {
+      // 用户关掉自动检查：确保常驻定时器也停掉，不再后台发请求
+      if (initialized && !autoCheckEnabled) stopAutoUpdateLoop();
+      return;
+    }
 
     const shouldCheck = Date.now() - lastCheckTime > UPDATE_CONFIG.CHECK_INTERVAL;
     if (shouldCheck) {
@@ -78,7 +84,7 @@ export default function RootLayout() {
     }
     // v2.8.1：常驻定时器 + 回前台补检，避免电视长期不关机时永远不再检查
     startAutoUpdateLoop();
-  }, [loaded, initialized, lastCheckTime, checkForUpdate]);
+  }, [loaded, initialized, autoCheckEnabled, lastCheckTime, checkForUpdate]);
 
   useEffect(() => {
     // 只有在非手机端才启动远程控制服务器

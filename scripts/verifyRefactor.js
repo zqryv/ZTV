@@ -78,7 +78,21 @@ check("搜索框走系统 / 遥控器自带键盘",
   has("modules/search/SearchScreen.tsx", "onSubmitEditing"));
 check("音乐封面尺寸取自标尺", has("modules/music/MusicScreen.tsx", "const coverSize = metrics.coverSize"));
 check("右栏曲目网格与精选榜单", has("modules/music/MusicScreen.tsx", "gridColumns") && has("modules/music/MusicScreen.tsx", "精选榜单"));
-check("搜索页 TOP5 与猜你想搜", has("modules/search/SearchScreen.tsx", "HOT_TOP_ITEMS.slice(0, 5)") && has("modules/search/SearchScreen.tsx", "猜你想搜"));
+// v2.8.1：搜索页推倒重写为「输入条 / 探索栏 / 结果区」三段式，旧版的
+// 「TOP5 + 猜你想搜」被合并成左栏的「猜你想搜 TOP5」面板 —— 断言跟着改，
+// 但要求「免输入即可点进榜单」这条体验不能丢。
+check("搜索页「猜你想搜」TOP5",
+  has("modules/search/SearchScreen.tsx", "HOT_TOP_ITEMS.slice(0, 5)") &&
+  has("modules/search/SearchScreen.tsx", "猜你想搜"));
+// v2.8.1 搜索重写的关键：结果必须按剧合并，否则十几源刷屏
+check("搜索页按剧合并（一部片一张卡）",
+  has("modules/search/grouping.ts", "groupResults") &&
+  has("modules/search/grouping.ts", "TitleGroup") &&
+  has("modules/search/SearchScreen.tsx", "groupResults") &&
+  has("modules/search/SearchScreen.tsx", "sourceCount"));
+check("搜索页分批增量渲染与取消",
+  has("modules/search/SearchScreen.tsx", "onPartial") &&
+  has("modules/search/SearchScreen.tsx", "AbortController"));
 check("收音机电视单列 / 桌面双列", has("modules/radio/RadioScreen.tsx", "isTVLike ? 1 : isWide ? 2 : 1"));
 
 // ── 2. 更名 ───────────────────────────────────────────────────────────────
@@ -148,6 +162,24 @@ check("自动更新常驻定时与回前台补检",
 check("检查失败回落到上次成功快照",
   has("services/updateService.ts", "getCachedVersionInfo") &&
   has("stores/updateStore.ts", "lastKnownVersion"));
+// v2.8.1：更新能力早就实现了，但 UpdateSection 从没挂进设置页，
+// 用户根本找不到入口；自动检查也只是一条写死的常量。下面四条钉住「可见可关」。
+check("设置页挂载更新面板",
+  has("app/settings.tsx", "UpdateSection") &&
+  has("app/settings.tsx", 'key: "update"') &&
+  has("components/settings/UpdateSection.tsx", "应用更新"));
+check("自动检查开关可持久化",
+  has("stores/updateStore.ts", "autoCheckEnabled") &&
+  has("stores/updateStore.ts", "setAutoCheckEnabled") &&
+  has("stores/updateStore.ts", "AUTO_CHECK: \"update_auto_check_enabled\""));
+check("开关关闭后不再自动请求",
+  has("stores/updateStore.ts", "if (!enabled || checking) return") &&
+  has("app/_layout.tsx", "!autoCheckEnabled"));
+check("更新面板支持遥控器焦点与状态展示",
+  has("components/settings/UpdateSection.tsx", "FocusablePressable") &&
+  has("components/settings/UpdateSection.tsx", "currentBuildId") &&
+  has("components/settings/UpdateSection.tsx", "lastCheckTime") &&
+  has("components/settings/UpdateSection.tsx", "立即检查"));
 
 // ── 4. 音源覆盖与功能保留 ─────────────────────────────────────────────────
 const library = loadTs("constants/AudioLibrary.ts");

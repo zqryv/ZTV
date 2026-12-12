@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from "react";
-import { View, StyleSheet, Alert, Platform } from "react-native";
+import { View, StyleSheet, Alert } from "react-native";
 import { useRouter } from "expo-router";
 import { useSafeTVEventHandler } from "@/hooks/useSafeTVEventHandler";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -14,6 +14,7 @@ import { APIConfigSection } from "@/components/settings/APIConfigSection";
 import { TVSourcesSection, TVSourcesSectionRef } from "@/components/settings/TVSourcesSection";
 import { RemoteInputSection } from "@/components/settings/RemoteInputSection";
 import { DeviceInfoSection } from "@/components/settings/DeviceInfoSection";
+import { UpdateSection } from "@/components/settings/UpdateSection";
 // import { VideoSourceSection } from "@/components/settings/VideoSourceSection";
 import Toast from "react-native-toast-message";
 import { useResponsiveLayout } from "@/hooks/useResponsiveLayout";
@@ -51,7 +52,6 @@ export default function SettingsScreen() {
   const [isLoading, setIsLoading] = useState(false);
   const [currentSection, setCurrentSection] = useState<string | null>(null);
 
-  const saveButtonRef = useRef<any>(null);
   const apiSectionRef = useRef<any>(null);
   const tvSourcesSectionRef = useRef<TVSourcesSectionRef>(null);
 
@@ -132,6 +132,12 @@ export default function SettingsScreen() {
       key: "tvsources",
     },
     {
+      component: (
+        <UpdateSection />
+      ),
+      key: "update",
+    },
+    {
       component: <DeviceInfoSection />,
       key: "device",
     },
@@ -151,7 +157,7 @@ export default function SettingsScreen() {
       if (event?.eventType !== "back") return;
       if (typeof router.back === "function") router.back();
     },
-    []
+    [router]
   );
 
   useSafeTVEventHandler(handleTVEvent);
