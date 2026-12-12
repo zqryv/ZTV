@@ -152,6 +152,32 @@ check("跳过按构建指纹记忆", has("stores/updateStore.ts", "NOTIFIED_BUIL
 check("发布链路内置指纹", has(".github/workflows/release.yml", "writeBuildInfo.js") &&
   has(".github/workflows/pages.yml", "writeBuildInfo.js") &&
   has("scripts/preparePages.js", "build-info.json"));
+/**
+ * v2.8.1：发布不能被单个平台的瞬时失败整轮拖死。
+ *
+ * 实测事故：某次只改前端（tsc / jest / 五个 verify 全绿），Android TV 的
+ * gradle 在 70s 内假失败（依赖下载抖动），而同一份代码的手机 APK 构建成功。
+ * 旧条件要求「所有平台都成功」，于是 Release 被跳过 —— 客户端已经能看到
+ * 新的 buildId 并提示更新，用户点下载却是 404。这里把两条都钉住：
+ *  1) 发布条件是「至少一个 Android 包成功」，不是「全部成功」；
+ *  2) 构建失败会重试一次，但不能掩盖真错误（真错误重试同样失败）。
+ */
+check("发布不再被单平台失败拖死", (() => {
+  const rel = read(".github/workflows/release.yml");
+  const releaseBlock = rel.slice(rel.indexOf("Publish GitHub Release"));
+  const condLine = releaseBlock.slice(0, releaseBlock.indexOf("steps:"));
+  // 不能再出现「每个平台都必须 success」的连与写法
+  const allMustSucceed = /needs\.android-tv\.result\s*==\s*'success'\s*&&\s*needs\.android\.result\s*==\s*'success'/.test(condLine);
+  const atLeastOneAndroid = /needs\.android\.result\s*==\s*'success'\s*\|\|\s*needs\.android-tv\.result\s*==\s*'success'/.test(condLine);
+  return !allMustSucceed && atLeastOneAndroid;
+})());
+check("Android 构建失败会重试而不是直接判死", (() => {
+  const rel = read(".github/workflows/release.yml");
+  const tvStart = rel.indexOf("name: Android TV APK");
+  const androidStart = rel.indexOf("name: Android phone/tablet APK");
+  const tvBlock = rel.slice(tvStart, androidStart);
+  return tvBlock.includes("attempt") && /for attempt in 1 2/.test(tvBlock);
+})());
 check("在线音源并发检索", has("services/musicApi.ts", "searchAcrossProviders") &&
   has("services/onlineMusic.ts", "firstValid"));
 // v2.8.1：自动更新不再只在冷启动判断一次，补上常驻定时器与回前台补检

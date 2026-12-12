@@ -73,7 +73,27 @@ jobs:
       - name: Prebuild (TV)
         run: yarn prebuild
       - name: Build release APK
-        run: yarn build
+        # Gradle 首次运行要下载大量依赖，偶发网络抖动会让整轮发布被卡死
+        # （实测出现过 prebuild 成功、build 在 70s 就退出的情况）。
+        # 这里重试一次，仍失败才算真失败 —— 真错误（类型 / 资源 / 签名）
+        # 重试同样会失败，不会掩盖问题。
+        run: |
+          for attempt in 1 2; do
+            echo "::group::gradle assembleRelease (attempt $attempt)"
+            if yarn build; then
+              echo "::endgroup::"
+              exit 0
+            fi
+            echo "::endgroup::"
+            if [ "$attempt" = "1" ]; then
+              echo "首次构建失败，清理后重试一次…"
+              # prebuild 阶段就失败时 android/ 可能还不存在，不能让清理动作本身中断重试
+              ( cd android && ./gradlew --stop ) || true
+              sleep 10
+            fi
+          done
+          echo "gradle assembleRelease 两次均失败" >&2
+          exit 1
       - name: Stage artifact
         run: |
           mkdir -p artifacts
@@ -109,7 +129,24 @@ jobs:
           # 手机工程没有 Leanback 横幅资源，移除 TV 专用 banner 引用（TV 构建保持原样）
           sed -i 's/ android:banner="@drawable\/tv_banner"//' android/app/src/main/AndroidManifest.xml
       - name: Build release APK
-        run: cd android && ./gradlew assembleRelease
+        # 同 TV 构建：Gradle 依赖下载的网络抖动会导致 70s 内的假失败，重试一次
+        run: |
+          for attempt in 1 2; do
+            echo "::group::gradle assembleRelease (attempt $attempt)"
+            if cd android && ./gradlew assembleRelease; then
+              echo "::endgroup::"
+              exit 0
+            fi
+            echo "::endgroup::"
+            if [ "$attempt" = "1" ]; then
+              echo "首次构建失败，清理后重试一次…"
+              ./gradlew --stop || true
+              cd ..
+              sleep 10
+            fi
+          done
+          echo "gradle assembleRelease 两次均失败" >&2
+          exit 1
       - name: Stage artifact
         run: |
           mkdir -p artifacts
@@ -262,13 +299,58 @@ jobs:
     name: Publish GitHub Release
     runs-on: ubuntu-latest
     needs: [version, android-tv, android, desktop, harmony-assets, ios-project, ios-ipa]
-    if: ${{ always() && needs.android-tv.result == 'success' && needs.android.result == 'success' && needs.desktop.result == 'success' && needs.harmony-assets.result == 'success' && needs.ios-project.result == 'success' }}
+    # v2.8.1 修复：原条件要求**所有平台都成功**才发布，于是任何一个平台的
+    # 一次瞬时失败（Gradle 下载抖动实测让 TV 构建在 70s 内假失败）就会让
+    # 整轮 Release 被跳过 —— 用户端「检查更新」能看到新版本号，点下载却是 404。
+    # 现在改为「至少有一个 Android 包就发布」，缺的平台在说明里如实标注。
+    if: ${{ always() && needs.version.result == 'success' && (needs.android.result == 'success' || needs.android-tv.result == 'success') }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
           merge-multiple: true
+
+      - name: Collect build status
+        id: status
+        # 把各平台结果整理成一行行「✅ / ❌」，既是 Release 说明的来源，
+        # 也让维护者一眼看出哪个平台这次没出包。
+        env:
+          TV: ${{ needs.android-tv.result }}
+          PHONE: ${{ needs.android.result }}
+          DESKTOP: ${{ needs.desktop.result }}
+          HARMONY: ${{ needs.harmony-assets.result }}
+          IOS: ${{ needs.ios-project.result }}
+          IPA: ${{ needs.ios-ipa.result }}
+        run: |
+          mark() { if [ "$1" = "success" ]; then echo "✅"; else echo "❌"; fi; }
+          {
+            echo "TABLE<<EOF"
+            echo "| 平台 | 状态 |"
+            echo "| --- | --- |"
+            echo "| Android TV | $(mark "$TV") |"
+            echo "| Android 手机/平板 | $(mark "$PHONE") |"
+            echo "| Windows / macOS / Linux | $(mark "$DESKTOP") |"
+            echo "| 鸿蒙离线资源包 | $(mark "$HARMONY") |"
+            echo "| iOS Xcode 工程 | $(mark "$IOS") |"
+            echo "| iOS IPA（需 EAS 凭证） | $(mark "$IPA") |"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+          ls -lh artifacts || true
+
+      - name: Report missing assets
+        # 某个平台这次没出包时只记 warning，不阻断发布：
+        # 客户端已经能看到新版本号，此时让整轮发布失败更糟 ——
+        # 用户点下载会 404。缺的包下次重跑工作流补上即可。
+        run: |
+          VER="${{ needs.version.outputs.version }}"
+          echo "本次产物："; ls -1 artifacts || true
+          if [ ! -f "artifacts/ZTV-v${VER}-android-tv.apk" ]; then
+            echo "::warning::本次未产出 Android TV APK"
+          fi
+          if [ ! -f "artifacts/ZTV-v${VER}-android.apk" ]; then
+            echo "::warning::本次未产出 Android 手机 APK"
+          fi
       - name: Create Release
         # tag_name 固定用 v{版本号}：即使本次由 v2.6.0-3 之类的序号 tag 触发，
         # 产物也统一发布/覆盖到 v2.6.0 这个 Release 上，客户端下载地址因此保持稳定。
@@ -288,6 +370,12 @@ jobs:
             - ZTV-v${{ needs.version.outputs.version }}-macos-universal.dmg — macOS 苹果电脑（Intel / Apple Silicon 通用）
             - ZTV-v${{ needs.version.outputs.version }}-ios-xcode-project.zip — iOS Xcode 工程（iPhone/iPad，需自行签名编译/上架）
             - ZTV-v${{ needs.version.outputs.version }}-ios.ipa — iOS 真机安装包（配置 EAS 凭证后自动生成）
+
+            ### 本次构建状态
+            ${{ steps.status.outputs.TABLE }}
+
+            标 ❌ 的平台本次没有产出安装包（通常是构建机网络抖动）。如需该平台的包，
+            重新运行一次本工作流即可；已产出的包不受影响，客户端下载地址保持不变。
 
             ### iOS 说明
             iOS 真机安装包（IPA）按 Apple 规定必须由开发者证书签名。默认交付可直接用 Xcode 打开的工程源码，
