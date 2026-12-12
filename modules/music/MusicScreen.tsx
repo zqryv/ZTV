@@ -1,14 +1,21 @@
 /**
- * 在线音乐页（分类「在线音乐」，v2.3.0 按「3 界面 × 4 设备」设计稿收紧布局）。
+ * 在线音乐页（v2.8.1 重写）。
  *
- * - 宽屏：左栏约 38~40% 为「正在播放」卡（封面按栏宽推导，不再撑满整屏）；
- *   右栏为「发现音乐」——音源 / 风格 / 地区 / 歌单胶囊 + 曲目网格 + 精选歌单；
- * - 手机：沉浸式单列播放器，搜索与筛选可折叠，避免一屏堆满控件；
- * - 全部尺寸来自 useCompactLayout，与搜索 / 收音机共用同一标尺。
+ * 重写原因：2.8.0 的音乐页只有一个「试听」音源，且播放器把空地址直接交给
+ * expo-av，用户点任何一首歌都只会看到「无法连接该音频源」。本版从数据层到
+ * 播放器整条链路重做：
  *
- * 功能与数据接口零改动：多音源聚合与三级降级、常驻可输入搜索框 + 屏幕键盘、
- * 中文热词、曲目元数据 / 封面 / 歌词 / 进度 seek / 循环 / 随机 / 音量、
- * 自定义音源增删、useFocusEffect 失焦停止与资源释放。
+ *  1) 数据层：多曲库聚合（网易云 / 酷我 / QQ / JOOX / 酷狗 / 咪咕），
+ *     支持关键词检索、榜单、风格浏览、完整曲目；
+ *  2) 播放链路：`preparePlayback()` 先解析真实取流地址（含码率降级、换源、
+ *     防盗链请求头），再交给 `audioPlayer`，失败会给出可读原因；
+ *  3) 播放器：进度拖动、上一首/下一首、循环/随机、音量、音质切换、
+ *     封面 + 主色氛围、带时间轴的歌词逐行高亮；
+ *  4) 内容组织：推荐 / 搜索 / 榜单 / 收藏 / 最近 五个板块，
+ *     收藏与最近播放持久化，重启后仍在。
+ *
+ * 布局沿用「左栏正在播放 + 右栏内容」的大屏分栏与统一紧凑标尺，
+ * 手机端为单列（左栏折叠到顶部），所有尺寸来自 useCompactLayout。
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -38,13 +45,14 @@ import {
   ListMusic,
   Trash2,
   X,
-  Search,
-  Globe,
-  Square,
   RefreshCw,
-  MoreHorizontal,
+  Heart,
   Mic2,
   Disc3,
+  BarChart3,
+  Clock,
+  Square,
+  Radio,
 } from "lucide-react-native";
 import Toast from "react-native-toast-message";
 import { useRouter } from "expo-router";
@@ -54,7 +62,7 @@ import { StyledButton } from "@/components/StyledButton";
 import { SearchInput } from "@/components/SearchInput";
 import { FocusablePressable } from "@/components/FocusablePressable";
 import { FocusableTextInput } from "@/components/FocusableTextInput";
-import { loadMusicCore, recordMusicFailure, restoreMusicQuery } from "./musicCore";
+import { loadMusicCore, preparePlayback, recordMusicFailure, restoreMusicQuery } from "./musicCore";
 import { Colors } from "@/constants/Colors";
 import { useResponsiveLayout } from "@/hooks/useResponsiveLayout";
 import { useCompactLayout, CompactMetrics } from "@/utils/DesignTokens";
@@ -62,26 +70,36 @@ import { useSafeTVEventHandler } from "@/hooks/useSafeTVEventHandler";
 import { getCommonResponsiveStyles } from "@/utils/ResponsiveStyles";
 import ResponsiveNavigation from "@/components/navigation/ResponsiveNavigation";
 import ResponsiveHeader from "@/components/navigation/ResponsiveHeader";
-import { useAudioStore } from "@/stores/audioStore";
+import { useAudioStore, QualitySetting } from "@/stores/audioStore";
 import { audioPlayer, INITIAL_AUDIO_STATE, AudioPlaybackState } from "@/services/audioPlayer";
 import {
   MusicTrack,
   MusicSourceId,
   MUSIC_GENRES,
-  MUSIC_COUNTRIES,
   MUSIC_SOURCES,
 } from "@/constants/AudioLibrary";
-import {
-  searchLatestMusic,
-  browseMusicByGenre,
-  fetchMusicChannels,
-} from "@/services/onlineMusic";
+import { MUSIC_PROVIDERS, MusicProvider, QUALITY_LABELS } from "@/services/musicApi";
+import { MUSIC_CHARTS, loadChart } from "@/services/onlineMusic";
+import Logger from "@/utils/Logger";
+
+const logger = Logger.withTag("MusicScreen");
 
 const formatTime = (ms: number) => {
   if (!ms || ms < 0) return "00:00";
   const total = Math.floor(ms / 1000);
   return `${String(Math.floor(total / 60)).padStart(2, "0")}:${String(total % 60).padStart(2, "0")}`;
 };
+
+/** 板块：推荐 / 搜索 / 榜单 / 收藏 / 最近 */
+type Board = "discover" | "search" | "charts" | "favorites" | "history";
+
+const BOARDS: Array<{ id: Board; label: string }> = [
+  { id: "discover", label: "推荐" },
+  { id: "search", label: "搜索" },
+  { id: "charts", label: "榜单" },
+  { id: "favorites", label: "收藏" },
+  { id: "history", label: "最近" },
+];
 
 export default function MusicScreen() {
   const responsiveConfig = useResponsiveLayout();
@@ -90,7 +108,7 @@ export default function MusicScreen() {
   const metrics = useCompactLayout();
   const { isWide, isTVLike } = metrics;
   const router = useRouter();
-  // 按扣除侧栏 / 顶栏后的真实可用宽度推导右栏，避免 Web 大屏被 200px 侧栏挤压
+  // 按扣除侧栏 / 顶栏后的真实可用宽度推导右栏，避免 Web 大屏被侧栏挤压
   const rightWidth = isWide
     ? Math.max(240, Math.round(metrics.contentWidth - metrics.leftWidth - metrics.gap * 1.5))
     : Math.max(240, metrics.contentWidth);
@@ -104,6 +122,9 @@ export default function MusicScreen() {
     repeatMode,
     shuffle,
     volume,
+    favorites,
+    history,
+    quality,
     loadCustomSources,
     addCustomTrack,
     removeCustomTrack,
@@ -112,6 +133,10 @@ export default function MusicScreen() {
     cycleRepeat,
     toggleShuffle,
     setVolume,
+    setQuality,
+    toggleFavorite,
+    pushHistory,
+    clearHistory,
     getPlaylistTracks,
     getNextTrackId,
     getPrevTrackId,
@@ -119,63 +144,69 @@ export default function MusicScreen() {
   } = useAudioStore();
 
   const [playback, setPlayback] = useState<AudioPlaybackState>(INITIAL_AUDIO_STATE);
+  /** 已解析过取流地址的当前曲目（含封面 / 歌词），与 store 里的检索结果分离 */
+  const [nowPlaying, setNowPlaying] = useState<MusicTrack | null>(null);
+  const [resolvingId, setResolvingId] = useState<string | null>(null);
   const [autoNext, setAutoNext] = useState(true);
   const [addModalVisible, setAddModalVisible] = useState(false);
+  const [qualityModalVisible, setQualityModalVisible] = useState(false);
   const [newTitle, setNewTitle] = useState("");
   const [newArtist, setNewArtist] = useState("");
   const [newUrl, setNewUrl] = useState("");
   const [progressWidth, setProgressWidth] = useState(0);
 
+  const [board, setBoard] = useState<Board>("discover");
   const [sourceMode, setSourceMode] = useState<MusicSourceId>("latest");
+  const [provider, setProvider] = useState<MusicProvider | "all">("all");
+  const [chartId, setChartId] = useState<string>(MUSIC_CHARTS[0].id);
   const [searchText, setSearchText] = useState("");
   const [genre, setGenre] = useState<string>("全部");
-  const [country, setCountry] = useState<string>("全部");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [discoverOpen, setDiscoverOpen] = useState(isWide);
-  // 四工具：列表 / 歌词 / 音量 / 刷新，均为真实功能开关
   const [listVisible, setListVisible] = useState(true);
   const [lyricsVisible, setLyricsVisible] = useState(false);
   const [volumeVisible, setVolumeVisible] = useState(false);
+
+  const lyricsRef = useRef<ScrollView>(null);
+  const titleInputRef = useRef<TextInput>(null);
+  const artistInputRef = useRef<TextInput>(null);
+  const urlInputRef = useRef<TextInput>(null);
+
   useEffect(() => {
-    // Solara 式无感记忆：重进页面恢复上次检索词
+    // 无感记忆：重进页面恢复上次检索词
     void restoreMusicQuery().then((query) => {
       if (query) setSearchText(query);
     });
   }, []);
 
-  const currentTrack = useMemo(
-    () => tracks.find((t) => t.id === currentTrackId) ?? null,
-    [tracks, currentTrackId]
-  );
-
-  const onlineList = useMemo(
-    () => getPlaylistTracks(),
+  /** 列表数据源：按板块决定 */
+  const displayTracks: MusicTrack[] = useMemo(() => {
+    if (board === "favorites") return favorites;
+    if (board === "history") return history;
+    if (board === "discover" && sourceMode === "builtin") {
+      const q = searchText.trim().toLowerCase();
+      return tracks.filter((t) => {
+        if (genre !== "全部" && t.genre !== genre) return false;
+        if (q && !`${t.title} ${t.artist} ${t.album || ""}`.toLowerCase().includes(q)) return false;
+        return true;
+      });
+    }
+    return getPlaylistTracks();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [getPlaylistTracks, tracks, activePlaylistId]
-  );
+  }, [board, favorites, history, sourceMode, tracks, genre, searchText, getPlaylistTracks, activePlaylistId]);
 
-  /** 内置曲库：按风格 / 地区 / 关键词本地筛选，不依赖网络 */
-  const libraryList = useMemo(() => {
-    const q = searchText.trim().toLowerCase();
-    return tracks.filter((t) => {
-      if (genre !== "全部" && t.genre !== genre) return false;
-      if (country !== "全部" && t.country !== country) return false;
-      if (q && !`${t.title} ${t.artist} ${t.album || ""}`.toLowerCase().includes(q)) return false;
-      return true;
-    });
-  }, [tracks, genre, country, searchText]);
-
-  const displayTracks = sourceMode === "builtin" ? libraryList : onlineList;
+  /** 当前曲目：优先用已解析的 nowPlaying，其次用列表里的检索结果 */
+  const currentTrack = useMemo(() => {
+    if (nowPlaying && nowPlaying.id === currentTrackId) return nowPlaying;
+    return tracks.find((t) => t.id === currentTrackId) ?? favorites.find((t) => t.id === currentTrackId) ?? null;
+  }, [nowPlaying, currentTrackId, tracks, favorites]);
 
   useEffect(() => {
     void loadCustomSources();
   }, [loadCustomSources]);
 
-  /**
-   * 关键修复：Stack 导航中离开页面不会卸载组件，只在 unmount 时清理会导致声音继续。
-   * useFocusEffect 在失焦（返回、切页、跳到设置）时立即停止并释放播放器。
-   */
+  /** 失焦立即停止并释放播放器（Stack 中离开页面不会卸载组件） */
   useFocusEffect(
     useCallback(() => {
       audioPlayer.setListener(setPlayback);
@@ -184,12 +215,12 @@ export default function MusicScreen() {
         void audioPlayer.stop();
         setPlayback(INITIAL_AUDIO_STATE);
       };
-    }, [])
+    }, []),
   );
 
-  /** 统一加载音源，带「音源 A → 音源 B → 内置曲库」多级降级 */
+  /** 统一加载音源（曲库检索 / 榜单 / 电台） */
   const loadSource = useCallback(
-    async (mode: MusicSourceId, kw: string, g: string, c: string, quiet = false) => {
+    async (mode: MusicSourceId, kw: string, g: string, p: MusicProvider | "all", quiet = false) => {
       if (mode === "builtin") {
         setOnlineTracks([]);
         setActivePlaylist("playlist-all");
@@ -199,67 +230,97 @@ export default function MusicScreen() {
       setLoading(true);
       setError(null);
       try {
-        // v2.5.0：模块核心提供有效结果缓存、榜单雷达去重注入与请求熔断
-        const core = await loadMusicCore(mode, kw, g, c);
-        const results = core.tracks;
-        if (results.length === 0) throw new Error("empty result");
-        setOnlineTracks(results);
-        void audioPlayer.pause();
+        const core = await loadMusicCore(mode, kw, g, p);
+        if (core.tracks.length === 0) throw new Error("empty result");
+        setOnlineTracks(core.tracks);
         if (!quiet) {
-          Toast.show({ type: "success", text1: `已加载 ${results.length} 项${core.fromCache ? "（缓存）" : ""}` });
+          Toast.show({
+            type: "success",
+            text1: `已加载 ${core.tracks.length} 首${core.fromCache ? "（缓存）" : ""}`,
+          });
         }
-      } catch {
+      } catch (err) {
         recordMusicFailure();
-        // 主音源不可用时：先直连 browseMusicByGenre，再切音乐电台，最后回到我的音源
-        if (mode === "latest") {
-          try {
-            const direct = await browseMusicByGenre(g, c, 40);
-            if (direct.length) {
-              setOnlineTracks(direct);
-              void audioPlayer.pause();
-              return;
-            }
-          } catch { /* 继续下一级降级 */ }
-          try {
-            const fallback = await fetchMusicChannels(c, g, 40, kw);
-            if (fallback.length) {
-              setOnlineTracks(fallback);
-              setSourceMode("channels");
-              setError("Apple 音乐服务暂不可用，已自动切换到音乐电台");
-              void audioPlayer.pause();
-              return;
-            }
-          } catch { /* 继续降级到我的音源 */ }
-        }
+        logger.info("loadSource failed:", err);
         setOnlineTracks([]);
-        setActivePlaylist("playlist-all");
-        setSourceMode("builtin");
-        setError("在线音源暂不可用，已切换到我的音源");
+        setError("在线曲库暂时不可用，可切换曲库、换关键词，或稍后重试");
       } finally {
         setLoading(false);
       }
     },
-    [setOnlineTracks, setActivePlaylist]
+    [setOnlineTracks, setActivePlaylist],
   );
 
-  const startTrack = useCallback(
-    async (trackId: string | null) => {
-      if (!trackId) return;
-      const track = tracks.find((t) => t.id === trackId);
-      if (!track) return;
-      setCurrentTrack(trackId);
-      setAutoNext(true);
-      await audioPlayer.play(track.url, track.fallbackUrls);
-      await audioPlayer.setVolume(volume);
+  /** 加载榜单 */
+  const loadChartBoard = useCallback(
+    async (id: string) => {
+      setLoading(true);
+      setError(null);
+      try {
+        const results = await loadChart(id, 40);
+        if (results.length === 0) throw new Error("empty chart");
+        setOnlineTracks(results);
+      } catch (err) {
+        logger.info("loadChart failed:", err);
+        setError("榜单加载失败，请检查网络后重试");
+      } finally {
+        setLoading(false);
+      }
     },
-    [tracks, setCurrentTrack, volume]
+    [setOnlineTracks],
   );
 
+  /**
+   * 播放一首歌：解析取流地址 → 播放 → 记录历史。
+   * 这是 2.8.0 缺失的关键一步（旧实现直接把空 url 交给播放器）。
+   */
+  const startTrack = useCallback(
+    async (track: MusicTrack | null) => {
+      if (!track) return;
+      setCurrentTrack(track.id);
+      setAutoNext(true);
+      setResolvingId(track.id);
+      setError(null);
+      try {
+        const prepared = await preparePlayback(track, quality);
+        setNowPlaying(prepared.track);
+        const ok = await audioPlayer.play(prepared.url, prepared.fallbackUrls, {
+          headers: prepared.headers,
+        });
+        await audioPlayer.setVolume(volume);
+        if (!ok) {
+          setError("该曲目暂时无法播放，已尝试备用地址，请换一首或切换曲库");
+          return;
+        }
+        void pushHistory(prepared.track);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : "取流失败";
+        logger.info("preparePlayback failed:", message);
+        setError(message);
+      } finally {
+        setResolvingId(null);
+      }
+    },
+    [quality, volume, setCurrentTrack, pushHistory],
+  );
+
+  const startById = useCallback(
+    (id: string | null) => {
+      if (!id) return;
+      const track =
+        tracks.find((t) => t.id === id) ??
+        favorites.find((t) => t.id === id) ??
+        history.find((t) => t.id === id) ??
+        null;
+      void startTrack(track);
+    },
+    [tracks, favorites, history, startTrack],
+  );
   const handleNext = useCallback(async () => {
     const next = getNextTrackId();
-    if (next) await startTrack(next);
+    if (next) startById(next);
     else setPlayback((p) => ({ ...p, isPlaying: false }));
-  }, [getNextTrackId, startTrack]);
+  }, [getNextTrackId, startById]);
 
   const handlePrev = useCallback(async () => {
     if (playback.positionMs > 3000) {
@@ -267,8 +328,8 @@ export default function MusicScreen() {
       return;
     }
     const prev = getPrevTrackId();
-    if (prev) await startTrack(prev);
-  }, [playback.positionMs, getPrevTrackId, startTrack]);
+    if (prev) startById(prev);
+  }, [playback.positionMs, getPrevTrackId, startById]);
 
   /** 明确的「停止」：停止播放 + 卸载 Sound + 复位音频会话 */
   const handleStop = useCallback(async () => {
@@ -280,59 +341,80 @@ export default function MusicScreen() {
   useEffect(() => {
     if (!playback.didFinish || !autoNext) return;
     if (repeatMode === "one" && currentTrack) {
-      void audioPlayer.play(currentTrack.url, currentTrack.fallbackUrls);
+      void startTrack(currentTrack);
       return;
     }
     const next = getNextTrackId();
-    if (next) void startTrack(next);
+    if (next) startById(next);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [playback.didFinish]);
 
   const handleToggle = async () => {
     if (!currentTrack) {
-      await startTrack(displayTracks[0]?.id ?? null);
+      await startTrack(displayTracks[0] ?? null);
       return;
     }
     if (!audioPlayer.hasActiveSound()) {
-      await startTrack(currentTrack.id);
+      await startTrack(currentTrack);
       return;
     }
     await audioPlayer.toggle();
   };
 
   const handleSearch = useCallback(() => {
-    if (sourceMode === "builtin") {
-      Toast.show({ type: "info", text1: "已在我的音源中筛选" });
-      return;
-    }
-    void loadSource(sourceMode, searchText.trim(), genre, country);
-  }, [sourceMode, searchText, genre, country, loadSource]);
+    setBoard("search");
+    setSourceMode("latest");
+    void loadSource("latest", searchText.trim(), genre, provider);
+  }, [searchText, genre, provider, loadSource]);
 
   const switchSource = useCallback(
     (mode: MusicSourceId) => {
       setSourceMode(mode);
       setSearchText("");
-      void loadSource(mode, "", genre, country);
+      setBoard("discover");
+      void loadSource(mode, "", genre, provider);
     },
-    [genre, country, loadSource]
+    [genre, provider, loadSource],
   );
 
-  const switchFilter = useCallback(
-    (g: string, c: string) => {
-      setGenre(g);
-      setCountry(c);
-      if (sourceMode !== "builtin") {
-        void loadSource(sourceMode, searchText.trim(), g, c, true);
+  const switchProvider = useCallback(
+    (p: MusicProvider | "all") => {
+      setProvider(p);
+      if (sourceMode !== "builtin" && board !== "charts") {
+        void loadSource(sourceMode, searchText.trim(), genre, p, true);
       }
     },
-    [sourceMode, searchText, loadSource]
+    [sourceMode, board, searchText, genre, loadSource],
+  );
+
+  const switchGenre = useCallback(
+    (g: string) => {
+      setGenre(g);
+      setBoard("discover");
+      if (sourceMode !== "builtin") {
+        void loadSource(sourceMode, searchText.trim(), g, provider, true);
+      }
+    },
+    [sourceMode, searchText, provider, loadSource],
   );
 
   /**
-   * 大屏遥控器 / 键盘：方向键与 OK 统一交给原生 / DOM 焦点引擎，
-   * 只保留媒体播放键与返回键，避免全局事件与 onPress 双重消费
-   * （旧实现 up/down 改 focusIndex、select 直接 toggle，导致「按钮无法选中或操作」）。
+   * 首屏自动加载推荐内容。
+   * 2.8.0 首次进入音乐页是空白页，必须手动点「刷新」才有内容 ——
+   * 用户的第一印象就是「在线音乐坏了」。这里改为进页面即加载。
    */
+  const bootstrappedRef = useRef(false);
+  useEffect(() => {
+    if (bootstrappedRef.current) return;
+    if (tracks.length > 0) {
+      bootstrappedRef.current = true;
+      return;
+    }
+    bootstrappedRef.current = true;
+    void loadSource("latest", "", "全部", "all", true);
+  }, [tracks.length, loadSource]);
+
+  /** 遥控器：只保留媒体键与返回键，方向/OK 交给焦点引擎 */
   const handleTVEvent = useCallback(
     (event: any) => {
       const type = event?.eventType;
@@ -341,20 +423,19 @@ export default function MusicScreen() {
           setAddModalVisible(false);
           return;
         }
+        if (qualityModalVisible) {
+          setQualityModalVisible(false);
+          return;
+        }
         router.back();
         return;
       }
-      if (addModalVisible) return;
+      if (addModalVisible || qualityModalVisible) return;
       if (type === "playPause") void audioPlayer.toggle();
     },
-    [addModalVisible, router]
+    [addModalVisible, qualityModalVisible, router],
   );
   useSafeTVEventHandler(handleTVEvent);
-
-  /** 添加源弹窗的三个输入框：打开后把焦点交给原生 TextInput */
-  const titleInputRef = useRef<TextInput>(null);
-  const artistInputRef = useRef<TextInput>(null);
-  const urlInputRef = useRef<TextInput>(null);
 
   const openAddModal = useCallback(() => {
     setAddModalVisible(true);
@@ -374,10 +455,8 @@ export default function MusicScreen() {
     setNewArtist("");
     setNewUrl("");
     setSourceMode("builtin");
-    setCurrentTrack(track.id);
-    setAutoNext(true);
-    await audioPlayer.play(track.url, track.fallbackUrls);
-    await audioPlayer.setVolume(volume);
+    setBoard("discover");
+    await startTrack(track);
     Toast.show({ type: "success", text1: "已添加，正在播放" });
   };
 
@@ -388,26 +467,50 @@ export default function MusicScreen() {
     ]);
   };
 
+  const handleFavorite = async (track: MusicTrack) => {
+    const added = await toggleFavorite(track);
+    Toast.show({ type: "info", text1: added ? "已收藏" : "已取消收藏" });
+  };
+
   const dyn = useMemo(() => createStyles(metrics, spacing, rightWidth), [metrics, spacing, rightWidth]);
   const progress = playback.durationMs > 0 ? playback.positionMs / playback.durationMs : 0;
   const progressPercent = Math.min(100, Math.max(0, progress * 100));
-  const stateLabel = playback.isLoading
-    ? "连接中"
-    : playback.isPlaying
-    ? "正在播放"
-    : currentTrack
-    ? "已暂停"
-    : "待播放";
+  const stateLabel = resolvingId
+    ? "解析音源"
+    : playback.isLoading
+      ? "缓冲中"
+      : playback.isPlaying
+        ? "正在播放"
+        : currentTrack
+          ? "已暂停"
+          : "待播放";
   const sourceDescription = MUSIC_SOURCES.find((s) => s.id === sourceMode)?.description ?? "";
   const accent = currentTrack?.accent ?? Colors.brand.accent;
   const coverSize = metrics.coverSize;
 
+  /** 歌词高亮：按播放进度找到当前行 */
+  const lyricLines = currentTrack?.lyricTimed ?? [];
+  const activeLyricIndex = useMemo(() => {
+    if (lyricLines.length === 0) return -1;
+    const t = playback.positionMs;
+    for (let i = lyricLines.length - 1; i >= 0; i -= 1) {
+      if (lyricLines[i].time <= t) return i;
+    }
+    return 0;
+  }, [lyricLines, playback.positionMs]);
+
+  useEffect(() => {
+    if (!lyricsVisible || activeLyricIndex < 0) return;
+    lyricsRef.current?.scrollTo({ y: Math.max(0, activeLyricIndex * 20 - 60), animated: true });
+  }, [activeLyricIndex, lyricsVisible]);
+
   const renderTrack = ({ item, index }: { item: MusicTrack; index: number }) => {
     const isCurrent = item.id === currentTrackId;
-    const isCustom = !item.id.startsWith("track-") && !item.id.startsWith("itunes-") &&
-      !item.id.startsWith("channel-") && !item.id.startsWith("music-live-");
-    const meta = [item.artist, item.genre, item.country, item.source].filter(Boolean).join(" · ");
+    const isResolving = resolvingId === item.id;
+    const isCustom = !item.provider && !item.isLive && !item.id.startsWith("channel-");
+    const meta = [item.artist, item.album, item.source].filter(Boolean).join(" · ");
     const isGrid = gridColumns > 1;
+    const isFav = favorites.some((f) => f.id === item.id);
 
     const artwork = item.cover ? (
       <Image source={{ uri: item.cover }} style={isGrid ? dyn.gridCover : dyn.trackCover} resizeMode="cover" />
@@ -417,14 +520,21 @@ export default function MusicScreen() {
       </LinearGradient>
     );
 
+    const badge = isResolving ? (
+      <ThemedText style={dyn.trackDuration}>…</ThemedText>
+    ) : item.isLive ? (
+      <View style={dyn.liveChip}>
+        <ThemedText style={dyn.liveChipText}>LIVE</ThemedText>
+      </View>
+    ) : (
+      <ThemedText style={dyn.trackDuration}>{item.durationLabel ?? "--:--"}</ThemedText>
+    );
+
     if (isGrid) {
       return (
         <FocusablePressable
-          style={[
-            dyn.gridCard,
-            isCurrent && dyn.gridCardActive,
-          ]}
-          onPress={() => void startTrack(item.id)}
+          style={[dyn.gridCard, isCurrent && dyn.gridCardActive]}
+          onPress={() => void startTrack(item)}
           hasTVPreferredFocus={isTVLike && index === 0}
           hitSlop={{ top: 8, bottom: 8, left: 4, right: 4 }}
           focusStyle={dyn.gridCardFocused}
@@ -433,9 +543,19 @@ export default function MusicScreen() {
           <ThemedText style={[dyn.gridTitle, isCurrent && dyn.gridTitleActive]} numberOfLines={1}>
             {item.title}
           </ThemedText>
-          <ThemedText style={dyn.gridMeta} numberOfLines={1}>{meta || item.album || "我的音乐"}</ThemedText>
+          <ThemedText style={dyn.gridMeta} numberOfLines={1}>
+            {meta || item.album || "我的音乐"}
+          </ThemedText>
+          <View style={dyn.gridBadgeRow}>
+            {badge}
+            {isFav && <Heart size={11} color={Colors.brand.live} fill={Colors.brand.live} />}
+          </View>
           {isCustom && (
-            <TouchableOpacity onPress={() => handleDelete(item)} style={dyn.gridDelete} hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}>
+            <TouchableOpacity
+              onPress={() => handleDelete(item)}
+              style={dyn.gridDelete}
+              hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+            >
               <Trash2 size={13} color={Colors.text.tertiary} />
             </TouchableOpacity>
           )}
@@ -445,11 +565,8 @@ export default function MusicScreen() {
 
     return (
       <FocusablePressable
-        style={[
-          dyn.trackRow,
-          isCurrent && dyn.trackRowActive,
-        ]}
-        onPress={() => void startTrack(item.id)}
+        style={[dyn.trackRow, isCurrent && dyn.trackRowActive]}
+        onPress={() => void startTrack(item)}
         hasTVPreferredFocus={isTVLike && index === 0}
         hitSlop={{ top: 8, bottom: 8, left: 4, right: 4 }}
         focusStyle={dyn.trackRowFocused}
@@ -463,13 +580,14 @@ export default function MusicScreen() {
             {meta || item.album || "我的音乐"}
           </ThemedText>
         </View>
-        {item.isLive ? (
-          <View style={dyn.liveChip}><ThemedText style={dyn.liveChipText}>LIVE</ThemedText></View>
-        ) : (
-          <ThemedText style={dyn.trackDuration}>{item.durationLabel ?? "--:--"}</ThemedText>
-        )}
+        {isFav && <Heart size={12} color={Colors.brand.live} fill={Colors.brand.live} />}
+        {badge}
         {isCustom && (
-          <TouchableOpacity onPress={() => handleDelete(item)} style={dyn.deleteBtn} hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}>
+          <TouchableOpacity
+            onPress={() => handleDelete(item)}
+            style={dyn.deleteBtn}
+            hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+          >
             <Trash2 size={14} color={Colors.text.tertiary} />
           </TouchableOpacity>
         )}
@@ -478,12 +596,16 @@ export default function MusicScreen() {
   };
 
   const emptyText = loading
-    ? "正在加载在线音源…"
-    : sourceMode === "builtin"
-    ? "暂无自定义音源，可点右上角添加"
-    : "暂无在线内容，试试切换音源或关键词";
+    ? "正在加载在线曲库…"
+    : board === "favorites"
+      ? "还没有收藏，点曲目右侧的 ♥ 收藏"
+      : board === "history"
+        ? "还没有播放记录"
+        : sourceMode === "builtin"
+          ? "暂无自定义音源，可点右上角添加"
+          : "暂无内容，试试切换曲库或关键词";
 
-  // ── 页头：标题「在线音乐」+ 常驻搜索框 + 圆形操作 ──────────────────────
+  // ── 页头 ────────────────────────────────────────────────────────────────
   const pageHeader = (
     <View style={dyn.pageHeader}>
       <View style={dyn.pageTitleRow}>
@@ -500,10 +622,17 @@ export default function MusicScreen() {
       <View style={dyn.headerActions}>
         <FocusablePressable
           style={dyn.roundButton}
-          onPress={() => setDiscoverOpen((v) => !v)}
-          accessibilityLabel={discoverOpen ? "收起发现音乐" : "展开发现音乐"}
+          onPress={() => setQualityModalVisible(true)}
+          accessibilityLabel="切换音质"
         >
-          <MoreHorizontal size={metrics.body + 4} color={Colors.text.primary} />
+          <ThemedText style={dyn.qualityBadge}>{quality === "999" ? "SQ" : `${quality}K`}</ThemedText>
+        </FocusablePressable>
+        <FocusablePressable
+          style={dyn.roundButton}
+          onPress={() => setDiscoverOpen((v) => !v)}
+          accessibilityLabel={discoverOpen ? "收起筛选" : "展开筛选"}
+        >
+          <ListMusic size={metrics.body + 4} color={Colors.text.primary} />
         </FocusablePressable>
         <FocusablePressable
           style={[dyn.roundButton, dyn.roundButtonAccent]}
@@ -516,7 +645,7 @@ export default function MusicScreen() {
     </View>
   );
 
-  // ── 常驻搜索栏：原生输入 / TV 系统键盘，不再有自绘键盘 ─────────────────
+  // ── 搜索栏 ──────────────────────────────────────────────────────────────
   const searchRow = (
     <View style={dyn.searchRow}>
       <SearchInput
@@ -524,7 +653,7 @@ export default function MusicScreen() {
         onChangeText={setSearchText}
         onSubmit={handleSearch}
         onClear={() => setSearchText("")}
-        placeholder="搜索歌曲 / 歌手"
+        placeholder="搜索歌曲 / 歌手 / 专辑"
         style={{ flex: 1 }}
       />
       <StyledButton
@@ -538,14 +667,38 @@ export default function MusicScreen() {
     </View>
   );
 
+  /** 板块切换 */
+  const boardBar = (
+    <ScrollView horizontal showsHorizontalScrollIndicator={false} style={dyn.boardBar}>
+      {BOARDS.map((item) => (
+        <FocusablePressable
+          key={item.id}
+          onPress={() => {
+            setBoard(item.id);
+            if (item.id === "charts" && !loading) void loadChartBoard(chartId);
+            if (item.id === "discover" && sourceMode !== "builtin" && displayTracks.length === 0) {
+              void loadSource(sourceMode, "", genre, provider, true);
+            }
+          }}
+          style={[dyn.boardChip, board === item.id && dyn.boardChipActive]}
+          focusStyle={dyn.boardChipFocused}
+        >
+          <ThemedText style={[dyn.boardText, board === item.id && dyn.boardTextActive]}>{item.label}</ThemedText>
+        </FocusablePressable>
+      ))}
+    </ScrollView>
+  );
+
   const errorBanner = error ? (
     <View style={dyn.errorBanner}>
       <RefreshCw size={12} color="#FFB86B" />
-      <ThemedText style={dyn.errorBannerText} numberOfLines={2}>{error}</ThemedText>
+      <ThemedText style={dyn.errorBannerText} numberOfLines={2}>
+        {error}
+      </ThemedText>
     </View>
   ) : null;
 
-  // ── 左栏：正在播放（紧凑） ─────────────────────────────────────────────
+  // ── 左栏：正在播放 ──────────────────────────────────────────────────────
   const hero = (
     <LinearGradient
       colors={[`${accent}2E`, `${accent}0D`, Colors.surface.base]}
@@ -553,20 +706,27 @@ export default function MusicScreen() {
       end={{ x: 0, y: 1 }}
       style={dyn.heroBackdrop}
     >
-      <View style={[
-        dyn.coverGlow,
-        {
-          width: coverSize * 1.2,
-          height: coverSize * 1.2,
-          borderRadius: coverSize * 0.6,
-          marginLeft: -coverSize * 0.6,
-          backgroundColor: `${accent}26`,
-        },
-      ]} />
+      <View
+        style={[
+          dyn.coverGlow,
+          {
+            width: coverSize * 1.2,
+            height: coverSize * 1.2,
+            borderRadius: coverSize * 0.6,
+            marginLeft: -coverSize * 0.6,
+            backgroundColor: `${accent}26`,
+          },
+        ]}
+      />
 
       <View style={dyn.heroTopRow}>
         <View style={dyn.stateBadge}>
-          <View style={[dyn.stateDot, { backgroundColor: playback.isPlaying ? Colors.brand.accent : Colors.text.disabled }]} />
+          <View
+            style={[
+              dyn.stateDot,
+              { backgroundColor: playback.isPlaying ? Colors.brand.accent : Colors.text.disabled },
+            ]}
+          />
           <ThemedText style={dyn.stateText}>{stateLabel}</ThemedText>
         </View>
         <ThemedText style={dyn.heroSource} numberOfLines={1}>
@@ -593,11 +753,29 @@ export default function MusicScreen() {
 
       <View style={dyn.nowRow}>
         <View style={dyn.nowText}>
-          <ThemedText style={dyn.nowTitle} numberOfLines={1}>{currentTrack?.title ?? "选择一首曲目"}</ThemedText>
+          <ThemedText style={dyn.nowTitle} numberOfLines={1}>
+            {currentTrack?.title ?? "选择一首曲目"}
+          </ThemedText>
           <ThemedText style={dyn.nowArtist} numberOfLines={1}>
-            {currentTrack ? `${currentTrack.artist} · ${currentTrack.album ?? ""}` : "点击右侧曲目即可播放"}
+            {currentTrack
+              ? [currentTrack.artist, currentTrack.album].filter(Boolean).join(" · ")
+              : "点击右侧曲目即可播放"}
           </ThemedText>
         </View>
+        {currentTrack && (
+          <TouchableOpacity
+            onPress={() => void handleFavorite(currentTrack)}
+            style={dyn.stopRound}
+            accessibilityLabel="收藏当前曲目"
+            activeOpacity={0.75}
+          >
+            <Heart
+              size={14}
+              color={favorites.some((f) => f.id === currentTrack.id) ? Colors.brand.live : Colors.brand.accent}
+              fill={favorites.some((f) => f.id === currentTrack.id) ? Colors.brand.live : "transparent"}
+            />
+          </TouchableOpacity>
+        )}
         <TouchableOpacity onPress={() => void handleStop()} style={dyn.stopRound} accessibilityLabel="停止播放" activeOpacity={0.75}>
           <Square size={14} color={Colors.brand.accent} />
         </TouchableOpacity>
@@ -641,32 +819,56 @@ export default function MusicScreen() {
           <SkipBack size={metrics.body + 8} color="#fff" />
         </TouchableOpacity>
         <TouchableOpacity style={dyn.playBtn} onPress={() => void handleToggle()} accessibilityLabel="播放或暂停" activeOpacity={0.8}>
-          {playback.isPlaying
-            ? <Pause size={metrics.body + 12} color={Colors.brand.onAccent} />
-            : <Play size={metrics.body + 12} color={Colors.brand.onAccent} />}
+          {resolvingId || playback.isLoading ? (
+            <RefreshCw size={metrics.body + 10} color={Colors.brand.onAccent} />
+          ) : playback.isPlaying ? (
+            <Pause size={metrics.body + 12} color={Colors.brand.onAccent} />
+          ) : (
+            <Play size={metrics.body + 12} color={Colors.brand.onAccent} />
+          )}
         </TouchableOpacity>
         <TouchableOpacity onPress={() => void handleNext()} style={dyn.ctrlBtn} accessibilityLabel="下一首" activeOpacity={0.75}>
           <SkipForward size={metrics.body + 8} color="#fff" />
         </TouchableOpacity>
         <TouchableOpacity onPress={cycleRepeat} style={dyn.ctrlSide} accessibilityLabel="循环模式" activeOpacity={0.75}>
-          {repeatMode === "one"
-            ? <Repeat1 size={metrics.body + 5} color={Colors.brand.accent} />
-            : <Repeat size={metrics.body + 5} color={repeatMode === "off" ? Colors.text.secondary : Colors.brand.accent} />}
+          {repeatMode === "one" ? (
+            <Repeat1 size={metrics.body + 5} color={Colors.brand.accent} />
+          ) : (
+            <Repeat size={metrics.body + 5} color={repeatMode === "off" ? Colors.text.secondary : Colors.brand.accent} />
+          )}
         </TouchableOpacity>
       </View>
 
-      {/* 四工具图标：列表 / 歌词 / 音量 / 刷新，均为真实功能 */}
+      {/* 工具行：列表 / 歌词 / 音量 / 刷新 */}
       <View style={dyn.toolRow}>
-        {([
-          { label: "列表", active: listVisible, onPress: () => setListVisible((v) => !v),
-            icon: <ListMusic size={metrics.body + 5} color={listVisible ? Colors.brand.accent : Colors.text.secondary} /> },
-          { label: "歌词", active: lyricsVisible, onPress: () => setLyricsVisible((v) => !v),
-            icon: <Mic2 size={metrics.body + 5} color={lyricsVisible ? Colors.brand.accent : Colors.text.secondary} /> },
-          { label: "音量", active: volumeVisible, onPress: () => setVolumeVisible((v) => !v),
-            icon: <Volume2 size={metrics.body + 5} color={volumeVisible ? Colors.brand.accent : Colors.text.secondary} /> },
-          { label: "刷新", active: false, onPress: () => switchSource(sourceMode),
-            icon: <RefreshCw size={metrics.body + 5} color={Colors.text.secondary} /> },
-        ] as const).map((t) => (
+        {(
+          [
+            {
+              label: "列表",
+              active: listVisible,
+              onPress: () => setListVisible((v) => !v),
+              icon: <ListMusic size={metrics.body + 5} color={listVisible ? Colors.brand.accent : Colors.text.secondary} />,
+            },
+            {
+              label: "歌词",
+              active: lyricsVisible,
+              onPress: () => setLyricsVisible((v) => !v),
+              icon: <Mic2 size={metrics.body + 5} color={lyricsVisible ? Colors.brand.accent : Colors.text.secondary} />,
+            },
+            {
+              label: "音量",
+              active: volumeVisible,
+              onPress: () => setVolumeVisible((v) => !v),
+              icon: <Volume2 size={metrics.body + 5} color={volumeVisible ? Colors.brand.accent : Colors.text.secondary} />,
+            },
+            {
+              label: "刷新",
+              active: false,
+              onPress: () => (board === "charts" ? void loadChartBoard(chartId) : switchSource(sourceMode)),
+              icon: <RefreshCw size={metrics.body + 5} color={Colors.text.secondary} />,
+            },
+          ] as const
+        ).map((t) => (
           <TouchableOpacity
             key={t.label}
             onPress={t.onPress}
@@ -683,9 +885,14 @@ export default function MusicScreen() {
       {volumeVisible && (
         <View style={dyn.volumeRow}>
           {[0.25, 0.5, 0.75, 1].map((v) => (
-            <TouchableOpacity key={v}
-              onPress={() => { setVolume(v); void audioPlayer.setVolume(v); }}
-              style={[dyn.volumeChip, volume === v && dyn.volumeChipActive]}>
+            <TouchableOpacity
+              key={v}
+              onPress={() => {
+                setVolume(v);
+                void audioPlayer.setVolume(v);
+              }}
+              style={[dyn.volumeChip, volume === v && dyn.volumeChipActive]}
+            >
               <ThemedText style={dyn.volumeText}>{Math.round(v * 100)}%</ThemedText>
             </TouchableOpacity>
           ))}
@@ -696,59 +903,131 @@ export default function MusicScreen() {
 
       {lyricsVisible && (
         <View style={dyn.lyricsBox}>
-          <ThemedText style={dyn.lyricsTitle}>歌词 / 说明</ThemedText>
-          <ScrollView showsVerticalScrollIndicator={false}>
-            {(currentTrack?.lyrics ?? ["选择曲目后显示歌词", "—— ZTV 在线音乐"]).map((line, i) => (
-              <ThemedText key={i} style={dyn.lyricsLine}>{line}</ThemedText>
-            ))}
+          <ThemedText style={dyn.lyricsTitle}>
+            {lyricLines.length > 0 ? "歌词" : "歌词 / 说明"}
+          </ThemedText>
+          <ScrollView ref={lyricsRef} showsVerticalScrollIndicator={false}>
+            {lyricLines.length > 0 ? (
+              lyricLines.map((line, i) => (
+                <ThemedText
+                  key={`${line.time}-${i}`}
+                  style={[dyn.lyricsLine, i === activeLyricIndex && dyn.lyricsLineActive]}
+                >
+                  {line.text}
+                </ThemedText>
+              ))
+            ) : (
+              (currentTrack?.lyrics ?? ["选择曲目后显示歌词", "—— ZTV 在线音乐"]).map((line, i) => (
+                <ThemedText key={i} style={dyn.lyricsLine}>
+                  {line}
+                </ThemedText>
+              ))
+            )}
           </ScrollView>
         </View>
       )}
     </LinearGradient>
   );
 
-  // ── 右栏：发现音乐（音源 / 风格 / 地区 / 歌单 + 曲目网格 + 精选歌单） ──
-  const sourceBar = (
-    <View style={dyn.chipBlock}>
+  // ── 右栏：筛选 + 内容 ───────────────────────────────────────────────────
+  const filterPanel = discoverOpen ? (
+    <View style={dyn.discoverPanel}>
       <ThemedText style={dyn.fieldLabel}>音源</ThemedText>
       <ScrollView horizontal showsHorizontalScrollIndicator={false} style={dyn.filterBar}>
         {MUSIC_SOURCES.map((s) => (
-          <StyledButton key={s.id} text={s.name} isSelected={sourceMode === s.id} variant="default"
-            onPress={() => switchSource(s.id)} style={dyn.pill} textStyle={dyn.pillText} />
+          <StyledButton
+            key={s.id}
+            text={s.name}
+            isSelected={sourceMode === s.id}
+            variant="default"
+            onPress={() => switchSource(s.id)}
+            style={dyn.pill}
+            textStyle={dyn.pillText}
+          />
         ))}
       </ScrollView>
-    </View>
-  );
 
-  const discoverPanel = discoverOpen ? (
-    <View style={dyn.discoverPanel}>
-      {sourceBar}
-      <ThemedText style={dyn.fieldLabel}>风格</ThemedText>
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={dyn.filterBar}>
-        {MUSIC_GENRES.map((g) => (
-          <StyledButton key={g} text={g} isSelected={genre === g} variant="default"
-            onPress={() => switchFilter(g, country)} style={dyn.pill} textStyle={dyn.pillText} />
-        ))}
-      </ScrollView>
-      <View style={dyn.fieldLabelRow}>
-        <Globe size={12} color={Colors.brand.accent} />
-        <ThemedText style={dyn.fieldLabel}>地区</ThemedText>
-      </View>
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={dyn.filterBar}>
-        {MUSIC_COUNTRIES.map((c) => (
-          <StyledButton key={c} text={c} isSelected={country === c} variant="default"
-            onPress={() => switchFilter(genre, c)} style={dyn.pill} textStyle={dyn.pillText} />
-        ))}
-      </ScrollView>
+      {sourceMode === "latest" && (
+        <>
+          <ThemedText style={dyn.fieldLabel}>曲库</ThemedText>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} style={dyn.filterBar}>
+            <StyledButton
+              text="全部曲库"
+              isSelected={provider === "all"}
+              variant="default"
+              onPress={() => switchProvider("all")}
+              style={dyn.pill}
+              textStyle={dyn.pillText}
+            />
+            {MUSIC_PROVIDERS.map((p) => (
+              <StyledButton
+                key={p.id}
+                text={p.name}
+                isSelected={provider === p.id}
+                variant="default"
+                onPress={() => switchProvider(p.id)}
+                style={dyn.pill}
+                textStyle={dyn.pillText}
+              />
+            ))}
+          </ScrollView>
+
+          <ThemedText style={dyn.fieldLabel}>风格</ThemedText>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} style={dyn.filterBar}>
+            {MUSIC_GENRES.map((g) => (
+              <StyledButton
+                key={g}
+                text={g}
+                isSelected={genre === g}
+                variant="default"
+                onPress={() => switchGenre(g)}
+                style={dyn.pill}
+                textStyle={dyn.pillText}
+              />
+            ))}
+          </ScrollView>
+        </>
+      )}
+
+      {board === "charts" && (
+        <>
+          <ThemedText style={dyn.fieldLabel}>榜单</ThemedText>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} style={dyn.filterBar}>
+            {MUSIC_CHARTS.map((chart) => (
+              <StyledButton
+                key={chart.id}
+                text={chart.name}
+                isSelected={chartId === chart.id}
+                variant="default"
+                onPress={() => {
+                  setChartId(chart.id);
+                  void loadChartBoard(chart.id);
+                }}
+                style={dyn.pill}
+                textStyle={dyn.pillText}
+              />
+            ))}
+          </ScrollView>
+        </>
+      )}
+
       {sourceMode === "builtin" && (
         <>
           <ThemedText style={dyn.fieldLabel}>歌单</ThemedText>
           <ScrollView horizontal showsHorizontalScrollIndicator={false} style={dyn.filterBar}>
-            {playlists.filter((p) => p.id !== "playlist-online").map((p) => (
-              <StyledButton key={p.id} text={`${p.name} (${p.trackIds.length})`}
-                isSelected={activePlaylistId === p.id} variant="default"
-                onPress={() => setActivePlaylist(p.id)} style={dyn.pill} textStyle={dyn.pillText} />
-            ))}
+            {playlists
+              .filter((p) => p.id !== "playlist-online")
+              .map((p) => (
+                <StyledButton
+                  key={p.id}
+                  text={`${p.name} (${p.trackIds.length})`}
+                  isSelected={activePlaylistId === p.id}
+                  variant="default"
+                  onPress={() => setActivePlaylist(p.id)}
+                  style={dyn.pill}
+                  textStyle={dyn.pillText}
+                />
+              ))}
           </ScrollView>
         </>
       )}
@@ -757,11 +1036,19 @@ export default function MusicScreen() {
 
   const listTitle = (
     <View style={dyn.panelHeader}>
-      <ThemedText style={dyn.panelTitle}>发现音乐</ThemedText>
-      <ThemedText style={dyn.panelHint}>
-        {sourceMode === "builtin" ? "我的音源" : sourceMode === "channels" ? "音乐电台" : "最新单曲"} · {displayTracks.length} 项
+      <ThemedText style={dyn.panelTitle}>
+        {board === "favorites" ? "我的收藏" : board === "history" ? "最近播放" : board === "charts" ? "榜单" : "发现音乐"}
       </ThemedText>
-      <ThemedText style={dyn.panelHint}>{loading ? "加载中…" : "每日推荐 · 点击即播"}</ThemedText>
+      <ThemedText style={dyn.panelHint}>
+        {sourceMode === "builtin" ? "我的音源" : sourceMode === "channels" ? "音乐电台" : "在线曲库"} · {displayTracks.length} 首
+      </ThemedText>
+      {board === "history" && history.length > 0 ? (
+        <TouchableOpacity onPress={() => void clearHistory()} style={dyn.textAction}>
+          <ThemedText style={dyn.textActionMuted}>清空</ThemedText>
+        </TouchableOpacity>
+      ) : (
+        <ThemedText style={dyn.panelHint}>{loading ? "加载中…" : "点击即播"}</ThemedText>
+      )}
     </View>
   );
 
@@ -778,50 +1065,65 @@ export default function MusicScreen() {
     />
   );
 
-  /** 设计稿「为你推荐 · 精选歌单」：真实歌单，点击即切到内置曲库并选中该歌单 */
-  const playlistCards = (
+  /** 推荐板块底部的「精选榜单」入口 */
+  const chartCards = board === "discover" ? (
     <View style={dyn.playlistSection}>
       <View style={dyn.playlistHeader}>
-        <Disc3 size={metrics.body + 2} color={Colors.brand.accent} />
-        <ThemedText style={dyn.playlistTitle}>为你推荐 · 精选歌单</ThemedText>
+        <BarChart3 size={metrics.body + 2} color={Colors.brand.accent} />
+        <ThemedText style={dyn.playlistTitle}>精选榜单</ThemedText>
       </View>
       <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-        {playlists.filter((p) => p.id !== "playlist-online").slice(0, 4).map((p) => (
+        {MUSIC_CHARTS.map((chart, i) => (
           <TouchableOpacity
-            key={p.id}
-            style={[dyn.playlistCard, activePlaylistId === p.id && dyn.playlistCardActive]}
+            key={chart.id}
+            style={[dyn.playlistCard, chartId === chart.id && dyn.playlistCardActive]}
             onPress={() => {
-              setSourceMode("builtin");
-              setActivePlaylist(p.id);
-              setListVisible(true);
-              void loadSource("builtin", "", genre, country, true);
+              setChartId(chart.id);
+              setBoard("charts");
+              void loadChartBoard(chart.id);
             }}
             activeOpacity={0.75}
           >
-            <LinearGradient colors={[`${p.accent}AA`, `${p.accent}33`]} style={dyn.playlistCover}>
-              <ListMusic size={metrics.body + 6} color="#fff" />
+            <LinearGradient
+              colors={[`${["#00E6A8", "#7C8CFF", "#FFB86B", "#C792EA"][i % 4]}AA`, `#151B24`]}
+              style={dyn.playlistCover}
+            >
+              {i === 0 ? (
+                <Disc3 size={metrics.body + 6} color="#fff" />
+              ) : i === 1 ? (
+                <Clock size={metrics.body + 6} color="#fff" />
+              ) : i === 2 ? (
+                <BarChart3 size={metrics.body + 6} color="#fff" />
+              ) : (
+                <Radio size={metrics.body + 6} color="#fff" />
+              )}
             </LinearGradient>
-            <ThemedText style={dyn.playlistName} numberOfLines={1}>{p.name}</ThemedText>
-            <ThemedText style={dyn.playlistDesc} numberOfLines={1}>{p.trackIds.length} 首 · {p.description}</ThemedText>
+            <ThemedText style={dyn.playlistName} numberOfLines={1}>
+              {chart.name}
+            </ThemedText>
+            <ThemedText style={dyn.playlistDesc} numberOfLines={1}>
+              {chart.description}
+            </ThemedText>
           </TouchableOpacity>
         ))}
       </ScrollView>
     </View>
-  );
+  ) : null;
 
   const rightColumn = (
     <View style={[dyn.rightColumn, isWide && dyn.rightColumnWide]}>
+      {boardBar}
       {errorBanner}
-      {discoverPanel}
+      {filterPanel}
       {listTitle}
       {listVisible ? trackGrid : null}
-      {playlistCards}
+      {chartCards}
     </View>
   );
 
+  // ── 弹窗：添加音源 / 音质 ───────────────────────────────────────────────
   const modal = (
-    <Modal visible={addModalVisible} transparent animationType="fade"
-      onRequestClose={() => setAddModalVisible(false)}>
+    <Modal visible={addModalVisible} transparent animationType="fade" onRequestClose={() => setAddModalVisible(false)}>
       <View style={dyn.modalOverlay}>
         <View style={dyn.modalCard}>
           <View style={dyn.modalHeader}>
@@ -835,12 +1137,6 @@ export default function MusicScreen() {
             </FocusablePressable>
           </View>
           <ThemedText style={dyn.modalHint}>填入可直连的 mp3 / m4a / m3u8 音频地址</ThemedText>
-          {/*
-            v2.8.0：三个字段统一换成 FocusableTextInput。
-            旧实现只有第一个字段带 autoFocus，而 autoFocus 只在挂载时生效一次，
-            于是「艺术家」和「地址」两格在电视端用遥控器选不中、也打不出字 ——
-            这正是「末尾两个输入框无法聚焦」的直接原因。
-          */}
           <FocusableTextInput
             inputRef={titleInputRef}
             placeholder="名称（如：我的歌单 01）"
@@ -895,6 +1191,45 @@ export default function MusicScreen() {
     </Modal>
   );
 
+  const qualityModal = (
+    <Modal
+      visible={qualityModalVisible}
+      transparent
+      animationType="fade"
+      onRequestClose={() => setQualityModalVisible(false)}
+    >
+      <View style={dyn.modalOverlay}>
+        <View style={dyn.modalCard}>
+          <View style={dyn.modalHeader}>
+            <ThemedText style={dyn.modalTitle}>播放音质</ThemedText>
+            <FocusablePressable
+              onPress={() => setQualityModalVisible(false)}
+              accessibilityLabel="关闭音质弹窗"
+              focusStyle={dyn.modalIconFocused}
+            >
+              <X size={18} color={Colors.text.secondary} />
+            </FocusablePressable>
+          </View>
+          <ThemedText style={dyn.modalHint}>高音质会消耗更多流量；取流失败会自动降级</ThemedText>
+          {(["128", "192", "320", "999"] as QualitySetting[]).map((q) => (
+            <FocusablePressable
+              key={q}
+              onPress={() => {
+                setQuality(q);
+                setQualityModalVisible(false);
+              }}
+              style={[dyn.qualityRow, quality === q && dyn.qualityRowActive]}
+              focusStyle={dyn.modalBtnFocused}
+            >
+              <ThemedText style={dyn.qualityLabel}>{QUALITY_LABELS[q]}</ThemedText>
+              {quality === q && <ThemedText style={dyn.qualityCheck}>当前</ThemedText>}
+            </FocusablePressable>
+          ))}
+        </View>
+      </View>
+    </Modal>
+  );
+
   const content = (
     <ThemedView style={[commonStyles.container, dyn.container]}>
       {pageHeader}
@@ -912,6 +1247,7 @@ export default function MusicScreen() {
         {rightColumn}
       </View>
       {modal}
+      {qualityModal}
     </ThemedView>
   );
 
@@ -927,12 +1263,19 @@ export default function MusicScreen() {
 const createStyles = (m: CompactMetrics, spacing: number, rightWidth: number) =>
   StyleSheet.create({
     container: {
-      flex: 1, minHeight: 0, paddingTop: m.isTVLike ? Math.min(24, spacing * 1.5) : 0,
-      paddingHorizontal: spacing, paddingBottom: spacing / 2,
+      flex: 1,
+      minHeight: 0,
+      paddingTop: m.isTVLike ? Math.min(24, spacing * 1.5) : 0,
+      paddingHorizontal: spacing,
+      paddingBottom: spacing / 2,
     },
     pageHeader: {
-      flexDirection: "row", alignItems: "center", justifyContent: "space-between",
-      marginBottom: m.gapSm, marginTop: m.isTVLike ? m.gap : m.gap / 2, gap: 8,
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "space-between",
+      marginBottom: m.gapSm,
+      marginTop: m.isTVLike ? m.gap : m.gap / 2,
+      gap: 8,
     },
     pageTitleRow: { flexDirection: "row", alignItems: "center", gap: 8, flex: 1 },
     pageTitleText: { flexShrink: 1 },
@@ -940,7 +1283,8 @@ const createStyles = (m: CompactMetrics, spacing: number, rightWidth: number) =>
       width: Math.max(Math.round(m.minTouchTarget * 0.8), m.headerHeight - 4),
       height: Math.max(Math.round(m.minTouchTarget * 0.8), m.headerHeight - 4),
       borderRadius: m.radiusSm - 2,
-      alignItems: "center", justifyContent: "center",
+      alignItems: "center",
+      justifyContent: "center",
     },
     pageTitle: { fontSize: m.pageTitle, fontWeight: "bold" },
     pageSubtitle: { fontSize: m.caption, color: Colors.text.tertiary, marginTop: 2 },
@@ -949,216 +1293,372 @@ const createStyles = (m: CompactMetrics, spacing: number, rightWidth: number) =>
       width: Math.max(Math.round(m.minTouchTarget * 0.8), m.headerHeight - 4),
       height: Math.max(Math.round(m.minTouchTarget * 0.8), m.headerHeight - 4),
       borderRadius: m.headerHeight,
-      alignItems: "center", justifyContent: "center",
-      backgroundColor: Colors.surface.overlay, borderWidth: 1, borderColor: Colors.surface.border,
+      alignItems: "center",
+      justifyContent: "center",
+      backgroundColor: Colors.surface.overlay,
+      borderWidth: 1,
+      borderColor: Colors.surface.border,
     },
     roundButtonAccent: { backgroundColor: Colors.brand.accent, borderColor: Colors.brand.accent },
+    qualityBadge: { fontSize: m.caption, fontWeight: "800", color: Colors.brand.accent },
 
-    /* 常驻搜索栏 */
-    searchRow: { flexDirection: "row", alignItems: "center", gap: m.gapSm, marginBottom: m.gap },
-    searchBox: {
-      flex: 1, minWidth: 110, flexDirection: "row", alignItems: "center", gap: 6,
-      backgroundColor: Colors.surface.overlay, borderWidth: 1, borderColor: Colors.surface.border,
-      borderRadius: 18, paddingHorizontal: 10,
-      height: Math.max(Math.round(m.minTouchTarget * 0.8), m.headerHeight - 4),
-    },
-    searchInput: { flex: 1, height: "100%", minHeight: 32, color: Colors.text.primary, fontSize: m.body, paddingVertical: 0 },
-    searchClear: { padding: 3 },
+    searchRow: { flexDirection: "row", alignItems: "center", gap: m.gapSm, marginBottom: m.gapSm },
     smallButton: {
-      borderRadius: 18, paddingHorizontal: 12,
+      borderRadius: 18,
+      paddingHorizontal: 12,
       height: Math.max(Math.round(m.minTouchTarget * 0.8), m.headerHeight - 4),
       justifyContent: "center",
     },
 
-    /* 分栏 */
+    boardBar: { flexGrow: 0, marginBottom: m.gapSm },
+    boardChip: {
+      paddingHorizontal: 12,
+      paddingVertical: 6,
+      borderRadius: 16,
+      marginRight: 6,
+      backgroundColor: Colors.surface.raised,
+      borderWidth: 1,
+      borderColor: Colors.surface.border,
+      minHeight: Math.round(m.minTouchTarget * 0.62),
+      justifyContent: "center",
+    },
+    boardChipActive: { backgroundColor: Colors.brand.accent, borderColor: Colors.brand.accent },
+    boardChipFocused: {
+      borderWidth: m.focusBorderWidth,
+      borderColor: Colors.brand.accent,
+      backgroundColor: "rgba(0,230,168,0.18)",
+    },
+    boardText: { fontSize: m.caption + 1, fontWeight: "600", color: Colors.text.secondary },
+    boardTextActive: { color: Colors.brand.onAccent, fontWeight: "800" },
+
     columns: { flex: 1, flexDirection: "column", minHeight: 0 },
     columnsWide: { flexDirection: "row", gap: m.gap * 1.5 },
-    /** 左栏独立滚动兜底：低高度投影 / 4K 缩放时内容仍可完整到达 */
     leftColumn: { flexShrink: 0, maxHeight: m.contentHeight },
     leftColumnWide: { width: m.leftWidth, flexShrink: 0, maxHeight: m.contentHeight },
     leftColumnContent: { flexGrow: 1, paddingBottom: m.gap },
     rightColumn: { flex: 1, minWidth: 0, minHeight: 0, maxHeight: m.contentHeight, marginTop: m.gap },
     rightColumnWide: { flex: 1, marginTop: 0 },
 
-    /* 正在播放卡 */
     heroBackdrop: {
-      borderRadius: m.radius, padding: m.cardPadding, alignItems: "center",
-      overflow: "hidden", position: "relative",
-      borderWidth: 1, borderColor: Colors.surface.border,
+      borderRadius: m.radius,
+      padding: m.cardPadding,
+      alignItems: "center",
+      overflow: "hidden",
+      position: "relative",
+      borderWidth: 1,
+      borderColor: Colors.surface.border,
     },
     coverGlow: { position: "absolute", top: 8, left: "50%" },
     heroTopRow: {
-      flexDirection: "row", alignItems: "center", justifyContent: "space-between",
-      width: "100%", gap: 8, zIndex: 1,
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "space-between",
+      width: "100%",
+      gap: 8,
+      zIndex: 1,
     },
     stateBadge: {
-      flexDirection: "row", alignItems: "center", gap: 5, paddingHorizontal: 8, paddingVertical: 4,
-      borderRadius: 10, backgroundColor: "rgba(0,0,0,0.28)",
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 5,
+      paddingHorizontal: 8,
+      paddingVertical: 4,
+      borderRadius: 10,
+      backgroundColor: "rgba(0,0,0,0.28)",
     },
     stateDot: { width: 6, height: 6, borderRadius: 3 },
     stateText: { fontSize: m.caption, fontWeight: "600", color: "#fff" },
     heroSource: { fontSize: m.caption, color: "rgba(255,255,255,0.72)", flexShrink: 1, textAlign: "right" },
     heroCover: {
-      alignItems: "center", justifyContent: "center", overflow: "hidden",
-      marginTop: m.gap, marginBottom: m.gap, zIndex: 1,
+      alignItems: "center",
+      justifyContent: "center",
+      overflow: "hidden",
+      marginTop: m.gap,
+      marginBottom: m.gap,
+      zIndex: 1,
     },
     nowRow: { flexDirection: "row", alignItems: "center", width: "100%", gap: 8, zIndex: 1 },
     nowText: { flex: 1, minWidth: 0 },
     nowTitle: { fontSize: m.sectionTitle + 2, fontWeight: "bold", color: "#fff" },
     nowArtist: { fontSize: m.caption, color: Colors.text.secondary, marginTop: 3 },
     stopRound: {
-      width: m.roundControl - 6, height: m.roundControl - 6, borderRadius: (m.roundControl - 6) / 2,
-      alignItems: "center", justifyContent: "center",
-      backgroundColor: "rgba(0,0,0,0.28)", borderWidth: 1, borderColor: "rgba(255,255,255,0.35)",
+      width: m.roundControl - 6,
+      height: m.roundControl - 6,
+      borderRadius: (m.roundControl - 6) / 2,
+      alignItems: "center",
+      justifyContent: "center",
+      backgroundColor: "rgba(0,0,0,0.28)",
+      borderWidth: 1,
+      borderColor: "rgba(255,255,255,0.35)",
     },
     liveRow: { flexDirection: "row", alignItems: "center", gap: 5, marginTop: m.gap, zIndex: 1 },
     liveDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: Colors.brand.live },
     liveRowText: { fontSize: m.caption, color: Colors.text.secondary },
     progressTrack: {
-      flexDirection: "row", width: "100%", height: 5, borderRadius: 3,
-      backgroundColor: Colors.surface.overlay, marginTop: m.gap, zIndex: 1,
+      flexDirection: "row",
+      width: "100%",
+      height: 5,
+      borderRadius: 3,
+      backgroundColor: Colors.surface.overlay,
+      marginTop: m.gap,
+      zIndex: 1,
     },
     progressFill: { height: "100%", backgroundColor: Colors.brand.accent, borderRadius: 3 },
     progressKnob: {
-      position: "absolute", top: -2, width: 9, height: 9, marginLeft: -4,
-      borderRadius: 5, backgroundColor: "#fff",
+      position: "absolute",
+      top: -2,
+      width: 9,
+      height: 9,
+      marginLeft: -4,
+      borderRadius: 5,
+      backgroundColor: "#fff",
     },
     timeRow: { flexDirection: "row", justifyContent: "space-between", width: "100%", marginTop: 5, zIndex: 1 },
     timeText: { fontSize: m.caption, color: Colors.text.tertiary },
     controls: {
-      flexDirection: "row", alignItems: "center", justifyContent: "space-between",
-      width: "100%", maxWidth: 360, marginTop: m.gap, zIndex: 1,
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "space-between",
+      width: "100%",
+      maxWidth: 360,
+      marginTop: m.gap,
+      zIndex: 1,
     },
-    ctrlSide: { width: m.roundControl - 6, height: m.roundControl - 6, borderRadius: (m.roundControl - 6) / 2, alignItems: "center", justifyContent: "center" },
-    ctrlBtn: { width: m.roundControl, height: m.roundControl, borderRadius: m.roundControl / 2, alignItems: "center", justifyContent: "center" },
+    ctrlSide: {
+      width: m.roundControl - 6,
+      height: m.roundControl - 6,
+      borderRadius: (m.roundControl - 6) / 2,
+      alignItems: "center",
+      justifyContent: "center",
+    },
+    ctrlBtn: {
+      width: m.roundControl,
+      height: m.roundControl,
+      borderRadius: m.roundControl / 2,
+      alignItems: "center",
+      justifyContent: "center",
+    },
     playBtn: {
-      width: m.playButton, height: m.playButton, borderRadius: m.playButton / 2,
-      backgroundColor: Colors.brand.accent, alignItems: "center", justifyContent: "center",
-      shadowColor: Colors.brand.accent, shadowOpacity: 0.35, shadowRadius: 10, shadowOffset: { width: 0, height: 0 },
+      width: m.playButton,
+      height: m.playButton,
+      borderRadius: m.playButton / 2,
+      backgroundColor: Colors.brand.accent,
+      alignItems: "center",
+      justifyContent: "center",
+      shadowColor: Colors.brand.accent,
+      shadowOpacity: 0.35,
+      shadowRadius: 10,
+      shadowOffset: { width: 0, height: 0 },
     },
     toolRow: {
-      flexDirection: "row", alignItems: "center", justifyContent: "space-between",
-      width: "100%", maxWidth: 360, marginTop: m.gap, zIndex: 1, gap: 6,
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "space-between",
+      width: "100%",
+      maxWidth: 360,
+      marginTop: m.gap,
+      zIndex: 1,
+      gap: 6,
     },
     toolButton: {
-      flex: 1, alignItems: "center", justifyContent: "center", gap: 2,
-      minHeight: Math.max(m.minTouchTarget, m.roundControl), borderRadius: m.radiusSm,
-      backgroundColor: "rgba(255,255,255,0.06)", borderWidth: 1, borderColor: Colors.surface.border,
+      flex: 1,
+      alignItems: "center",
+      justifyContent: "center",
+      gap: 2,
+      minHeight: Math.max(m.minTouchTarget, m.roundControl),
+      borderRadius: m.radiusSm,
+      backgroundColor: "rgba(255,255,255,0.06)",
+      borderWidth: 1,
+      borderColor: Colors.surface.border,
     },
     toolButtonActive: { backgroundColor: "rgba(0,230,168,0.12)", borderColor: "rgba(0,230,168,0.45)" },
     toolLabel: { fontSize: m.caption, color: Colors.text.tertiary },
     toolLabelActive: { color: Colors.brand.accent },
     volumeRow: {
-      flexDirection: "row", alignItems: "center", gap: 5, marginTop: m.gapSm,
-      flexWrap: "wrap", justifyContent: "center", zIndex: 1,
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 5,
+      marginTop: m.gapSm,
+      flexWrap: "wrap",
+      justifyContent: "center",
+      zIndex: 1,
     },
     volumeChip: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: 10, backgroundColor: Colors.surface.overlay },
     volumeChipActive: { backgroundColor: "rgba(0,230,168,0.2)", borderWidth: 1, borderColor: Colors.brand.accent },
     volumeText: { fontSize: m.caption },
     errorText: { color: "#ff6b6b", fontSize: m.caption + 1, marginTop: 6, textAlign: "center", zIndex: 1 },
     lyricsBox: {
-      width: "100%", marginTop: m.gap, paddingTop: m.gapSm,
-      borderTopWidth: 1, borderTopColor: Colors.surface.border, maxHeight: 76, zIndex: 1,
+      width: "100%",
+      marginTop: m.gap,
+      paddingTop: m.gapSm,
+      borderTopWidth: 1,
+      borderTopColor: Colors.surface.border,
+      maxHeight: 96,
+      zIndex: 1,
     },
     lyricsTitle: { fontSize: m.caption + 1, fontWeight: "600", marginBottom: 4, color: Colors.brand.accent },
-    lyricsLine: { fontSize: m.caption + 1, color: Colors.text.secondary, textAlign: "center", lineHeight: 18 },
-
-    /* 发现音乐 */
-    discoverPanel: {
-      borderRadius: m.radiusSm, borderWidth: 1, borderColor: Colors.surface.border,
-      backgroundColor: Colors.surface.raised, padding: m.gapSm + 2, marginBottom: m.gapSm,
+    lyricsLine: {
+      fontSize: m.caption + 1,
+      color: Colors.text.tertiary,
+      textAlign: "center",
+      lineHeight: 20,
+      paddingVertical: 2,
     },
-    chipBlock: { marginBottom: m.gapSm },
-    fieldLabelRow: { flexDirection: "row", alignItems: "center", gap: 5 },
+    lyricsLineActive: { color: "#fff", fontWeight: "700" },
+
+    discoverPanel: {
+      borderRadius: m.radiusSm,
+      borderWidth: 1,
+      borderColor: Colors.surface.border,
+      backgroundColor: Colors.surface.raised,
+      padding: m.gapSm + 2,
+      marginBottom: m.gapSm,
+    },
     fieldLabel: { fontSize: m.caption, color: Colors.text.tertiary, marginBottom: 5 },
     filterBar: { marginBottom: m.gapSm, flexGrow: 0 },
     pill: {
-      borderRadius: 16, paddingHorizontal: 11, paddingVertical: 5, marginRight: 6,
-      minHeight: Math.round(m.minTouchTarget * 0.6), justifyContent: "center",
+      borderRadius: 16,
+      paddingHorizontal: 11,
+      paddingVertical: 5,
+      marginRight: 6,
+      minHeight: Math.round(m.minTouchTarget * 0.6),
+      justifyContent: "center",
     },
     pillText: { fontSize: m.caption + 1 },
     errorBanner: {
-      flexDirection: "row", alignItems: "center", gap: 6, padding: 8, marginBottom: m.gapSm,
-      borderRadius: m.radiusSm - 2, backgroundColor: "rgba(255,184,107,0.10)",
-      borderWidth: 1, borderColor: "rgba(255,184,107,0.28)",
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 6,
+      padding: 8,
+      marginBottom: m.gapSm,
+      borderRadius: m.radiusSm - 2,
+      backgroundColor: "rgba(255,184,107,0.10)",
+      borderWidth: 1,
+      borderColor: "rgba(255,184,107,0.28)",
     },
     errorBannerText: { flex: 1, color: "#FFB86B", fontSize: m.caption + 1 },
     panelHeader: { flexDirection: "row", alignItems: "center", gap: 7, marginBottom: m.gapSm },
     panelTitle: { fontSize: m.sectionTitle, fontWeight: "700" },
     panelHint: { fontSize: m.caption, color: Colors.text.tertiary, marginLeft: "auto" },
+    textAction: { paddingHorizontal: 6, paddingVertical: 2 },
+    textActionMuted: { fontSize: m.caption, color: Colors.text.tertiary },
     listContent: { paddingBottom: m.gapSm },
 
-    /* 曲目网格（宽屏）/ 行列表（手机） */
     gridRow: { gap: m.gapSm },
     gridCard: {
-      flex: 1, maxWidth: `${100 / Math.max(1, Math.min(3, m.columns)) - 2}%`,
-      borderRadius: m.radiusSm, borderWidth: 1, borderColor: Colors.surface.border,
-      backgroundColor: Colors.surface.raised, padding: m.gapSm, marginBottom: m.gapSm,
+      flex: 1,
+      maxWidth: `${100 / Math.max(1, Math.min(3, m.columns)) - 2}%`,
+      borderRadius: m.radiusSm,
+      borderWidth: 1,
+      borderColor: Colors.surface.border,
+      backgroundColor: Colors.surface.raised,
+      padding: m.gapSm,
+      marginBottom: m.gapSm,
       position: "relative",
     },
     gridCardActive: { borderColor: Colors.brand.accent, backgroundColor: "rgba(0,230,168,0.10)" },
     gridCardFocused: {
-      borderWidth: m.focusBorderWidth, borderColor: Colors.brand.accent,
+      borderWidth: m.focusBorderWidth,
+      borderColor: Colors.brand.accent,
       backgroundColor: "rgba(0,230,168,0.18)",
-      shadowColor: Colors.brand.accent, shadowOpacity: 0.7, shadowRadius: 10,
-      shadowOffset: { width: 0, height: 0 }, elevation: 7,
+      shadowColor: Colors.brand.accent,
+      shadowOpacity: 0.7,
+      shadowRadius: 10,
+      shadowOffset: { width: 0, height: 0 },
+      elevation: 7,
     },
     gridCover: {
-      width: "100%", aspectRatio: 1, borderRadius: m.radiusSm - 3,
-      alignItems: "center", justifyContent: "center", overflow: "hidden", marginBottom: 6,
+      width: "100%",
+      aspectRatio: 1,
+      borderRadius: m.radiusSm - 3,
+      alignItems: "center",
+      justifyContent: "center",
+      overflow: "hidden",
+      marginBottom: 6,
     },
     gridTitle: { fontSize: m.body, fontWeight: "600" },
     gridTitleActive: { color: Colors.brand.accent },
     gridMeta: { fontSize: m.caption, color: Colors.text.tertiary, marginTop: 2 },
+    gridBadgeRow: { flexDirection: "row", alignItems: "center", gap: 5, marginTop: 4 },
     gridDelete: { position: "absolute", top: m.gapSm + 2, right: m.gapSm + 2, padding: 3 },
     trackRow: {
-      flexDirection: "row", alignItems: "center", paddingVertical: 6, paddingHorizontal: 7,
-      borderRadius: m.radiusSm - 2, marginBottom: 3,
+      flexDirection: "row",
+      alignItems: "center",
+      paddingVertical: 6,
+      paddingHorizontal: 7,
+      borderRadius: m.radiusSm - 2,
+      marginBottom: 3,
       minHeight: Math.max(44, Math.round(m.minTouchTarget * 0.9)),
+      gap: 6,
     },
     trackRowActive: { backgroundColor: "rgba(0,230,168,0.12)" },
     trackRowFocused: {
-      borderWidth: m.focusBorderWidth, borderColor: Colors.brand.accent,
+      borderWidth: m.focusBorderWidth,
+      borderColor: Colors.brand.accent,
       backgroundColor: "rgba(0,230,168,0.18)",
-      shadowColor: Colors.brand.accent, shadowOpacity: 0.6, shadowRadius: 8,
-      shadowOffset: { width: 0, height: 0 }, elevation: 6,
+      shadowColor: Colors.brand.accent,
+      shadowOpacity: 0.6,
+      shadowRadius: 8,
+      shadowOffset: { width: 0, height: 0 },
+      elevation: 6,
     },
     trackCover: {
-      width: m.roundControl - 4, height: m.roundControl - 4, borderRadius: 7,
-      alignItems: "center", justifyContent: "center", overflow: "hidden",
+      width: m.roundControl - 4,
+      height: m.roundControl - 4,
+      borderRadius: 7,
+      alignItems: "center",
+      justifyContent: "center",
+      overflow: "hidden",
     },
-    trackInfo: { flex: 1, marginLeft: m.gapSm + 2, minWidth: 0 },
+    trackInfo: { flex: 1, marginLeft: m.gapSm - 2, minWidth: 0 },
     trackTitle: { fontSize: m.body, fontWeight: "600" },
     trackTitleActive: { color: Colors.brand.accent },
     trackArtist: { fontSize: m.caption, color: Colors.text.tertiary, marginTop: 1 },
     trackDuration: { fontSize: m.caption, color: Colors.text.tertiary },
     liveChip: { paddingHorizontal: 6, paddingVertical: 2, borderRadius: 7, backgroundColor: "rgba(255,59,71,0.15)" },
     liveChipText: { fontSize: m.caption, fontWeight: "700", color: Colors.brand.live },
-    deleteBtn: { marginLeft: 6, padding: 3 },
+    deleteBtn: { marginLeft: 2, padding: 3 },
     emptyText: { fontSize: m.body, color: Colors.text.tertiary, textAlign: "center", padding: 16 },
 
-    /* 精选歌单 */
     playlistSection: { marginTop: m.gapSm },
     playlistHeader: { flexDirection: "row", alignItems: "center", gap: 6, marginBottom: m.gapSm },
     playlistTitle: { fontSize: m.body + 1, fontWeight: "700" },
     playlistCard: {
-      width: Math.max(96, Math.min(150, rightWidth / 3.4)), marginRight: m.gapSm,
-      padding: m.gapSm - 1, borderRadius: m.radiusSm,
-      backgroundColor: Colors.surface.raised, borderWidth: 1, borderColor: Colors.surface.border,
+      width: Math.max(96, Math.min(150, rightWidth / 3.4)),
+      marginRight: m.gapSm,
+      padding: m.gapSm - 1,
+      borderRadius: m.radiusSm,
+      backgroundColor: Colors.surface.raised,
+      borderWidth: 1,
+      borderColor: Colors.surface.border,
     },
     playlistCardActive: { borderColor: Colors.brand.accent },
     playlistCover: {
-      width: "100%", aspectRatio: 1.25, borderRadius: m.radiusSm - 3,
-      alignItems: "center", justifyContent: "center", marginBottom: 5,
+      width: "100%",
+      aspectRatio: 1.25,
+      borderRadius: m.radiusSm - 3,
+      alignItems: "center",
+      justifyContent: "center",
+      marginBottom: 5,
     },
     playlistName: { fontSize: m.body, fontWeight: "600" },
     playlistDesc: { fontSize: m.caption, color: Colors.text.tertiary, marginTop: 2 },
 
-    /* 添加音源弹窗 */
-    modalOverlay: { flex: 1, backgroundColor: Colors.surface.scrim, alignItems: "center", justifyContent: "center", padding: 20 },
+    modalOverlay: {
+      flex: 1,
+      backgroundColor: Colors.surface.scrim,
+      alignItems: "center",
+      justifyContent: "center",
+      padding: 20,
+    },
     modalCard: {
-      width: "100%", maxWidth: 480, backgroundColor: Colors.surface.raised, borderRadius: m.radius,
-      borderWidth: 1, borderColor: Colors.surface.border, padding: 18,
+      width: "100%",
+      maxWidth: 480,
+      backgroundColor: Colors.surface.raised,
+      borderRadius: m.radius,
+      borderWidth: 1,
+      borderColor: Colors.surface.border,
+      padding: 18,
     },
     modalHeader: { flexDirection: "row", justifyContent: "space-between", alignItems: "center" },
     modalTitle: { fontSize: m.sectionTitle + 1, fontWeight: "bold" },
@@ -1171,9 +1671,13 @@ const createStyles = (m: CompactMetrics, spacing: number, rightWidth: number) =>
     },
     modalActions: { flexDirection: "row", justifyContent: "flex-end", gap: 8, marginTop: 4 },
     modalBtn: {
-      borderRadius: 18, paddingHorizontal: 16, minHeight: Math.round(m.minTouchTarget * 0.8),
-      justifyContent: "center", alignItems: "center",
-      borderWidth: 1, borderColor: Colors.surface.border,
+      borderRadius: 18,
+      paddingHorizontal: 16,
+      minHeight: Math.round(m.minTouchTarget * 0.8),
+      justifyContent: "center",
+      alignItems: "center",
+      borderWidth: 1,
+      borderColor: Colors.surface.border,
     },
     modalBtnPrimary: { backgroundColor: Colors.brand.accent, borderColor: Colors.brand.accent },
     modalBtnFocused: {
@@ -1187,4 +1691,20 @@ const createStyles = (m: CompactMetrics, spacing: number, rightWidth: number) =>
     },
     modalBtnText: { fontSize: m.body, color: Colors.text.primary },
     modalBtnPrimaryText: { fontSize: m.body, color: Colors.brand.onAccent, fontWeight: "700" },
+
+    qualityRow: {
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "space-between",
+      paddingVertical: 10,
+      paddingHorizontal: 12,
+      borderRadius: m.radiusSm,
+      borderWidth: 1,
+      borderColor: Colors.surface.border,
+      marginBottom: 6,
+      minHeight: m.minTouchTarget,
+    },
+    qualityRowActive: { borderColor: Colors.brand.accent, backgroundColor: "rgba(0,230,168,0.10)" },
+    qualityLabel: { fontSize: m.body },
+    qualityCheck: { fontSize: m.caption, color: Colors.brand.accent, fontWeight: "700" },
   });

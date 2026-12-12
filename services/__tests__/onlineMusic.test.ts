@@ -1,115 +1,203 @@
 /**
- * 在线音源核心流程回归测试：
- * - 中国区 iTunes 商店恒为空时的地区回退（曾导致「搜索无结果」）
- * - 试听地址规范化（避免混合内容 / 非 Apple 域名）
- * - 第二音源「音乐电台」映射（Apple 服务不可达时的兜底）
+ * 在线音源回归测试（v2.8.1 重写）。
+ *
+ * 覆盖三件曾经出过问题的事：
+ *  1) 曲库检索结果能否映射为可播放条目（旧版只有 iTunes 试听，中国区恒空）；
+ *  2) 取流失败时是否按码率降级、以及最终能否给出可读错误；
+ *  3) 在线电台的流地址清洗与排序（旧版把 http / m3u8 全部过滤掉，导致「加载不到电台」）。
  */
-import {
-  getCountryCandidates,
-  normalizePreviewUrl,
-  mapITunesTrack,
-  searchLatestMusic,
-  browseMusicByGenre,
-  fetchMusicChannels,
-} from "@/services/onlineMusic";
+import { parseLrc, resolveStream, searchSongs } from "@/services/musicApi";
+import { loadOnlineStations } from "@/services/onlineMusic";
 
-const ITUNES_ITEM = {
-  trackId: 123456,
-  trackName: "七里香",
-  artistName: "周杰伦",
-  collectionName: "七里香",
-  previewUrl: "http://audio-ssl.itunes.apple.com/itunes-assets/demo.m4a",
-  artworkUrl100: "https://is1-ssl.mzstatic.com/image/thumb/demo/100x100bb.jpg",
-  releaseDate: "2024-05-01T00:00:00Z",
-};
+const originalFetch = global.fetch;
 
-describe("onlineMusic 音源映射", () => {
-  const originalFetch = global.fetch;
-  afterEach(() => {
-    global.fetch = originalFetch;
-    jest.restoreAllMocks();
-  });
+afterEach(() => {
+  global.fetch = originalFetch;
+  jest.restoreAllMocks();
+});
 
-  it("中国地区会在 cn 商店之外继续尝试 jp / us", () => {
-    expect(getCountryCandidates("中国")).toEqual(["cn", "jp", "us"]);
-    expect(getCountryCandidates("全部")).toEqual(["us", "jp", "kr"]);
-    expect(getCountryCandidates("未知")).toEqual(["us", "jp"]);
-  });
+const jsonResponse = (body: unknown) => ({
+  ok: true,
+  status: 200,
+  text: async () => JSON.stringify(body),
+});
 
-  it("试听地址强制 https 且拒绝非 Apple 域名", () => {
-    expect(normalizePreviewUrl(ITUNES_ITEM.previewUrl)).toBe(
-      "https://audio-ssl.itunes.apple.com/itunes-assets/demo.m4a"
-    );
-    expect(normalizePreviewUrl("https://evil.example.com/a.mp3")).toBeNull();
-    expect(normalizePreviewUrl(undefined)).toBeNull();
-  });
-
-  it("映射 iTunes 条目标注来源并保留封面 / 年份", () => {
-    const track = mapITunesTrack(ITUNES_ITEM, 0, "中国");
-    expect(track).not.toBeNull();
-    expect(track?.title).toBe("七里香");
-    expect(track?.source).toBe("iTunes 在线试听");
-    expect(track?.country).toBe("中国");
-    expect(track?.year).toBe("2024");
-    expect(track?.cover).toContain("300x300bb");
-    expect(mapITunesTrack({ trackName: "无试听" }, 0, "中国")).toBeNull();
-  });
-
-  it("cn 返回 0 结果时自动回退到 jp 商店", async () => {
-    const fetchMock = jest.fn(async (url: any) => {
-      const country = new URL(String(url)).searchParams.get("country");
-      const body =
-        country === "cn"
-          ? { resultCount: 0, results: [] }
-          : { resultCount: 1, results: [ITUNES_ITEM] };
-      return { ok: true, status: 200, json: async () => body } as any;
-    });
-    global.fetch = fetchMock as any;
-
-    const results = await searchLatestMusic("周杰伦", "中国", 10);
-    expect(results).toHaveLength(1);
-    expect(results[0].title).toBe("七里香");
-    expect(fetchMock.mock.calls.length).toBeGreaterThanOrEqual(2);
-  });
-
-  it("浏览最新音乐按发行年份倒序", async () => {
-    global.fetch = jest.fn(async () => ({
-      ok: true,
-      status: 200,
-      json: async () => ({
-        resultCount: 2,
-        results: [
-          { ...ITUNES_ITEM, trackId: 1, releaseDate: "2020-01-01T00:00:00Z" },
-          { ...ITUNES_ITEM, trackId: 2, releaseDate: "2025-01-01T00:00:00Z" },
-        ],
-      }),
-    })) as any;
-
-    const results = await browseMusicByGenre("流行", "欧美", 10);
-    expect(results).toHaveLength(2);
-    expect(results[0].year).toBe("2025");
-  });
-
-  it("音乐电台兜底源映射为可播放的直播曲目", async () => {
-    global.fetch = jest.fn(async () => ({
-      ok: true,
-      status: 200,
-      json: async () => [
+describe("musicApi 曲库检索", () => {
+  it("把 Meting 检索结果映射为带曲库 id 的曲目", async () => {
+    global.fetch = jest.fn(async () =>
+      jsonResponse([
         {
-          stationuuid: "unit-test-1",
-          name: "Test Jazz Channel",
-          url_resolved: "https://stream.example.test/jazz.mp3",
-          codec: "MP3",
-          tags: "jazz,music",
-          favicon: "https://cdn.example.test/icon.jpg",
+          id: 186016,
+          name: "晴天",
+          artist: ["周杰伦"],
+          album: "叶惠美",
+          pic_id: "109951163",
+          lyric_id: "186016",
+          url_id: "186016",
+          source: "netease",
         },
-      ],
+      ]),
+    ) as any;
+
+    const tracks = await searchSongs("晴天", "netease", 10);
+    expect(tracks).toHaveLength(1);
+    expect(tracks[0]).toMatchObject({
+      id: "netease-186016",
+      title: "晴天",
+      artist: "周杰伦",
+      provider: "netease",
+      providerId: "186016",
+      // 检索阶段不取流，地址为空，播放时再解析
+      url: "",
+    });
+  });
+
+  it("上游返回 HTML 错误页时返回空结果而不是脏数据", async () => {
+    global.fetch = jest.fn(async () => ({
+      ok: true,
+      status: 200,
+      text: async () => "<!DOCTYPE html><html>blocked</html>",
     })) as any;
 
-    const results = await fetchMusicChannels("欧美", "爵士", 10);
-    expect(results).toHaveLength(1);
-    expect(results[0].isLive).toBe(true);
-    expect(results[0].url).toBe("https://stream.example.test/jazz.mp3");
-    expect(results[0].source).toBe("radio-browser 音乐电台");
+    // 契约：检索永不抛错（否则页面只能整页报错），失败即空数组
+    await expect(searchSongs("晴天", "netease", 10)).resolves.toEqual([]);
+  });
+
+  it("聚合接口 429 时自动切到原生直连，仍能搜到歌", async () => {
+    global.fetch = jest.fn(async (url: any) => {
+      const target = String(url);
+      if (target.includes("music-api.gdstudio.xyz")) {
+        return { ok: false, status: 429, text: async () => "rate limited" };
+      }
+      if (target.includes("music.163.com/api/search")) {
+        return jsonResponse({
+          result: {
+            songs: [
+              {
+                id: 186016,
+                name: "晴天",
+                duration: 269000,
+                artists: [{ name: "周杰伦" }],
+                album: { name: "叶惠美" },
+              },
+            ],
+          },
+        });
+      }
+      // 酷我检索直接失败，验证单源失败不影响整体
+      return { ok: false, status: 502, text: async () => "bad gateway" };
+    }) as any;
+
+    const tracks = await searchSongs("晴天", "netease", 10);
+    expect(tracks).toHaveLength(1);
+    expect(tracks[0]).toMatchObject({
+      title: "晴天",
+      artist: "周杰伦",
+      provider: "netease",
+      providerId: "186016",
+      url: "",
+    });
+  });
+});
+
+describe("musicApi 取流降级", () => {
+  it("无损取不到时自动降到 320K，并把命中码率带回来", async () => {
+    const calls: string[] = [];
+    global.fetch = jest.fn(async (url: any) => {
+      calls.push(String(url));
+      const br = new URL(String(url)).searchParams.get("br");
+      if (br === "999") return jsonResponse({ url: null });
+      return jsonResponse({ url: "https://cdn.example.com/a.mp3", br: 320 });
+    }) as any;
+
+    const stream = await resolveStream(
+      { title: "晴天", artist: "周杰伦", provider: "netease", providerId: "186016" },
+      "999",
+    );
+    expect(stream.url).toBe("https://cdn.example.com/a.mp3");
+    expect(stream.quality).toBe("320");
+    expect(stream.bitrate).toBe(320);
+    expect(calls.some((url) => url.includes("br=999"))).toBe(true);
+    expect(calls.some((url) => url.includes("br=320"))).toBe(true);
+  });
+
+  it("全部码率都失败时给出可读错误，而不是返回空地址", async () => {
+    global.fetch = jest.fn(async () => jsonResponse({ url: null })) as any;
+
+    await expect(
+      resolveStream({ title: "不存在", artist: "无", provider: "netease", providerId: "0" }, "320"),
+    ).rejects.toThrow(/暂无可播放地址/);
+  });
+});
+
+describe("LRC 解析", () => {
+  it("解析时间轴、offset 与翻译行", () => {
+    const raw = "[offset:-500]\n[00:01.50]第一句\n[00:03.00][00:05.00]重复句";
+    const translated = "[00:01.50]first line";
+    const lines = parseLrc(raw, translated);
+
+    expect(lines).toHaveLength(3);
+    // offset -500ms 生效
+    expect(lines[0]).toEqual({ time: 1000, text: "第一句\nfirst line" });
+    expect(lines[1].time).toBe(2500);
+    expect(lines[2].time).toBe(4500);
+  });
+
+  it("没有时间标签时返回空数组", () => {
+    expect(parseLrc("纯文本歌词")).toEqual([]);
+  });
+});
+
+describe("在线电台目录", () => {
+  it("保留 http 与 m3u8 流，过滤 .pls，并按质量排序 + 同名去重", async () => {
+    global.fetch = jest.fn(async () =>
+      jsonResponse([
+        {
+          stationuuid: "a",
+          name: "City Radio",
+          url_resolved: "http://low.example.com/stream.mp3",
+          codec: "MP3",
+          bitrate: 64,
+          tags: "pop",
+          votes: 10,
+        },
+        {
+          stationuuid: "b",
+          name: "City Radio",
+          url_resolved: "https://high.example.com/stream.mp3",
+          codec: "MP3",
+          bitrate: 320,
+          tags: "pop",
+          votes: 900,
+        },
+        {
+          stationuuid: "c",
+          name: "HLS Radio",
+          url_resolved: "https://hls.example.com/live.m3u8",
+          codec: "AAC",
+          bitrate: 128,
+          tags: "news",
+          votes: 100,
+        },
+        {
+          stationuuid: "d",
+          name: "Playlist Radio",
+          url_resolved: "https://bad.example.com/list.pls",
+          codec: "MP3",
+          bitrate: 128,
+          tags: "pop",
+        },
+      ]),
+    ) as any;
+
+    const stations = await loadOnlineStations("全部", "全部", 10);
+    const names = stations.map((s) => s.name);
+
+    expect(names).not.toContain("Playlist Radio");
+    expect(names).toContain("HLS Radio");
+    // 同名只留一条，且是质量更高的 https 流
+    expect(names.filter((n) => n === "City Radio")).toHaveLength(1);
+    const city = stations.find((s) => s.name === "City Radio");
+    expect(city?.url).toContain("https://high.example.com");
   });
 });

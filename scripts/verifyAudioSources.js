@@ -3,7 +3,8 @@
  * 音频源可用性校验（开发/发版前执行）：node scripts/verifyAudioSources.js
  *
  * 内置曲目 / 电台已全部移除，因此本脚本只校验：
- *  - iTunes 浏览 / 中文搜索地区回退 / 音乐电台兜底 / radio-browser 在线目录；
+ *  - 多曲库聚合检索 / 榜单 / 取流解析（v2.8.1 起替代 iTunes 试听）；
+ *  - 音乐电台兜底音源 / radio-browser 在线目录；
  *  - 内置数组为空，确认首启没有预置内容；
  *  - 用户自定义音源的持久化路径仍在（新增 / 删除函数存在）。
  */
@@ -31,7 +32,17 @@ function loadTs(rel) {
   mod.filename = file;
   mod.paths = Module._nodeModulePaths(path.dirname(file));
   const originalRequire = mod.require.bind(mod);
-  mod.require = (id) => (id.startsWith("@/") ? loadTs(id.slice(2) + ".ts") : originalRequire(id));
+  mod.require = (id) => {
+    if (id.startsWith("@/")) return loadTs(id.slice(2) + ".ts");
+    // 相对引用同样走 TS 加载器（服务层之间会互相 import）
+    if (id.startsWith("./") || id.startsWith("../")) {
+      const target = path.resolve(path.dirname(file), id);
+      const rel = path.relative(root, target).replace(/\\/g, "/");
+      if (fs.existsSync(target + ".ts")) return loadTs(rel + ".ts");
+      if (fs.existsSync(path.join(target, "index.ts"))) return loadTs(rel + "/index.ts");
+    }
+    return originalRequire(id);
+  };
   mod._compile(out, file);
   return mod.exports;
 }
@@ -44,27 +55,55 @@ function check(name, ok, detail = "") {
 
 (async () => {
   const service = loadTs("services/onlineMusic.ts");
+  const musicApi = loadTs("services/musicApi.ts");
   const library = loadTs("constants/AudioLibrary.ts");
+  const isStream = (u) => typeof u === "string" && /^https?:\/\//.test(u);
 
+  /**
+   * v2.8.1：音乐链路改为多曲库聚合。
+   * 检索阶段只校验「拿到带曲库 id 的曲目」，播放地址由 resolveStream 单独校验，
+   * 因为聚合接口的检索结果本身不带直链（旧断言 `every(url startsWith https)` 已不适用）。
+   */
   try {
-    const latest = await service.browseMusicByGenre("流行", "全部", 8);
-    check("iTunes 浏览最新单曲", latest.length > 0, `${latest.length} 首，首条 ${latest[0]?.title || "-"}`);
-    check("在线单曲地址均为 https", latest.every((t) => HTTPS(t.url)));
+    const latest = await service.browseMusicByGenre("流行", 8, "all");
+    check("在线曲库浏览", latest.length > 0, `${latest.length} 首，首条 ${latest[0]?.title || "-"}`);
+    check("检索结果带曲库标识", latest.every((t) => !!t.provider && !!t.providerId),
+      `${latest.filter((t) => t.providerId).length}/${latest.length}`);
   } catch (e) {
-    check("iTunes 浏览最新单曲", false, e.message);
+    check("在线曲库浏览", false, e.message);
   }
 
   try {
-    const cn = await service.searchLatestMusic("周杰伦", "中国大陆", 8);
-    check("中国大陆中文搜索地区回退", cn.length > 0, `${cn.length} 首，首条 ${cn[0]?.title || "-"}`);
+    const cn = await service.searchLatestMusic("周杰伦", "all", 8);
+    check("中文歌手多曲库检索", cn.length > 0, `${cn.length} 首，首条 ${cn[0]?.title || "-"}`);
   } catch (e) {
-    check("中国区中文搜索地区回退", false, e.message);
+    check("中文歌手多曲库检索", false, e.message);
+  }
+
+  try {
+    const charts = await service.loadChart("3778678", 8);
+    check("官方榜单加载", charts.length > 0, `${charts.length} 首，首条 ${charts[0]?.title || "-"}`);
+  } catch (e) {
+    check("官方榜单加载", false, e.message);
+  }
+
+  try {
+    // 取流是「点了能不能响」的关键：这里真的解析一次播放地址
+    const sample = (await service.searchLatestMusic("晴天", "all", 3))[0];
+    if (!sample) {
+      check("播放地址解析", false, "无检索结果");
+    } else {
+      const stream = await musicApi.resolveStream(sample, "320");
+      check("播放地址解析", isStream(stream.url), `${stream.provider} ${stream.quality} ${stream.url.slice(0, 48)}…`);
+    }
+  } catch (e) {
+    check("播放地址解析", false, e.message);
   }
 
   try {
     const channels = await service.fetchMusicChannels("中国大陆", "全部", 8);
     check("音乐电台兜底音源", channels.length > 0, `${channels.length} 个，首条 ${channels[0]?.title || "-"}`);
-    check("音乐电台标记为直播流", channels.every((t) => t.isLive === true && HTTPS(t.url)));
+    check("音乐电台标记为直播流", channels.every((t) => t.isLive === true && isStream(t.url)));
   } catch (e) {
     check("音乐电台兜底音源", false, e.message);
   }

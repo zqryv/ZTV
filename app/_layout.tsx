@@ -11,7 +11,7 @@ import { useSettingsStore } from "@/stores/settingsStore";
 import { useRemoteControlStore } from "@/stores/remoteControlStore";
 import LoginModal from "@/components/LoginModal";
 import useAuthStore from "@/stores/authStore";
-import { useUpdateStore, initUpdateStore } from "@/stores/updateStore";
+import { useUpdateStore, initUpdateStore, startAutoUpdateLoop } from "@/stores/updateStore";
 import { UpdateModal } from "@/components/UpdateModal";
 import { UPDATE_CONFIG } from "@/constants/UpdateConfig";
 import { useResponsiveLayout } from "@/hooks/useResponsiveLayout";
@@ -76,6 +76,8 @@ export default function RootLayout() {
       autoCheckedRef.current = true;
       checkForUpdate(true); // 静默检查，不打断用户
     }
+    // v2.8.1：常驻定时器 + 回前台补检，避免电视长期不关机时永远不再检查
+    startAutoUpdateLoop();
   }, [loaded, initialized, lastCheckTime, checkForUpdate]);
 
   useEffect(() => {

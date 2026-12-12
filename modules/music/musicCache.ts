@@ -12,6 +12,8 @@ const QUERY_KEY = "ztv_music_last_query_v2";
 
 export interface CachedTrack {
   id: string;
+  title: string;
+  /** 在线曲目在检索阶段还没有播放地址，取流时再解析；此处允许为空串 */
   url: string;
 }
 
@@ -21,11 +23,27 @@ interface CacheEntry<T> {
   source: string;
 }
 
-/** 有效结果：非空、有 id、有可播放地址。空结果 / 错误页一律不缓存 */
+/**
+ * 有效结果：非空、每条都有 id 与标题。
+ *
+ * v2.8.1 起不再要求 `url` 非空：多曲库聚合的检索结果只带曲库 id，
+ * 播放地址在点击时才解析（见 musicApi.resolveStream）。
+ * 若继续要求 url，所有在线结果都会被判为「坏数据」，音乐页恒为空 ——
+ * 这正是旧实现在换成聚合音源后最容易踩的坑。
+ * 但 url 字段必须存在且为字符串，用来拦截结构错乱的错误响应。
+ */
 export const isValidResult = <T extends CachedTrack>(tracks: T[] | null | undefined, minCount = 1): boolean =>
   Array.isArray(tracks) &&
   tracks.length >= minCount &&
-  tracks.every((track) => !!track && typeof track.id === "string" && typeof track.url === "string" && track.url.length > 0);
+  tracks.every(
+    (track) =>
+      !!track &&
+      typeof track.id === "string" &&
+      track.id.length > 0 &&
+      typeof track.title === "string" &&
+      track.title.length > 0 &&
+      typeof track.url === "string",
+  );
 
 class MusicResultCache {
   private memory = new Map<string, CacheEntry<CachedTrack>>();

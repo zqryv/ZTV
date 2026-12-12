@@ -21,9 +21,16 @@ const logger = Logger.withTag("AudioStore");
 const STORAGE_KEYS = {
   CUSTOM_TRACKS: "ztv_custom_tracks",
   CUSTOM_STATIONS: "ztv_custom_stations",
+  /** v2.8.1：收藏与最近播放（音乐页「我的」板块） */
+  FAVORITES: "ztv_music_favorites",
+  HISTORY: "ztv_music_history",
+  /** 用户选择的音质档位 */
+  QUALITY: "ztv_music_quality",
 };
 
 export type RepeatMode = "off" | "all" | "one";
+/** 音质档位（与 services/musicApi 的 MusicQuality 对齐，避免循环依赖此处重复声明） */
+export type QualitySetting = "128" | "192" | "320" | "999";
 
 interface AudioState {
   tracks: MusicTrack[];
@@ -35,6 +42,12 @@ interface AudioState {
   repeatMode: RepeatMode;
   shuffle: boolean;
   volume: number;
+  /** 收藏的曲目（持久化） */
+  favorites: MusicTrack[];
+  /** 最近播放（持久化，最多 50 条） */
+  history: MusicTrack[];
+  /** 音质档位（持久化） */
+  quality: QualitySetting;
 
   loadCustomSources: () => Promise<void>;
   addCustomTrack: (title: string, artist: string, url: string) => Promise<MusicTrack>;
@@ -52,6 +65,14 @@ interface AudioState {
   cycleRepeat: () => void;
   toggleShuffle: () => void;
   setVolume: (v: number) => void;
+  setQuality: (q: QualitySetting) => void;
+
+  /** 收藏 / 取消收藏 */
+  toggleFavorite: (track: MusicTrack) => Promise<boolean>;
+  isFavorite: (id: string) => boolean;
+  /** 记录一次播放（去重后置顶） */
+  pushHistory: (track: MusicTrack) => Promise<void>;
+  clearHistory: () => Promise<void>;
 
   /** 当前歌单下的曲目序列 */
   getPlaylistTracks: () => MusicTrack[];
@@ -108,18 +129,30 @@ export const useAudioStore = create<AudioState>((set, get) => ({
   repeatMode: "all",
   shuffle: false,
   volume: 1,
+  favorites: [],
+  history: [],
+  quality: "320",
 
   loadCustomSources: async () => {
     try {
-      const [rawTracks, rawStations] = await Promise.all([
+      const [rawTracks, rawStations, rawFavorites, rawHistory, rawQuality] = await Promise.all([
         AsyncStorage.getItem(STORAGE_KEYS.CUSTOM_TRACKS),
         AsyncStorage.getItem(STORAGE_KEYS.CUSTOM_STATIONS),
+        AsyncStorage.getItem(STORAGE_KEYS.FAVORITES),
+        AsyncStorage.getItem(STORAGE_KEYS.HISTORY),
+        AsyncStorage.getItem(STORAGE_KEYS.QUALITY),
       ]);
       const customTracks = safeParse<MusicTrack[]>(rawTracks, []).filter((t) => t?.id && t?.url);
       const customStations = safeParse<RadioStation[]>(rawStations, []).filter((s) => s?.id && s?.url);
+      const favorites = safeParse<MusicTrack[]>(rawFavorites, []).filter((t) => t?.id && t?.title);
+      const history = safeParse<MusicTrack[]>(rawHistory, []).filter((t) => t?.id && t?.title);
+      const quality: QualitySetting =
+        rawQuality === "128" || rawQuality === "192" || rawQuality === "320" || rawQuality === "999"
+          ? rawQuality
+          : "320";
       const tracks = buildTracks(customTracks);
       const playlists = buildPlaylists(tracks);
-      set({ tracks, playlists, stations: buildStations(customStations) });
+      set({ tracks, playlists, stations: buildStations(customStations), favorites, history, quality });
     } catch (e) {
       logger.info("Failed to load custom audio sources:", e);
     }
@@ -250,6 +283,45 @@ export const useAudioStore = create<AudioState>((set, get) => ({
     })),
   toggleShuffle: () => set((s) => ({ shuffle: !s.shuffle })),
   setVolume: (v) => set({ volume: Math.min(1, Math.max(0, v)) }),
+  setQuality: (q) => {
+    set({ quality: q });
+    void AsyncStorage.setItem(STORAGE_KEYS.QUALITY, q).catch(() => undefined);
+  },
+
+  toggleFavorite: async (track) => {
+    const exists = get().favorites.some((item) => item.id === track.id);
+    const favorites = exists
+      ? get().favorites.filter((item) => item.id !== track.id)
+      : [track, ...get().favorites].slice(0, 200);
+    set({ favorites });
+    try {
+      await AsyncStorage.setItem(STORAGE_KEYS.FAVORITES, JSON.stringify(favorites));
+    } catch (e) {
+      logger.info("Failed to persist favorites:", e);
+    }
+    return !exists;
+  },
+
+  isFavorite: (id) => get().favorites.some((item) => item.id === id),
+
+  pushHistory: async (track) => {
+    const history = [track, ...get().history.filter((item) => item.id !== track.id)].slice(0, 50);
+    set({ history });
+    try {
+      await AsyncStorage.setItem(STORAGE_KEYS.HISTORY, JSON.stringify(history));
+    } catch {
+      /* 历史记录失败不影响播放 */
+    }
+  },
+
+  clearHistory: async () => {
+    set({ history: [] });
+    try {
+      await AsyncStorage.removeItem(STORAGE_KEYS.HISTORY);
+    } catch {
+      /* ignore */
+    }
+  },
 
   getPlaylistTracks: () => {
     const { playlists, activePlaylistId, tracks } = get();

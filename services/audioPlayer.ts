@@ -139,10 +139,17 @@ class AudioPlayerService {
    * 尝试加载并播放单个地址。
    * createAsync 对不可达流可能长时间不返回，因此用 Promise.race 加超时；
    * 超时后延迟解析出的 Sound 仍会被卸载，杜绝「退出后又响起来」。
+   *
+   * v2.8.1：支持按音源传入请求头（酷我等曲库有 Referer 防盗链，
+   * 不带 Referer 会返回 403，表现为「能搜到歌但一点就失败」）。
    */
-  private async loadOne(url: string, token: number): Promise<boolean> {
+  private async loadOne(
+    url: string,
+    token: number,
+    headers?: Record<string, string>,
+  ): Promise<boolean> {
     const loadPromise = Audio.Sound.createAsync(
-      { uri: url },
+      headers && Object.keys(headers).length > 0 ? { uri: url, headers } : { uri: url },
       { shouldPlay: false, progressUpdateIntervalMillis: 500 },
       null
     ).then((result) => result.sound);
@@ -203,9 +210,14 @@ class AudioPlayerService {
 
   /**
    * 加载并播放指定音频地址，失败时依次尝试 fallbackUrls。
+   * @param options.headers 取流请求头（防盗链曲库需要）
    * @returns 是否成功开始播放
    */
-  async play(url: string, fallbackUrls: string[] = []): Promise<boolean> {
+  async play(
+    url: string,
+    fallbackUrls: string[] = [],
+    options: { headers?: Record<string, string> } = {},
+  ): Promise<boolean> {
     const token = ++this.playToken;
     await this.releaseSound();
 
@@ -232,7 +244,7 @@ class AudioPlayerService {
     for (const candidate of candidates) {
       // 用户已退出 / 切歌，立即中止后续尝试
       if (token !== this.playToken) return false;
-      const ok = await this.loadOne(candidate, token);
+      const ok = await this.loadOne(candidate, token, options.headers);
       if (ok) {
         if (token !== this.playToken) {
           await this.releaseSound();

@@ -15,14 +15,18 @@ export interface MusicTrack {
   title: string;
   artist: string;
   album?: string;
-  /** 主音频地址（mp3 / m4a / aac / 网络流均可） */
+  /** 主音频地址（mp3 / m4a / aac / 网络流均可）；在线曲目在播放前为空，由取流层解析 */
   url: string;
   /** 备用的等价音频地址，主地址失败时依次尝试 */
   fallbackUrls?: string[];
+  /** 取流需要的请求头（酷我等曲库有防盗链） */
+  headers?: Record<string, string>;
   /** 封面主色（用渐变占位，避免外链图片加载失败） */
   accent: string;
-  /** 歌词行 */
+  /** 歌词行（纯文本，兼容旧数据） */
   lyrics?: string[];
+  /** 带时间轴的歌词行，用于逐行高亮 */
+  lyricTimed?: Array<{ time: number; text: string }>;
   durationLabel?: string;
   /** 音乐风格分类 */
   genre?: string;
@@ -36,6 +40,14 @@ export interface MusicTrack {
   source?: string;
   /** 连续直播流（无时长 / 不可 seek） */
   isLive?: boolean;
+  /** 在线曲库 id（网易云 / 酷我 / QQ / JOOX / 酷狗 / 咪咕） */
+  provider?: "netease" | "kuwo" | "joox" | "tencent" | "kugou" | "migu" | "bilibili";
+  /** 曲库内的曲目 id，取流时使用 */
+  providerId?: string;
+  /** 歌词 id（部分曲库与曲目 id 不同） */
+  lyricId?: string;
+  /** 封面 id */
+  picId?: string;
 }
 
 /** 歌单 */
@@ -91,11 +103,11 @@ export const MUSIC_COUNTRIES = [
 
 /**
  * 音乐页可切换的音源模式。
- * "mine" 沿用历史 id "builtin" 以保证本地配置兼容，但不再包含任何内置曲目，
- * 只展示用户自己添加的音源。
+ * v2.8.1 起「最新单曲」由 iTunes 试听改为多曲库聚合检索（可听完整曲目）；
+ * "builtin" 沿用历史 id 以保证本地配置兼容，但只展示用户自己添加的音源。
  */
 export const MUSIC_SOURCES = [
-  { id: "latest", name: "最新单曲", description: "iTunes 全球新歌试听 · 30~90 秒" },
+  { id: "latest", name: "在线曲库", description: "网易云 / 酷我 / QQ / JOOX 聚合 · 完整曲目" },
   { id: "channels", name: "音乐电台", description: "radio-browser 24 小时不间断音乐流" },
   { id: "builtin", name: "我的音源", description: "仅显示自己添加的音源" },
 ] as const;

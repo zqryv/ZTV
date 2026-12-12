@@ -277,11 +277,26 @@ export class API {
     return response.json();
   }
 
-  async searchVideo(query: string, resourceId: string, signal?: AbortSignal): Promise<{ results: SearchResult[] }> {
+  /**
+   * 单源检索。
+   *
+   * @param exact 是否只保留标题与关键词完全一致的结果。
+   *   详情页「跨源找同一部片」需要严格匹配（true，历史行为）；
+   *   搜索页需要保留所有相关结果（false），否则「庆余年 第二季」这类
+   *   带副标题的条目会被整体过滤掉 —— 这是旧版搜索「明明有却搜不到」的根因之一。
+   */
+  async searchVideo(
+    query: string,
+    resourceId: string,
+    signal?: AbortSignal,
+    exact = true,
+  ): Promise<{ results: SearchResult[] }> {
     const url = `/api/search/one?q=${encodeURIComponent(query)}&resourceId=${encodeURIComponent(resourceId)}`;
     const response = await this._fetch(url, { signal });
     const { results } = await response.json();
-    return { results: results.filter((item: any) => item.title === query )};
+    return {
+      results: exact ? results.filter((item: any) => item.title === query) : results,
+    };
   }
 
   async getResources(signal?: AbortSignal): Promise<ApiSite[]> {

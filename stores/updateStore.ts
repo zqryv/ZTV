@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { AppState, AppStateStatus } from "react-native";
 import updateService from "../services/updateService";
 import { UPDATE_CONFIG, UpdateTarget } from "../constants/UpdateConfig";
 import AsyncStorage from "@react-native-async-storage/async-storage";
@@ -41,6 +42,8 @@ interface UpdateState {
   cancelled: boolean;
   /** AsyncStorage 中的上次检查时间是否已读入，避免启动时用 0 触发一次无效检查 */
   initialized: boolean;
+  /** 上次成功检查到的远端版本（本次检查失败时用于兜底展示） */
+  lastKnownVersion: string;
 
   // 操作
   checkForUpdate: (silent?: boolean) => Promise<void>;
@@ -86,6 +89,7 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
   assetSize: 0,
   cancelled: false,
   initialized: false,
+  lastKnownVersion: "",
 
   checkForUpdate: async (silent = false) => {
     if (get().checking) return;
@@ -126,6 +130,7 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
         updateAvailable,
         skipVersion,
         lastCheckTime: now,
+        lastKnownVersion: info.version,
         isLatestVersion: !updateAvailable,
         showUpdateModal: shouldShow,
       });
@@ -153,10 +158,19 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : "检查更新失败";
+      /**
+       * v2.8.1：检查失败时读上次成功快照。
+       * 弱网 / GitHub 被限流时，用户至少能看到「上次检查到 vX」，
+       * 而不是一片空白 + 一句「检查失败」。
+       */
+      const snapshot = await updateService.getCachedVersionInfo().catch(() => null);
       set({
         error: message,
         updateAvailable: false,
         isLatestVersion: false,
+        lastKnownVersion: snapshot?.version ?? get().lastKnownVersion,
+        remoteVersion: snapshot?.version ?? get().remoteVersion,
+        releasePageUrl: snapshot?.releasePageUrl ?? get().releasePageUrl,
       });
       if (!silent) {
         Toast.show({ type: "error", text1: "检查更新失败", text2: message });
@@ -307,10 +321,12 @@ export const initUpdateStore = async () => {
       AsyncStorage.getItem(STORAGE_KEYS.SKIP_VERSION),
       AsyncStorage.getItem(STORAGE_KEYS.NOTIFIED_BUILD),
     ]);
+    const snapshot = await updateService.getCachedVersionInfo().catch(() => null);
     useUpdateStore.setState({
       lastCheckTime: lastCheckTime ? parseInt(lastCheckTime, 10) : 0,
       skipVersion: skipVersion || null,
       notifiedBuildId: notifiedBuildId || null,
+      lastKnownVersion: snapshot?.version ?? "",
       initialized: true,
     });
   } catch (error) {
@@ -318,4 +334,45 @@ export const initUpdateStore = async () => {
     // 即使读取失败也要放行自动检查，避免用户永远看不到更新
     useUpdateStore.setState({ initialized: true });
   }
+};
+
+/**
+ * 自动更新循环（v2.8.1 新增）。
+ *
+ * 旧实现只在冷启动时判断一次 `lastCheckTime`：电视常年不关机，
+ * App 一直活着就再也不会检查更新 —— 用户看到的是「自动更新失效」。
+ * 这里补两条路径：
+ *  1) 常驻定时器：每 CHECK_INTERVAL 静默检查一次；
+ *  2) 回前台补检：从后台恢复时若已超过间隔，立即补一次。
+ * 两条路径都走 `checkForUpdate(true)`，失败只记录不打扰。
+ */
+let autoLoopStarted = false;
+let autoInterval: ReturnType<typeof setInterval> | null = null;
+let appStateSub: { remove: () => void } | null = null;
+
+export const startAutoUpdateLoop = (): void => {
+  if (autoLoopStarted) return;
+  autoLoopStarted = true;
+
+  autoInterval = setInterval(() => {
+    const { checking } = useUpdateStore.getState();
+    if (!checking) void useUpdateStore.getState().checkForUpdate(true);
+  }, UPDATE_CONFIG.CHECK_INTERVAL);
+
+  appStateSub = AppState.addEventListener("change", (next: AppStateStatus) => {
+    if (next !== "active") return;
+    const { lastCheckTime, checking } = useUpdateStore.getState();
+    if (checking) return;
+    if (Date.now() - lastCheckTime > UPDATE_CONFIG.CHECK_INTERVAL) {
+      void useUpdateStore.getState().checkForUpdate(true);
+    }
+  });
+};
+
+export const stopAutoUpdateLoop = (): void => {
+  if (autoInterval) clearInterval(autoInterval);
+  autoInterval = null;
+  appStateSub?.remove();
+  appStateSub = null;
+  autoLoopStarted = false;
 };

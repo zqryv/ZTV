@@ -2,6 +2,7 @@
 // 更新服务（v2.3.0）：并发竞速检查 + 结果缓存 + 多源下载 / 停滞检测 / 断点续传
 import * as FileSystem from "expo-file-system";
 import * as IntentLauncher from "expo-intent-launcher";
+import AsyncStorage from "@react-native-async-storage/async-storage";
 import { Linking, Platform } from "react-native";
 import Toast from "react-native-toast-message";
 import { version as currentVersion } from "../package.json";
@@ -32,6 +33,9 @@ import {
 
 const logger = Logger.withTag("UpdateService");
 const ANDROID_MIME_TYPE = "application/vnd.android.package-archive";
+
+/** 上次成功检查的快照（离线时仍能在设置页显示「上次检查到 vX」） */
+const LAST_INFO_KEY = "ztv_update_last_info";
 
 export interface VersionInfo {
   version: string;
@@ -71,27 +75,6 @@ interface GithubRelease {
   body?: string;
   assets: GithubReleaseAsset[];
 }
-
-/** 只取第一个成功的 Promise；全部失败时给出汇总错误（不依赖 Promise.any，兼容 Hermes） */
-const firstFulfilled = <T>(promises: Array<Promise<T>>): Promise<T> =>
-  new Promise<T>((resolve, reject) => {
-    if (promises.length === 0) {
-      reject(new Error("没有可用的版本检查源"));
-      return;
-    }
-    let remaining = promises.length;
-    const failures: string[] = [];
-    promises.forEach((promise) => {
-      promise.then(
-        (value) => resolve(value),
-        (error) => {
-          failures.push(error instanceof Error ? error.message : String(error));
-          remaining -= 1;
-          if (remaining === 0) reject(new Error(`所有版本源均不可用（${failures.join("；")}）`));
-        },
-      );
-    });
-  });
 
 /** 给竞速中「未被采用」的请求挂一个静默 catch，避免取消时产生未处理的 rejection */
 const swallowRejection = <T>(promise: Promise<T>): Promise<T> => {
@@ -331,18 +314,27 @@ class UpdateService {
   private async fetchRemoteBuildInfo(timeoutMs: number): Promise<RemoteBuildInfo | null> {
     const channelUrls = await getBuildInfoChannelUrls().catch(() => [] as string[]);
     const urls = Array.from(new Set([...channelUrls, ...UPDATE_CONFIG.getBuildInfoUrls()]));
-    try {
-      return await firstFulfilled<RemoteBuildInfo>(
-        urls.map((url) =>
-          swallowRejection(
-            this.fetchJson<RemoteBuildInfo>(url, timeoutMs, { Accept: "application/json" }),
-          ),
-        ),
-      );
-    } catch (error) {
-      logger.debug("build-info unavailable, fallback to version compare", error);
+    /**
+     * v2.8.1：不再「谁先返回用谁」。
+     *
+     * 构建指纹决定「版本号不变时是否提示更新」，读到一个滞后的副本
+     * （jsDelivr 的 @main 缓存）就会漏掉更新。这里收齐所有成功响应，
+     * 按 URL 顺序（Pages 置顶）取第一个带 buildId 的结果，
+     * 而不是被最快的那个镜像带偏。
+     */
+    const settled = await Promise.all(
+      urls.map((url) =>
+        swallowRejection(
+          this.fetchJson<RemoteBuildInfo>(url, timeoutMs, { Accept: "application/json" }),
+        ).catch(() => null),
+      ),
+    );
+    const first = settled.find((info) => !!info && !!String(info.buildId ?? "").trim());
+    if (!first) {
+      logger.debug("build-info unavailable, fallback to version compare");
       return null;
     }
+    return first;
   }
 
   private async raceVersionInfo(): Promise<VersionInfo> {
@@ -400,33 +392,9 @@ class UpdateService {
        *   - 版本更高者胜出，无论它来自 API 还是镜像；
        *   - 版本相同时优先 GitHub API，因为它的 assetName / assetSize / 更新说明更准确。
        */
-      const settled = await Promise.all(
-        [apiPromise, ...mirrorPromises].map((promise) => promise.catch(() => null)),
-      );
-      const candidates = settled.filter((info): info is VersionInfo => !!info);
-
-      if (!candidates.length) {
-        throw new Error("所有版本源均不可用");
-      }
-
-      const best = candidates.reduce((current, next) => {
-        const cmp = this.compareVersions(next.version, current.version);
-        if (cmp > 0) return next;
-        // 同版本时保留信息更完整的 API 结果
-        if (cmp === 0 && current.source !== "github-api" && next.source === "github-api") {
-          return next;
-        }
-        return current;
-      });
-
-      if (candidates.length > 1) {
-        logger.debug(
-          `checkVersion 收到 ${candidates.length} 个结果（${candidates
-            .map((c) => `${c.source}:${c.version}`)
-            .join(", ")}），采用 ${best.version}`,
-        );
-      }
+      const best = await this.pickBest([apiPromise, ...mirrorPromises]);
       logger.debug(`checkVersion via ${best.source} -> ${best.version}`);
+      void this.persistSnapshot(best);
       return best;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -445,11 +413,94 @@ class UpdateService {
     }
   }
 
+  /**
+   * 从多个候选里选出「版本最高且信息最可信」的结果。
+   *
+   * v2.8.1 的改动：
+   *  - 全部源并发，**GitHub API 明确给出更高版本时立即返回**（它的 assetName /
+   *    assetSize / 更新说明最准确，早退不会影响下载正确性）；
+   *  - 其余情况等所有源到齐再比，避免「先返回的镜像版本旧」导致误判已是最新；
+   *  - 同版本时优先 GitHub API，其次保留先到的（页面信息更完整）。
+   */
+  private pickBest(candidates: Array<Promise<VersionInfo>>): Promise<VersionInfo> {
+    return new Promise((resolve, reject) => {
+      if (candidates.length === 0) {
+        reject(new Error("没有可用的版本检查源"));
+        return;
+      }
+      let best: VersionInfo | null = null;
+      let remaining = candidates.length;
+      let finished = false;
+      const current = this.getCurrentVersion();
+
+      const finish = () => {
+        if (finished) return;
+        finished = true;
+        if (best) resolve(best);
+        else reject(new Error("所有版本源均不可用"));
+      };
+
+      candidates.forEach((promise) => {
+        promise
+          .then((info) => {
+            remaining -= 1;
+            const cmp = best ? this.compareVersions(info.version, best.version) : 1;
+            const better =
+              !best ||
+              cmp > 0 ||
+              (cmp === 0 && best.source !== "github-api" && info.source === "github-api");
+            if (better) best = info;
+
+            if (
+              !finished &&
+              best &&
+              best.source === "github-api" &&
+              this.compareVersions(best.version, current) > 0
+            ) {
+              finish();
+              return;
+            }
+            if (remaining === 0) finish();
+          })
+          .catch(() => {
+            remaining -= 1;
+            if (remaining === 0) finish();
+          });
+      });
+    });
+  }
+
+  /** 把最近一次成功检查写入本地，供离线时展示 */
+  private async persistSnapshot(info: VersionInfo): Promise<void> {
+    try {
+      await AsyncStorage.setItem(LAST_INFO_KEY, JSON.stringify({ ...info, checkedAt: Date.now() }));
+    } catch {
+      /* 存储失败不影响检查结果 */
+    }
+  }
+
+  /**
+   * 读取上次成功检查的快照。
+   * 用于「本次检查失败」时仍能告诉用户「上次检查到 vX.Y.Z」，
+   * 而不是只给一句「检查失败」。
+   */
+  async getCachedVersionInfo(): Promise<(VersionInfo & { checkedAt: number }) | null> {
+    try {
+      const raw = await AsyncStorage.getItem(LAST_INFO_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as VersionInfo & { checkedAt?: number };
+      if (!parsed?.version) return null;
+      return { ...parsed, checkedAt: Number(parsed.checkedAt) || 0 };
+    } catch {
+      return null;
+    }
+  }
+
   /** 兼容 "v2.1.0"、"release-2.1.0" 等 tag 写法 */
   private normalizeVersion(raw: string): string {
     const match = String(raw ?? "")
       .replace(/^v/i, "")
-      .match(/\d+\.\d+\.\d+/);
+      .match(/\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?/);
     return match ? match[0] : "";
   }
 
@@ -656,23 +707,30 @@ class UpdateService {
     if (!opened) throw new Error("无法打开浏览器，请手动访问 GitHub Release 页面");
   }
 
-  /** 版本比对，兼容 "v2.1.0"、"2.1.0-beta.1" 等写法 */
+  /**
+   * 版本比对，兼容 "v2.1.0"、"2.1.0-beta.1" 等写法。
+   *
+   * v2.8.1：预发布版本低于同号正式版（2.8.1-beta < 2.8.1），
+   * 避免灰度包被当成正式版而「永远有更新」。
+   */
   compareVersions(v1: string, v2: string): number {
-    const parse = (value: string) =>
-      String(value ?? "")
-        .replace(/^v/i, "")
-        .split(/[-+]/)[0]
-        .split(".")
-        .map((part) => parseInt(part, 10) || 0);
-    const p1 = parse(v1);
-    const p2 = parse(v2);
-    for (let i = 0; i < Math.max(p1.length, p2.length); i++) {
-      const n1 = p1[i] ?? 0;
-      const n2 = p2[i] ?? 0;
+    const split = (value: string) => {
+      const cleaned = String(value ?? "").replace(/^v/i, "");
+      const [core, pre] = cleaned.split(/[-+]/, 2);
+      return { parts: core.split(".").map((part) => parseInt(part, 10) || 0), pre: pre ?? "" };
+    };
+    const a = split(v1);
+    const b = split(v2);
+    for (let i = 0; i < Math.max(a.parts.length, b.parts.length); i++) {
+      const n1 = a.parts[i] ?? 0;
+      const n2 = b.parts[i] ?? 0;
       if (n1 > n2) return 1;
       if (n1 < n2) return -1;
     }
-    return 0;
+    if (a.pre === b.pre) return 0;
+    if (!a.pre) return 1; // 正式版 > 预发布
+    if (!b.pre) return -1;
+    return a.pre > b.pre ? 1 : -1;
   }
 
   getCurrentVersion(): string {

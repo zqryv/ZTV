@@ -34,7 +34,17 @@ function loadTs(rel) {
   mod.filename = file;
   mod.paths = Module._nodeModulePaths(path.dirname(file));
   const originalRequire = mod.require.bind(mod);
-  mod.require = (id) => (id.startsWith("@/") ? loadTs(id.slice(2) + ".ts") : originalRequire(id));
+  mod.require = (id) => {
+    if (id.startsWith("@/")) return loadTs(id.slice(2) + ".ts");
+    // 相对引用也走 TS 加载器（服务层之间会互相 import）
+    if (id.startsWith("./") || id.startsWith("../")) {
+      const target = path.resolve(path.dirname(file), id);
+      const rel = path.relative(root, target).replace(/\\/g, "/");
+      if (fs.existsSync(target + ".ts")) return loadTs(rel + ".ts");
+      if (fs.existsSync(path.join(target, "index.ts"))) return loadTs(rel + "/index.ts");
+    }
+    return originalRequire(id);
+  };
   mod._compile(out, file);
   return mod.exports;
 }
@@ -67,7 +77,7 @@ check("搜索框走系统 / 遥控器自带键盘",
   has("modules/search/SearchScreen.tsx", "textInputRef.current?.focus()") &&
   has("modules/search/SearchScreen.tsx", "onSubmitEditing"));
 check("音乐封面尺寸取自标尺", has("modules/music/MusicScreen.tsx", "const coverSize = metrics.coverSize"));
-check("右栏曲目网格与精选歌单", has("modules/music/MusicScreen.tsx", "gridColumns") && has("modules/music/MusicScreen.tsx", "精选歌单"));
+check("右栏曲目网格与精选榜单", has("modules/music/MusicScreen.tsx", "gridColumns") && has("modules/music/MusicScreen.tsx", "精选榜单"));
 check("搜索页 TOP5 与猜你想搜", has("modules/search/SearchScreen.tsx", "HOT_TOP_ITEMS.slice(0, 5)") && has("modules/search/SearchScreen.tsx", "猜你想搜"));
 check("收音机电视单列 / 桌面双列", has("modules/radio/RadioScreen.tsx", "isTVLike ? 1 : isWide ? 2 : 1"));
 
@@ -82,7 +92,8 @@ check("底部/Tab 导航同步更名", has("components/MobileBottomNavigation.ts
 check("PWA 与 HTML 元信息同步", has("public/manifest.json", "在线音乐") && has("app/+html.tsx", "在线音乐"));
 
 // ── 3. 更新链路 ───────────────────────────────────────────────────────────
-check("版本源并发竞速", has("services/updateService.ts", "firstFulfilled") &&
+// v2.8.1：竞速策略从「先到先得 + 汇总失败」改为 pickBest（可信源早退 + 取最高版本）
+check("版本源并发竞速", has("services/updateService.ts", "pickBest") &&
   has("services/updateService.ts", "raceVersionInfo"));
 check("镜像地址修正为 /main/package.json", has("constants/UpdateConfig.ts", "/main/package.json?t=${Date.now()}"));
 check("时间戳在请求时生成", has("constants/UpdateConfig.ts", "getVersionMirrorUrls()") &&
@@ -127,8 +138,16 @@ check("跳过按构建指纹记忆", has("stores/updateStore.ts", "NOTIFIED_BUIL
 check("发布链路内置指纹", has(".github/workflows/release.yml", "writeBuildInfo.js") &&
   has(".github/workflows/pages.yml", "writeBuildInfo.js") &&
   has("scripts/preparePages.js", "build-info.json"));
-check("在线音源并发检索", has("services/onlineMusic.ts", "Promise.all(requests)") &&
+check("在线音源并发检索", has("services/musicApi.ts", "searchAcrossProviders") &&
   has("services/onlineMusic.ts", "firstValid"));
+// v2.8.1：自动更新不再只在冷启动判断一次，补上常驻定时器与回前台补检
+check("自动更新常驻定时与回前台补检",
+  has("stores/updateStore.ts", "startAutoUpdateLoop") &&
+  has("stores/updateStore.ts", "AppState.addEventListener") &&
+  has("app/_layout.tsx", "startAutoUpdateLoop"));
+check("检查失败回落到上次成功快照",
+  has("services/updateService.ts", "getCachedVersionInfo") &&
+  has("stores/updateStore.ts", "lastKnownVersion"));
 
 // ── 4. 音源覆盖与功能保留 ─────────────────────────────────────────────────
 const library = loadTs("constants/AudioLibrary.ts");
@@ -140,9 +159,11 @@ check("音乐地区含中国大陆/中国台湾/美国",
   REQUIRED_REGIONS.every((r) => library.MUSIC_COUNTRIES.includes(r)), library.MUSIC_COUNTRIES.join("/"));
 check("电台地区含中国大陆/中国台湾/美国",
   REQUIRED_REGIONS.every((r) => library.RADIO_COUNTRIES.includes(r)), library.RADIO_COUNTRIES.join("/"));
-check("地区检索码包含新标签",
-  REQUIRED_REGIONS.every((r) => !!service.RADIO_COUNTRY_CODES[r] && !!service.ITUNES_COUNTRY_CODES[r]));
-check("旧地区标签保持兼容", !!service.RADIO_COUNTRY_CODES["中国"] && !!service.ITUNES_COUNTRY_CODES["欧美"]);
+// v2.8.1：音乐检索维度从「地区」改为「曲库」，地区码只保留电台目录使用
+check("在线曲库覆盖网易云 / 酷我 / QQ / JOOX",
+  ["netease", "kuwo", "tencent", "joox"].every((id) =>
+    loadTs("services/musicApi.ts").MUSIC_PROVIDERS.some((p) => p.id === id)));
+check("电台地区检索码保持兼容", !!service.RADIO_COUNTRY_CODES["中国"] && !!service.RADIO_COUNTRY_CODES["欧美"]);
 
 check("内置曲目 / 电台 / 直播源均已清空",
   library.BUILTIN_TRACKS.length === 0 && library.BUILTIN_RADIO_STATIONS.length === 0 &&
@@ -152,8 +173,8 @@ check("收音机保留失焦停止与资源释放", has("modules/radio/RadioScre
   has("modules/radio/RadioScreen.tsx", "audioPlayer.stop()"));
 check("收音机保留自定义电台与遥控器", has("modules/radio/RadioScreen.tsx", "addCustomStation") &&
   has("modules/radio/RadioScreen.tsx", "useSafeTVEventHandler"));
-check("在线音乐保留失焦停止与三级降级", has("modules/music/MusicScreen.tsx", "useFocusEffect") &&
-  has("modules/music/MusicScreen.tsx", "fetchMusicChannels") && has("modules/music/MusicScreen.tsx", "browseMusicByGenre"));
+check("在线音乐保留失焦停止与取流链路", has("modules/music/MusicScreen.tsx", "useFocusEffect") &&
+  has("modules/music/MusicScreen.tsx", "preparePlayback") && has("modules/music/MusicScreen.tsx", "loadMusicCore"));
 // 不依赖 `={true}` 这种写法细节：`editable` 与 `editable={true}` 等价，
 // 断言要检查的是「有没有打开这三个能力」，不是代码风格。
 const hasFlag = (rel, flag) =>
@@ -187,7 +208,18 @@ check("模块化路由薄壳", ["app/search.tsx", "app/music.tsx", "app/radio.ts
   has(f, "export default Screen") && has(f, "@/modules/")));
 check("在线音乐核心与离线缓存框架保留",
   has("modules/music/MusicScreen.tsx", "loadMusicCore") &&
-  has("modules/radio/RadioScreen.tsx", "cacheProgram"));
+  has("modules/radio/RadioScreen.tsx", "loadOnlineStations"));
+// v2.8.1 新增：搜索客户端聚合 / 音乐取流解析 / 电台进页面自动加载
+check("搜索改为客户端多源聚合",
+  has("services/searchAggregator.ts", "searchAllSources") &&
+  has("services/searchAggregator.ts", "onPartial") &&
+  has("modules/search/SearchScreen.tsx", "searchAllSources"));
+check("音乐播放前解析取流地址",
+  has("services/musicApi.ts", "resolveStream") &&
+  has("modules/music/musicCore.ts", "preparePlayback"));
+check("电台进页面自动加载并可重试",
+  has("modules/radio/RadioScreen.tsx", "bootstrappedRef") &&
+  has("modules/radio/RadioScreen.tsx", "重试"));
 check("国内/海外双通道更新",
   has("constants/UpdateConfig.ts", "DOMESTIC_VERSION_MIRRORS") &&
   has("constants/UpdateConfig.ts", "OVERSEAS_VERSION_MIRRORS") &&

@@ -4,7 +4,18 @@
 
 ## ✨ ZTV 功能
 
-### 当前版本变更（v2.8.1 联想电视兼容 / 鸿蒙转 APP 模式）
+### 当前版本变更（v2.8.1 搜索 / 在线音乐 / 广播三模块重构，同版本覆盖）
+
+版本号仍为 **2.8.1**，替换的是实现本身。三个「不能用」的功能这次按根因重做，不是补丁。
+
+- **先说根因**：三处故障都不在播放器。搜索只有后端一次聚合、无超时无取消无排序；音乐只有 iTunes 试听（中国区恒 0 结果）与电台流，**根本没有完整曲目**；收音机要求手动点刷新，且把 `http://` 与 `m3u8` 流全过滤掉。因此重写的是数据层，界面层跟着改。
+- **搜索（参考 LibreTV / OrionTV / LunaTV）**：新增 `services/searchAggregator.ts`，改为**客户端逐源并发**——源列表缓存 10 分钟、并发上限 6、单源 8s 超时、`onPartial` 增量回调边搜边渲染、`AbortController` 取消上一次请求（消除「连点两次出旧结果」的竞态）、按标题/副标题相关度打分去重。界面新增**源级状态条**（成功 / 空 / 超时 / 失败）与「重试 N 个失败源」，并保留首字母检索、热搜 TOP5、A–Z 索引与搜索历史（本地 10 条）。`services/api.ts` 的 `searchVideo` 增加 `exact` 参数，不再因为「标题不完全等于关键词」把带副标题的结果丢掉。
+- **在线音乐（参考 Solara 的取流与降级思路，自行实现）**：新增 `services/musicApi.ts`（Meting 协议：检索 / 取流 / 歌词 / 封面 / 榜单）与 `services/musicNative.ts`（**原生直连兜底**：聚合接口 429 / 521 时改走网易云、酷我 Web 接口）。取流按 `999 → 320 → 192 → 128` 降级，仍失败则用「歌名 + 歌手」跨库换源，最后才报「暂无可播放地址」。**检索阶段不取流、播放前才解析**（`preparePlayback`），所以点歌能立刻响，而不是 30 条结果各等一个来回。界面重做为五板块（推荐 / 搜索 / 榜单 / 收藏 / 最近）+ 左栏 hero 播放器（封面取色氛围、可点进度条 seek、五键控制、时间轴歌词高亮）+ 右栏曲目网格与精选榜单；新增音质档位、收藏与最近收听持久化。
+- **广播**：进页面**自动加载**（失败自动重试一次），不再依赖手动刷新；流地址清洗改为保留 `http://` 与 `m3u8`、只排除 `.pls/.asx`，并按码率与 https 优先级排序、同名去重；调谐器界面由 `positionMs` 驱动波形与刻度高亮，新增台名搜索、收藏、最近收听、睡眠定时（0/15/30/60 分钟，带倒计时）与失败重试按钮；恢复「仅离线」筛选与预缓存（点播型音源可缓存到本地，命中缓存后断网也能听）。
+- **自动更新**：版本候选改为**收齐响应后按优先级取第一个带 `buildId` 的**（不再「谁快用谁」，避免 jsDelivr 边缘缓存滞后漏更新）；`pickBest()` 在 GitHub API 明确更高版本时提前返回，否则取最高版本；新增 `startAutoUpdateLoop()` 常驻定时 + 回前台补检（电视常年不关机的场景原本再也不会检查）；检查失败时回落上次成功快照，离线也能看到版本信息；版本比较支持 `2.8.1-beta < 2.8.1`。
+- **验证**：`tsc --noEmit` 0 错误；Jest **13 suites / 183 tests**；`verifyRefactor` **56/56**、`verifyModules` **45/45**、`verifyLargeScreenMatrix` **248/248**、`verifyHarmonyApp` **43/43**、`verifyAudioSources` **14/14**（真实网络：检索、榜单、取流均返回可播地址）。
+
+### v2.8.1 联想电视兼容 / 鸿蒙转 APP 模式
 
 本次三项改动，都有一条必须说清的前提在下面。
 
@@ -176,8 +187,11 @@
 | `stores/homeStore.ts`、`app/index.tsx` | 首页分类置末 TV / MUSIC，追加音乐播放、收音机入口并跳转 |
 | `app/live.tsx` | 按入口加载对应源、遥控器交互、空状态引导页 |
 | `app/search.tsx`、`utils/pinyin.ts`、`constants/HotSearch.ts` | 首字母检索、热搜影视榜、A–Z 索引与点击快搜 |
-| `app/music.tsx`、`app/radio.tsx`、`constants/AudioLibrary.ts` | 音乐播放页（在线搜索/风格分国）、收音机页（在线电台/分国）、内置曲库/电台 |
-| `services/onlineMusic.ts` | iTunes 在线音乐搜索 + radio-browser 在线电台（带超时与镜像容错） |
+| `app/music.tsx`、`app/radio.tsx`、`constants/AudioLibrary.ts` | 音乐播放页（在线搜索/风格分国）、收音机页（在线电台/分国）、曲库与电台类型定义 |
+| `services/musicApi.ts` | 在线音乐数据层：Meting 协议多曲库检索 / 取流（码率降级 + 跨库换源）/ 歌词 / 封面 / 榜单 |
+| `services/musicNative.ts` | 原生直连兜底：聚合接口 429 / 停机时改走网易云、酷我 Web 接口，保证仍能出歌 |
+| `services/onlineMusic.ts` | 曲库聚合（检索 / 榜单 / 风格）与 radio-browser 在线电台（多镜像竞速、流地址清洗） |
+| `services/searchAggregator.ts` | 客户端多源聚合搜索：并发上限、单源超时、增量回调、取消与相关度排序 |
 | `services/audioPlayer.ts`、`stores/audioStore.ts` | 基于 `expo-av` 的播放服务与歌单/电台状态、自定义音源与在线结果持久化；播放超时、备用地址回退、停止释放资源 |
 | `hooks/useAudioLifecycle.ts`、`app/_layout.tsx` | 应用退后台 / 硬件返回 / Web 隐藏时停止播放并释放音频会话 |
 | `app/music.tsx`、`app/radio.tsx` | 按 Ardot 设计稿重排界面：沉浸式正在播放（光晕 / 大封面 / 五键 / 四工具）与调谐器焦点卡（FM 频率 / 波形 / 分类胶囊 / 电台卡片），功能与数据接口保持不变 |

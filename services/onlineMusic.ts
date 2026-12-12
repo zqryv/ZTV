@@ -1,68 +1,50 @@
 /**
- * 在线音乐 / 在线电台服务。
+ * 在线音乐 / 在线电台服务（v2.8.1 重写）。
  *
- * 参考 any-listen、MusicFree 的「多音源聚合 + 故障转移」思路：
- * - 音乐源 A：iTunes Search API（免费、无密钥、CORS *），提供可直连的 30~90s 试听；
- *   中国区商店当前恒返回 0 结果，因此按 地区 → 备用地区 依次回退；
- * - 音乐源 B：radio-browser.info 的 24h 音乐电台（连续 MP3 流），
- *   Apple 服务不可达时仍能浏览并播放真实音乐；
- * - 电台：radio-browser 多镜像 + 只取 MP3 + hidebroken，失败时由页面用内置电台兜底。
+ * 2.8.0 的问题：音乐页只有一个「试听」音源（iTunes Preview，30~90 秒，
+ * 中国区商店恒空）和一个「电台流」音源，没有任何可播完整歌曲的通道，
+ * 因此无论播放器怎么写，用户听到的都不是「一首歌」。
  *
- * 所有请求带超时（AbortController）；纯数据转换层，不依赖任何 store。
+ * 本版把两条数据链路彻底分开：
+ *   - 音乐：交给 `services/musicApi.ts` 的多曲库聚合（网易云 / 酷我 / QQ / JOOX…），
+ *     支持完整曲目、多码率、歌词、封面、榜单；
+ *   - 电台：保留 radio-browser 目录（免费、无密钥），但重写选台逻辑：
+ *     多镜像并发 + 只保留可直连流 + 按码率/稳定性排序 + 同名去重。
+ *
+ * 所有请求带超时；纯数据转换层，不依赖任何 store。
  */
 
 import { MusicTrack, RadioStation } from "@/constants/AudioLibrary";
+import {
+  MusicProvider,
+  fetchPlaylist,
+  searchAcrossProviders,
+  searchSongs,
+} from "@/services/musicApi";
 
 /**
- * iTunes 检索地区码映射。
- * 说明：台湾是中国的组成部分，界面统一使用「中国台湾」地区标签；
- * 下面的 TW / CN / US 等只是第三方目录的检索参数，不具备国家含义。
- * 末尾保留「中国 / 欧美」别名，兼容旧版本保存的筛选值与自定义音源。
+ * 风格 → 检索关键词。
+ * 音乐聚合接口按「关键词」检索，没有 genre 维度，因此用代表性子类词代替，
+ * 比直接传「流行」命中率更高。
  */
-export const ITUNES_COUNTRY_CODES: Record<string, string> = {
-  中国大陆: "cn",
-  中国台湾: "tw",
-  美国: "us",
-  欧洲: "gb",
-  日本: "jp",
-  韩国: "kr",
-  中国: "cn",
-  欧美: "us",
-};
-
-/**
- * iTunes 地区回退链（并发查询后合并去重）。
- * 实测：country=cn 商店对任何关键词都返回 0（Apple Music 中国区不可用），
- * 而华语歌曲多收录在 jp / us / tw 商店；因此中国大陆优先查 jp 再查 us。
- */
-export const getCountryCandidates = (countryLabel: string): string[] => {
-  const chains: Record<string, string[]> = {
-    中国大陆: ["jp", "us", "cn"],
-    中国台湾: ["tw", "jp", "us"],
-    美国: ["us", "gb"],
-    欧洲: ["gb", "de", "us"],
-    日本: ["jp", "us"],
-    韩国: ["kr", "us", "jp"],
-    全部: ["us", "jp", "kr"],
-    中国: ["jp", "us", "cn"],
-    欧美: ["us", "gb"],
-  };
-  const primary = ITUNES_COUNTRY_CODES[countryLabel];
-  const chain = chains[countryLabel] ?? (primary ? [primary, "us"] : ["us", "jp"]);
-  return Array.from(new Set([primary, ...chain].filter((c): c is string => !!c)));
-};
-
-/** 风格 → iTunes 搜索关键词 */
 export const GENRE_SEARCH_TERMS: Record<string, string> = {
-  流行: "pop",
-  摇滚: "rock",
-  电子: "electronic",
-  古典: "classical",
-  爵士: "jazz",
-  轻音乐: "instrumental",
-  民谣: "folk",
-  说唱: "hip hop",
+  流行: "流行 热歌",
+  摇滚: "摇滚",
+  电子: "电子",
+  古典: "古典",
+  爵士: "爵士",
+  轻音乐: "轻音乐 纯音乐",
+  民谣: "民谣",
+  说唱: "说唱",
 };
+
+/** 音乐榜单（网易云官方榜，id 来自公开歌单） */
+export const MUSIC_CHARTS = [
+  { id: "3778678", name: "热歌榜", description: "当下最热" },
+  { id: "3779629", name: "新歌榜", description: "新歌速递" },
+  { id: "19723756", name: "飙升榜", description: "上升最快" },
+  { id: "2884035", name: "原创榜", description: "独立原创" },
+] as const;
 
 /** radio-browser 地区检索码（ISO 地区码，仅用于目录过滤；台湾为中国的地区） */
 export const RADIO_COUNTRY_CODES: Record<string, string> = {
@@ -99,92 +81,94 @@ const fetchJson = async <T,>(url: string, timeoutMs = DEFAULT_TIMEOUT): Promise<
   try {
     const response = await fetch(url, {
       signal: controller.signal as any,
-      headers: { Accept: "application/json", "User-Agent": "ZTV/2.2 (open-source radio client)" },
+      headers: { Accept: "application/json", "User-Agent": "ZTV/2.8 (open-source media client)" },
     });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    return (await response.json()) as T;
+    // 先取文本再解析：部分镜像会把 JSON 标成 text/html，
+    // 直接 response.json() 会抛「Unexpected token <」，这里给出更可读的错误。
+    const raw = await response.text();
+    try {
+      return JSON.parse(raw) as T;
+    } catch {
+      throw new Error("上游返回了非 JSON 内容");
+    }
   } finally {
     clearTimeout(timer);
   }
 };
 
-/** 只允许 https 且来自 Apple 音频域名的试听地址，避免混合内容与非音频链接 */
-export const normalizePreviewUrl = (raw?: string): string | null => {
-  if (!raw) return null;
-  let url = raw.trim().replace(/^http:\/\//i, "https://");
-  if (!/^https:\/\//i.test(url)) return null;
+/**
+ * 检索歌曲（多曲库聚合）。
+ *
+ * @param keyword 歌名 / 歌手 / 专辑
+ * @param provider 指定曲库；"all" 表示并发查询前四个曲库
+ * @param limit 数量
+ */
+export const searchLatestMusic = async (
+  keyword: string,
+  provider: MusicProvider | "all" = "all",
+  limit = 30,
+): Promise<MusicTrack[]> => {
+  const term = keyword.trim();
+  if (!term) return [];
+  if (provider === "all") return searchAcrossProviders(term, undefined, limit);
+  return searchSongs(term, provider, limit, 1);
+};
+
+/**
+ * 按风格浏览。
+ *
+ * 风格没有直接映射，先用风格关键词检索；结果为空时退回榜单，
+ * 保证「点了风格一定看得到东西」，而不是空白页。
+ */
+export const browseMusicByGenre = async (
+  genre: string,
+  limit = 30,
+  provider: MusicProvider | "all" = "all",
+): Promise<MusicTrack[]> => {
+  if (genre === "全部" || !genre) {
+    return fetchPlaylist(MUSIC_CHARTS[0].id, limit, 0);
+  }
+  const keyword = GENRE_SEARCH_TERMS[genre] || genre;
   try {
-    const parsed = new URL(url);
-    if (!/(^|\.)itunes\.apple\.com$|\.mzstatic\.com$|\.apple\.com$/.test(parsed.hostname)) return null;
-    return url;
+    const results = await searchLatestMusic(keyword, provider, limit);
+    if (results.length > 0) return results;
   } catch {
-    return null;
+    /* 关键词检索失败时用榜单兜底 */
   }
+  return fetchPlaylist(MUSIC_CHARTS[0].id, limit, 0);
 };
 
-const ACCENT_PALETTE = ["#00E6A8", "#7C8CFF", "#FFB86B", "#4FC3F7", "#C792EA", "#F48FB1", "#66BB6A"];
+/** 加载指定榜单 */
+export const loadChart = async (chartId: string, limit = 30): Promise<MusicTrack[]> =>
+  fetchPlaylist(chartId, limit, 0);
 
-interface ITunesResult {
-  trackId?: number;
-  trackName?: string;
-  artistName?: string;
-  collectionName?: string;
-  previewUrl?: string;
-  artworkUrl100?: string;
-  primaryGenreName?: string;
-  releaseDate?: string;
-  trackTimeMillis?: number;
+// ── 在线电台（radio-browser） ───────────────────────────────────────────────
+
+interface RadioBrowserStation {
+  stationuuid?: string;
+  name?: string;
+  url_resolved?: string;
+  url?: string;
+  country?: string;
+  countrycode?: string;
+  tags?: string;
+  codec?: string;
+  bitrate?: number;
+  favicon?: string;
+  votes?: number;
+  clickcount?: number;
 }
 
-interface ITunesResponse {
-  resultCount?: number;
-  results?: ITunesResult[];
-}
+/** 多镜像并发竞速，任一节点返回有效结果即可 */
+const RADIO_HOSTS = [
+  "de1.api.radio-browser.info",
+  "fi1.api.radio-browser.info",
+  "at1.api.radio-browser.info",
+  "nl1.api.radio-browser.info",
+];
 
-/** 把 iTunes 条目映射为 MusicTrack（仅保留有可播放试听地址的条目） */
-export const mapITunesTrack = (
-  r: ITunesResult,
-  index: number,
-  countryLabel: string
-): MusicTrack | null => {
-  const url = normalizePreviewUrl(r.previewUrl);
-  if (!url || !r.trackName) return null;
-  const year = r.releaseDate ? r.releaseDate.slice(0, 4) : undefined;
-  return {
-    id: `itunes-${r.trackId ?? `${Date.now()}-${index}`}`,
-    title: r.trackName,
-    artist: r.artistName || "未知艺术家",
-    album: r.collectionName,
-    url,
-    cover: r.artworkUrl100?.replace("100x100bb", "300x300bb"),
-    accent: ACCENT_PALETTE[index % ACCENT_PALETTE.length],
-    genre: r.primaryGenreName || undefined,
-    country: countryLabel === "全部" ? undefined : countryLabel,
-    year,
-    source: "iTunes 在线试听",
-    durationLabel: "试听",
-    lyrics: ["—— 在线试听（iTunes Preview，约 30~90 秒）", `${r.trackName} · ${r.artistName}`],
-  };
-};
-
-/** 按 id 去重，合并多地区结果 */
-const dedupeTracks = (items: MusicTrack[], limit: number): MusicTrack[] => {
-  const seen = new Set<string>();
-  const out: MusicTrack[] = [];
-  for (const item of items) {
-    if (seen.has(item.id)) continue;
-    seen.add(item.id);
-    out.push(item);
-    if (out.length >= limit) break;
-  }
-  return out;
-};
-
-/** 新歌优先：按发行年份倒序，无年份的排后面 */
-const sortByRelease = (items: MusicTrack[]): MusicTrack[] =>
-  [...items].sort((a, b) => (b.year || "").localeCompare(a.year || ""));
-
-/** 首个返回有效结果的 Promise（其余请求在后台自然结束，不阻塞界面） */
+/** 首个返回有效结果的 Promise（其余请求自然结束，不阻塞界面） */
 const firstValid = <T>(promises: Array<Promise<T | null>>): Promise<T | null> =>
   new Promise((resolve) => {
     if (promises.length === 0) {
@@ -209,85 +193,12 @@ const firstValid = <T>(promises: Array<Promise<T | null>>): Promise<T | null> =>
     });
   });
 
-/**
- * 并发查询多个地区商店后合并去重（v2.3.0）。
- * 旧实现为串行：cn 超时 12s → jp 12s → us 12s，最坏 36s 才出结果；
- * 并发后总耗时等于最慢的那个请求，且中国区仍自动回退到 jp / us。
- */
-const searchRegions = async (term: string, countryLabel: string, limit: number): Promise<MusicTrack[]> => {
-  let lastError: any = null;
-  const requests = getCountryCandidates(countryLabel).map(async (country) => {
-    const params = new URLSearchParams({
-      term,
-      entity: "song",
-      limit: String(Math.min(Math.max(limit, 1), 100)),
-      country,
-    });
-    try {
-      const data = await fetchJson<ITunesResponse>(`https://itunes.apple.com/search?${params.toString()}`);
-      return (data.results || [])
-        .map((r, i) => mapITunesTrack(r, i, countryLabel))
-        .filter((t): t is MusicTrack => !!t);
-    } catch (e) {
-      lastError = e;
-      return [] as MusicTrack[];
-    }
-  });
-  const batches = await Promise.all(requests);
-  const collected = batches.reduce<MusicTrack[]>((all, batch) => all.concat(batch), []);
-  if (collected.length === 0 && lastError) throw lastError;
-  return dedupeTracks(collected, limit);
-};
-
-/**
- * 搜索最新音乐（iTunes，多地区自动回退）。
- * @param keyword 搜索关键词（歌名 / 歌手，中英文均可）
- * @param countryLabel 国家/地区中文名
- * @param limit 返回数量
- */
-export const searchLatestMusic = async (
-  keyword: string,
-  countryLabel = "全部",
-  limit = 30
-): Promise<MusicTrack[]> => {
-  const term = keyword.trim();
-  if (!term) return [];
-  return searchRegions(term, countryLabel, limit);
-};
-
-/** 按音乐风格 + 国家浏览最新音乐（按发行年份倒序） */
-export const browseMusicByGenre = async (
-  genre: string,
-  countryLabel = "全部",
-  limit = 30
-): Promise<MusicTrack[]> => {
-  const keyword = GENRE_SEARCH_TERMS[genre] || "new music";
-  const results = await searchRegions(keyword, countryLabel, limit);
-  return sortByRelease(results);
-};
-
-interface RadioBrowserStation {
-  stationuuid?: string;
-  name?: string;
-  url_resolved?: string;
-  url?: string;
-  country?: string;
-  countrycode?: string;
-  tags?: string;
-  codec?: string;
-  bitrate?: number;
-  favicon?: string;
-}
-
-/** 多镜像并发竞速，任一节点返回有效结果即可（旧实现串行 3×12s 最坏 36s） */
-const RADIO_HOSTS = ["de1.api.radio-browser.info", "fi1.api.radio-browser.info", "at1.api.radio-browser.info"];
-
 const queryRadioBrowser = async (params: URLSearchParams, limit: number): Promise<RadioBrowserStation[]> => {
   const attempts = RADIO_HOSTS.map(async (host) => {
     try {
       const data = await fetchJson<RadioBrowserStation[]>(
         `https://${host}/json/stations/search?${params.toString()}`,
-        DEFAULT_TIMEOUT
+        DEFAULT_TIMEOUT,
       );
       return Array.isArray(data) && data.length > 0 ? data.slice(0, limit * 2) : null;
     } catch {
@@ -299,13 +210,23 @@ const queryRadioBrowser = async (params: URLSearchParams, limit: number): Promis
   return result;
 };
 
-/** 只保留可直连的 https 流，排除 HLS（Web 端无 hls.js 时不可播） */
+/**
+ * 流地址清洗。
+ *
+ * 旧实现只接受 https 且排除 m3u8，结果大量可用电台被过滤掉，
+ * 用户看到的是「加载不到电台」。现在：
+ *   - http 流保留（App 已开启 usesCleartextTraffic），但 https 优先；
+ *   - m3u8 保留：expo-av 在 Android 上原生支持 HLS；
+ *   - 只排除 .pls / .asx 这类播放列表文件（不是音频流）。
+ */
 const safeStreamUrl = (raw?: string): string | null => {
   const url = (raw || "").trim();
-  if (!/^https:\/\//i.test(url)) return null;
-  if (/\.m3u8?(\?|$)/i.test(url) || /\.pls(\?|$)/i.test(url)) return null;
+  if (!/^https?:\/\//i.test(url)) return null;
+  if (/\.(pls|asx|ram)(\?|$)/i.test(url)) return null;
   return url;
 };
+
+const ACCENT_PALETTE = ["#00E6A8", "#7C8CFF", "#FFB86B", "#4FC3F7", "#C792EA", "#F48FB1", "#66BB6A"];
 
 const mapRadioStation = (s: RadioBrowserStation, index: number, countryLabel: string): RadioStation | null => {
   const url = safeStreamUrl(s.url_resolved || s.url);
@@ -317,7 +238,10 @@ const mapRadioStation = (s: RadioBrowserStation, index: number, countryLabel: st
     name,
     category: firstTag || "在线",
     country: countryLabel === "全部" ? undefined : countryLabel,
-    description: `${s.codec || "在线"}${s.bitrate ? ` ${s.bitrate}k` : ""} · ${(s.tags || "网络电台").split(",").slice(0, 2).join(" / ")}`,
+    description: `${s.codec || "在线"}${s.bitrate ? ` ${s.bitrate}k` : ""} · ${(s.tags || "网络电台")
+      .split(",")
+      .slice(0, 2)
+      .join(" / ")}`,
     url,
     accent: ACCENT_PALETTE[index % ACCENT_PALETTE.length],
     codec: s.codec || undefined,
@@ -331,7 +255,7 @@ const mapMusicChannel = (s: RadioBrowserStation, index: number, countryLabel: st
   const name = (s.name || "").trim();
   if (!url || !name) return null;
   const firstTag = (s.tags || "").split(",")[0]?.trim();
-  const favicon = /^https:\/\//i.test(s.favicon || "") ? s.favicon : undefined;
+  const favicon = /^https?:\/\//i.test(s.favicon || "") ? s.favicon : undefined;
   return {
     id: `channel-${s.stationuuid || `${Date.now()}-${index}`}`,
     title: name,
@@ -345,8 +269,31 @@ const mapMusicChannel = (s: RadioBrowserStation, index: number, countryLabel: st
     source: "radio-browser 音乐电台",
     durationLabel: "LIVE",
     isLive: true,
-    lyrics: ["—— 连续音乐直播流", "点击即可收听，退出页面会自动停止"],
   };
+};
+
+const dedupeTracks = (items: MusicTrack[], limit: number): MusicTrack[] => {
+  const seen = new Set<string>();
+  const out: MusicTrack[] = [];
+  for (const item of items) {
+    if (seen.has(item.id)) continue;
+    seen.add(item.id);
+    out.push(item);
+    if (out.length >= limit) break;
+  }
+  return out;
+};
+
+/** 稳定的流质量分：https > http，码率越高越好，HLS 视为可用 */
+const streamScore = (s: RadioBrowserStation): number => {
+  const url = s.url_resolved || s.url || "";
+  let score = 0;
+  if (/^https:\/\//i.test(url)) score += 40;
+  if (/\.m3u8/i.test(url)) score += 8; // HLS 更稳定，但元数据少
+  score += Math.min(32, Math.round((s.bitrate || 0) / 8));
+  score += Math.min(12, Math.round((s.votes || 0) / 500));
+  if (/mp3/i.test(s.codec || "")) score += 6;
+  return score;
 };
 
 /**
@@ -357,14 +304,13 @@ export const fetchMusicChannels = async (
   countryLabel = "全部",
   genre = "全部",
   limit = 30,
-  keyword = ""
+  keyword = "",
 ): Promise<MusicTrack[]> => {
   const params = new URLSearchParams({
     limit: String(Math.min(Math.max(limit, 1), 100)),
     order: "clickcount",
     reverse: "true",
     hidebroken: "true",
-    codec: "MP3",
   });
   const code = RADIO_COUNTRY_CODES[countryLabel];
   if (code) params.set("countrycode", code);
@@ -377,23 +323,26 @@ export const fetchMusicChannels = async (
   const q = kw.toLowerCase();
   const results = raw
     .filter((s) => !q || (s.name || "").toLowerCase().includes(q))
+    .sort((a, b) => streamScore(b) - streamScore(a))
     .map((s, i) => mapMusicChannel(s, i, countryLabel))
     .filter((t): t is MusicTrack => !!t);
   return dedupeTracks(results, limit);
 };
 
-/** 按国家 / 分类加载在线电台（收音机页） */
+/**
+ * 按国家 / 分类加载在线电台（收音机页）。
+ * v2.8.1：不再强制 codec=MP3（大量 AAC/HLS 电台因此被过滤），改为取回后按质量排序。
+ */
 export const loadOnlineStations = async (
   countryLabel = "全部",
   category = "全部",
-  limit = 40
+  limit = 40,
 ): Promise<RadioStation[]> => {
   const params = new URLSearchParams({
-    limit: String(Math.min(Math.max(limit, 1), 100)),
+    limit: String(Math.min(Math.max(limit * 2, 40), 100)),
     order: "clickcount",
     reverse: "true",
     hidebroken: "true",
-    codec: "MP3",
   });
   const code = RADIO_COUNTRY_CODES[countryLabel];
   if (code) params.set("countrycode", code);
@@ -401,13 +350,18 @@ export const loadOnlineStations = async (
   if (tag) params.set("tag", tag);
 
   const raw = await queryRadioBrowser(params, limit);
-  const stations = raw
+  const sorted = [...raw].sort((a, b) => streamScore(b) - streamScore(a));
+  const stations = sorted
     .map((s, i) => mapRadioStation(s, i, countryLabel))
     .filter((s): s is RadioStation => !!s);
-  stations.sort((a, b) => {
-    const aMp3 = /MP3/i.test(a.codec || "") ? 0 : 1;
-    const bMp3 = /MP3/i.test(b.codec || "") ? 0 : 1;
-    return aMp3 - bMp3;
+
+  // 同名电台只保留质量最高的一条（在线目录里有大量转播副本）
+  const seen = new Set<string>();
+  const unique = stations.filter((station) => {
+    const key = station.name.toLowerCase().replace(/\s+/g, "");
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
   });
-  return stations.slice(0, limit);
+  return unique.slice(0, limit);
 };
