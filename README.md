@@ -25,6 +25,7 @@
   - **状态展示**：当前版本 / 本机构建指纹 / 当前设备 / 远端版本与构建 / 构建时间 / 安装包名 / 上次检查时间 / 本次检查结果，一行一项；检查中、失败、有更新、已最新四种状态互斥，不会出现「正在检查… 已是最新版本」这种同屏矛盾文案。
   - **TV 焦点**：面板全部走 `FocusablePressable`（旧实现是裸 `StyledButton` + `Platform.isTV` 手写描边，遥控器聚焦无明确高亮，与搜索 / 音乐 / 收音机三页的焦点规则不一致）。
 - **验证**：`tsc --noEmit` 0 错误；Jest **22 suites / 298 tests**（搜索重建新增 `normalize` / `group` / `aggregator` / `history` / `searchE2E` / `SearchScreen.render` 共 84 项）；`verifyRefactor` **64/64**、`verifyModules` **45/45**、`verifyLargeScreenMatrix` **248/248**、`verifyHarmonyApp` **43/43**、`verifyAudioSources` **14/14**（真实网络：检索、榜单、取流均返回可播地址）。
+- **发版一致性**：Release `v2.8.1` 七个平台资产已在同一提交 `4cf46cf` 上重新产出；`android-tv.apk` 与 `android.apk` 内 `assets/index.android.bundle` 的 buildId 均为 **`56c5c8447c724578`**，与 Pages 的 `build-info.json` 完全一致，包内可检索到 `searchAllSources` / `retryFailedSources` / `groupResults` / `normalizeTitle` / `loadHistory` 全部新模块符号 —— 即「网页版、电视版、手机版」跑的是同一份搜索实现。
 
 ### v2.8.1 联想电视兼容 / 鸿蒙转 APP 模式
 
