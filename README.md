@@ -24,8 +24,12 @@
   - **开关**：`updateStore` 新增 `autoCheckEnabled` + `setAutoCheckEnabled()`，落 AsyncStorage（`update_auto_check_enabled`）；**关闭后定时器与回前台补检都不再发请求**，打开即按「已超过间隔则立即补检」补一次，不用等满 12 小时。常量 `AUTO_CHECK` 降级为「未存过偏好时的缺省值」。
   - **状态展示**：当前版本 / 本机构建指纹 / 当前设备 / 远端版本与构建 / 构建时间 / 安装包名 / 上次检查时间 / 本次检查结果，一行一项；检查中、失败、有更新、已最新四种状态互斥，不会出现「正在检查… 已是最新版本」这种同屏矛盾文案。
   - **TV 焦点**：面板全部走 `FocusablePressable`（旧实现是裸 `StyledButton` + `Platform.isTV` 手写描边，遥控器聚焦无明确高亮，与搜索 / 音乐 / 收音机三页的焦点规则不一致）。
-- **验证**：`tsc --noEmit` 0 错误；Jest **22 suites / 298 tests**（搜索重建新增 `normalize` / `group` / `aggregator` / `history` / `searchE2E` / `SearchScreen.render` 共 84 项）；`verifyRefactor` **64/64**、`verifyModules` **45/45**、`verifyLargeScreenMatrix` **248/248**、`verifyHarmonyApp` **43/43**、`verifyAudioSources` **14/14**（真实网络：检索、榜单、取流均返回可播地址）。
-- **发版一致性**：Release `v2.8.1` 七个平台资产已在同一提交 `4cf46cf` 上重新产出；`android-tv.apk` 与 `android.apk` 内 `assets/index.android.bundle` 的 buildId 均为 **`56c5c8447c724578`**，与 Pages 的 `build-info.json` 完全一致，包内可检索到 `searchAllSources` / `retryFailedSources` / `groupResults` / `normalizeTitle` / `loadHistory` 全部新模块符号 —— 即「网页版、电视版、手机版」跑的是同一份搜索实现。
+- **搜索二次重建（界面版本 `SEARCH-UI-R2`）**：用户反馈「装了新版但界面还是旧的」。查下来是**更新链路**的问题，不是搜索代码没写：Release 资产在同版本号下被覆盖，资产名与下载地址都不变，而下载器用资产名当本地文件名，于是上一轮下载的旧 APK 体积达标后被直接复用 —— 点了更新，装的还是旧包。本轮同时修两处：
+  - **界面**：按音乐 / 广播页范式重排（渐变徽章页头 + 副标题 + 右侧操作），页头「v2.8.1 重建版」徽章点开可见**界面版本与构建指纹前 8 位**，装到新版后一眼可自查；新增分类筛选（全部 / 电影 / 剧集 / 综艺 / 动漫）、排序（相关度 / 年份 / 来源数）、源状态灯与加载进度条；宽屏左右分栏、窄屏单列，全部可点元素走 `FocusablePressable`。
+  - **更新判定**：本机无构建指纹的旧包，版本相同但远端有新指纹时也判为有更新（`isUpdateAvailable` 旧实现在此直接短路，导致这批用户永远收不到内容更新）；远端版本更低时不提示降级。
+  - **杜绝跨构建复用**：本地文件名编入 buildId（`getLocalAssetName`），分块目录随之隔离；`findExistingAsset` 改为按期望体积**精确校验**（容差 1KB），不再「体积达标就算完整」。
+- **验证**：`tsc --noEmit` 0 错误；Jest **24 suites / 317 tests**（新增 `updateNoBuildId` / `existingAsset` 与搜索界面新增用例）；eslint 0 error 0 warning；`verifyRefactor` **64/64**、`verifyModules` **45/45**、`verifyLargeScreenMatrix` **248/248**、`verifyHarmonyApp` **43/43**、`verifyAudioSources` **14/14**。
+- **发版一致性**：本轮构建指纹 **`3ba9e939df871310`**（上一版 `56c5c8447c724578`），Pages `build-info.json` 已对齐；网页 bundle 中可直接检索到新界面标识 `SEARCH-UI-R2` 与新指纹 —— 即「装到的是新包」这件事可由用户自行核对，不再依赖版本号（版本号始终 2.8.1）。
 
 ### v2.8.1 联想电视兼容 / 鸿蒙转 APP 模式
 
