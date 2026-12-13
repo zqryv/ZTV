@@ -397,7 +397,6 @@ class UpdateService {
       void this.persistSnapshot(best);
       return best;
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
       logger.error("checkVersion failed", error);
       // 归类后再抛：界面拿到的是「用户能照做」的提示，而不是一堆 URL 报错
       const failure = classifyUpdateFailure(error, "check");
@@ -422,7 +421,7 @@ class UpdateService {
    *  - 其余情况等所有源到齐再比，避免「先返回的镜像版本旧」导致误判已是最新；
    *  - 同版本时优先 GitHub API，其次保留先到的（页面信息更完整）。
    */
-  private pickBest(candidates: Array<Promise<VersionInfo>>): Promise<VersionInfo> {
+  private pickBest(candidates: Promise<VersionInfo>[]): Promise<VersionInfo> {
     return new Promise((resolve, reject) => {
       if (candidates.length === 0) {
         reject(new Error("没有可用的版本检查源"));
@@ -584,8 +583,10 @@ class UpdateService {
     const regionUrls = await getReleaseAssetUrls(directUrl).catch(() => [] as string[]);
     const urls = Array.from(new Set([...regionUrls, ...baseUrls]));
 
-    // 已完整下载过的安装包直接复用，避免重复消耗流量
-    const existingBytes = await findExistingAsset(fileUri);
+    // 已完整下载过的安装包直接复用，避免重复消耗流量。
+    // 必须带上期望体积：Release 同版本覆盖后，旧包体积往往只差几百 KB，
+    // 只按「大于下限」判断会把旧包当成新包，用户装完看不到任何改动。
+    const existingBytes = await findExistingAsset(fileUri, undefined, this.expectedAssetBytes);
     if (existingBytes > 0) {
       onProgress?.(100);
       return fileUri;
@@ -747,11 +748,16 @@ class UpdateService {
    *
    * 判定顺序：
    *  1) 远端版本号更高 → 有更新（常规发版）；
-   *  2) 版本号相同、但远端 buildId 与本机不同 → 有更新（版本号未变但源码/数据已改）；
-   *  3) 其余情况 → 无更新。
+   *  2) 远端版本号更低 → 无更新（远端是旧包，不提示降级）；
+   *  3) 版本号相同：
+   *     a. 远端有指纹、本机没有 → 有更新。本机是**不带构建指纹的老包**，
+   *        无法自证与远端新构建一致；若仍按「缺指纹就不提示」处理，
+   *        这批用户永远收不到「版本号不变但内容变了」的更新 —— 本次修复点。
+   *     b. 两侧都有指纹且不同 → 有更新（版本号未变但源码/数据已改）；
+   *     c. 远端无指纹 → 无更新（退回版本号比较，避免误报）。
    *
-   * 本机没有 buildId（旧版本安装包）时只走第 1 条，行为与历史版本一致，
-   * 不会误报「永远有更新」。
+   * 去重由 store 的 notifiedBuildId 负责：同一构建只自动弹一次，
+   * 所以这里判定「老包有更新」不会造成每次启动都骚扰用户。
    */
   isUpdateAvailable(remoteVersion: string, remoteBuildId = ""): boolean {
     if (!remoteVersion) return false;
@@ -759,11 +765,35 @@ class UpdateService {
     if (cmp > 0) return true;
     if (cmp < 0) return false;
 
-    const localBuildId = getLocalBuildId();
+    const localBuildId = String(getLocalBuildId() ?? "").trim();
     const remote = String(remoteBuildId ?? "").trim();
-    // 任何一侧缺失指纹都不做比对，避免旧包被反复提示更新
-    if (!localBuildId || !remote) return false;
+    if (!remote) return false;
+    if (!localBuildId) return true;
     return localBuildId !== remote;
+  }
+
+  /**
+   * 生成**按构建指纹区分**的本地安装包文件名。
+   *
+   * 这是「装了新版本却还是旧界面」的根因修复：
+   * Release 资产在同版本号下会被覆盖，资产名（`ZTV-v2.8.1-android-tv.apk`）
+   * 和下载地址都不变。旧实现直接拿资产名当本地文件名，于是上一轮下载的
+   * 旧 APK 仍在磁盘上且体积达标，下载器 `findExistingAsset` 判定「已下载完」
+   * 直接复用 —— 用户点了更新，装的却是旧包，自然看不到任何改动。
+   *
+   * 把 buildId 编进文件名后，不同构建落到不同文件，旧包不再被误复用；
+   * 分块目录也随文件名隔离，续传不会串到旧构建的分块上。
+   * 无指纹时退回原资产名（兼容旧调用方与无法解析清单的场景）。
+   */
+  getLocalAssetName(assetName: string, buildId = ""): string {
+    const safe = String(assetName || "").replace(/[^a-zA-Z0-9._-]/g, "_") || "ZTV-update.apk";
+    const tag = String(buildId ?? "").trim().slice(0, 12);
+    if (!tag) return safe;
+    const dot = safe.lastIndexOf(".");
+    // 中点之前没有内容（如 ".apk"）时按无扩展名处理，避免生成 -tag.apk 丢名字
+    const stem = dot > 0 ? safe.slice(0, dot) : safe;
+    const ext = dot > 0 ? safe.slice(dot) : "";
+    return `${stem}-${tag}${ext}`;
   }
 
   // ── v2.8.0：模块级独立更新已整体移除 ─────────────────────────────────

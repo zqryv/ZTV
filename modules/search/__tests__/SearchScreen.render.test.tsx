@@ -140,6 +140,12 @@ jest.mock("@/stores/settingsStore", () => ({
   useSettingsStore: () => ({ remoteInputEnabled: true }),
 }));
 
+// ── 构建指纹：页头版本徽章自证「装到的是新版」 ────────────────────────────
+jest.mock("@/constants/BuildInfo", () => ({
+  LOCAL_BUILD_INFO: { buildId: "56c5c8447c724578", version: "2.8.1", builtAt: "" },
+  getLocalBuildId: () => "56c5c8447c724578",
+}));
+
 // 必须在 mock 之后引入
 // eslint-disable-next-line import/first
 import SearchScreen from "../SearchScreen";
@@ -549,5 +555,89 @@ describe("搜索界面", () => {
 
     expect(textOf(tree)).toContain("最近搜索");
     expect(textOf(tree)).toContain("繁花");
+  });
+
+  // ── 本版新增：可自查「装到的是新版」+ 分类筛选 / 排序 / 源状态 ──────────
+  it("页头版本徽章点开可见界面版本与构建指纹（确认生效）", async () => {
+    const tree = await renderScreen();
+    const chip = findByLabel(tree, "查看界面版本与构建指纹");
+
+    expect(chip).toBeTruthy();
+    await act(async () => {
+      chip.props.onPress();
+    });
+
+    const all = textOf(tree);
+    expect(all).toContain("SEARCH-UI-R2");
+    expect(all).toContain("构建指纹 56c5c844");
+  });
+
+  it("有结果时出现分类筛选与排序切换，排序可改结果顺序", async () => {
+    mockSearchAllSources.mockResolvedValue({
+      groups: [
+        // 聚合层顺序：旧片相关度更高（90）排第一，但年份更老
+        group({ key: "旧片|2001", title: "旧片", year: "2001", className: "电影", score: 90 }),
+        group({ key: "新片|2024", title: "新片", year: "2024", className: "剧集", score: 80 }),
+      ],
+      sources: [],
+      done: 1,
+      total: 1,
+      fallback: false,
+    });
+
+    const tree = await renderScreen();
+    await act(async () => {
+      findByLabel(tree, "搜索关键词").props.onChangeText("测试排序");
+    });
+    await act(async () => {
+      findByLabel(tree, "搜索关键词").props.onSubmitEditing();
+    });
+    await act(async () => {});
+
+    // 默认按相关度：保持聚合层顺序，旧片(90) 在前
+    const before = textOf(tree);
+    expect(before.indexOf("旧片")).toBeLessThan(before.indexOf("新片"));
+
+    // 切到按年份排序：新片(2024) 应反过来排到前面
+    const sortByYear = findByLabel(tree, "按年份排序");
+    expect(sortByYear).toBeTruthy();
+    await act(async () => {
+      sortByYear.props.onPress();
+    });
+    const byYear = textOf(tree);
+    expect(byYear.indexOf("新片")).toBeLessThan(byYear.indexOf("旧片"));
+
+    // 分类筛选：选「电影」后只剩旧片
+    await act(async () => {
+      findByLabel(tree, "筛选 电影").props.onPress();
+    });
+    const filtered = textOf(tree);
+    expect(filtered).toContain("旧片");
+    expect(filtered).not.toContain("新片");
+  });
+
+  it("源状态概览随各源状态渲染，失败源给出重试入口", async () => {
+    mockSearchAllSources.mockResolvedValue({
+      groups: [group()],
+      sources: [
+        { key: "ok", name: "源A", status: "ok", count: 1, ms: 50 },
+        { key: "bad", name: "源B", status: "timeout", count: 0, ms: 8000 },
+      ],
+      done: 2,
+      total: 2,
+      fallback: false,
+    });
+
+    const tree = await renderScreen();
+    await act(async () => {
+      findByLabel(tree, "搜索关键词").props.onChangeText("庆余年");
+    });
+    await act(async () => {
+      findByLabel(tree, "搜索关键词").props.onSubmitEditing();
+    });
+    await act(async () => {});
+
+    expect(findByLabel(tree, "源状态概览")).toBeTruthy();
+    expect(textOf(tree)).toContain("重试 1 个失败源");
   });
 });

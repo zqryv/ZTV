@@ -92,4 +92,39 @@ describe("isUpdateAvailable（版本号 + 构建指纹双重判定）", () => {
     // 即使指纹相同，版本号更高也必须提示更新
     expect(updateService.isUpdateAvailable(bumpPatch(current), "local1111")).toBe(true);
   });
+
+  it("远端版本更低时即使指纹不同也不提示降级", () => {
+    expect(updateService.isUpdateAvailable(lowerVersion(current), "remote999")).toBe(false);
+  });
+});
+
+describe("getLocalAssetName（同版本覆盖发布时避免复用旧包）", () => {
+  it("带指纹时把指纹编进文件名，扩展名保留", () => {
+    const name = updateService.getLocalAssetName(
+      "ZTV-v2.8.1-android-tv.apk",
+      "56c5c8447c724578",
+    );
+    expect(name).toBe("ZTV-v2.8.1-android-tv-56c5c8447c72.apk");
+  });
+
+  it("不同构建落到不同文件名", () => {
+    const a = updateService.getLocalAssetName("ZTV-v2.8.1-android.apk", "aaaa1111bbbb2222");
+    const b = updateService.getLocalAssetName("ZTV-v2.8.1-android.apk", "cccc3333dddd4444");
+    expect(a).not.toBe(b);
+  });
+
+  it("无指纹时退回原资产名，兼容旧调用方", () => {
+    expect(updateService.getLocalAssetName("ZTV-v2.8.1-android.apk", "")).toBe(
+      "ZTV-v2.8.1-android.apk",
+    );
+    expect(updateService.getLocalAssetName("ZTV-v2.8.1-android.apk")).toBe(
+      "ZTV-v2.8.1-android.apk",
+    );
+  });
+
+  it("文件名中的非法字符被替换，避免落到系统路径外", () => {
+    const name = updateService.getLocalAssetName("../evil name.apk", "abc123");
+    expect(name).not.toContain("/");
+    expect(name).not.toContain(" ");
+  });
 });

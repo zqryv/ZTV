@@ -1,31 +1,34 @@
 /**
- * 搜索页（v2.8.1 重建 · 从零重写）。
+ * 搜索页（v2.8.1 · 第二次重建，界面版本 SEARCH-UI-R2）。
  *
- * ── 这次是「删除重做」而不是「修补」 ──────────────────────────────────────
- * 旧搜索的两个根本问题都不在请求层，而在**信息组织**：
- *   1) 结果平铺：十几个源各返回同一部片，界面上就是十几张重复海报，
- *      用户真正想要的那部被挤到第二屏之外；
- *   2) 探索信息挤在结果上面：热搜 / 历史 / 建议 / 源状态堆成一条长页面，
- *      遥控器焦点要穿过七八个区域才能落到结果上。
+ * ── 为什么要再重建一次 ────────────────────────────────────────────────────
+ * 上一轮的数据层（types / normalize / group / aggregator / history）是对的，
+ * 保留不动；问题出在两处：
+ *   1) 界面与音乐 / 广播页的范式不一致——那两页用「渐变徽章 + 标题 + 副标题
+ *      + 头部操作」，搜索页却是一个裸标题，用户看起来像没换过；
+ *   2) 用户装到的其实常常是**旧包**：更新下载按 assetName 作本地文件名，
+ *      Release 资产被同版本覆盖后 URL / 文件名都不变，下载器看到旧文件体积
+ *      达标就直接复用。修好更新链路（services/updateService.ts）后，新版才
+ *      真正能装到设备上。
  *
- * 因此这次连数据层一起换掉（旧的 searchAggregator 已删），
- * 新结构见 modules/search/{types,normalize,group,aggregator,history}.ts。
+ * 因此这一版做了两件可被用户直接验证的事：
+ *   - 页头右上角显示「版本徽章」，点开能看到界面版本与构建指纹前 8 位；
+ *     装到新版后一眼就能确认，不用猜「到底生效没有」。
+ *   - 界面整体按音乐 / 广播页的范式重排，并补上分类筛选、排序、源状态条。
  *
- * ── 界面结构（对齐音乐 / 广播页的既有范式） ──────────────────────────────
- *   页头：标题 + 「多源聚合 · 按剧合并」状态摘要
- *   窄屏（手机 / 电视竖屏）：输入条 → 探索面板 → 结果区，单列自上而下
- *   宽屏（电视 / 桌面 / 横屏平板）：左栏「探索」+ 右栏「结果」两栏
+ * ── 界面结构 ──────────────────────────────────────────────────────────────
+ *   页头：渐变徽章 + 标题「搜索」+ 副标题 + 版本徽章（可点开看构建指纹）
+ *   窄屏：搜索台 → 分类/排序 → 探索面板 → 结果区，单列自上而下
+ *   宽屏：左栏「探索」（搜索台 / 猜你想搜 TOP5 / 最近搜索 / 匹配 / A-Z）
+ *         + 右栏「结果」（筛选排序 / 源状态条 / 卡片网格）
  *
- * 左栏（探索）：猜你想搜 TOP5 / 最近搜索 / 匹配影片 / 榜单索引
- * 右栏（结果）：源状态条 + 一部片一张卡（角标「N 源」）
- *
- * ── 交互约定 ────────────────────────────────────────────────────────────
- *  - 输入：系统 / 遥控器自带键盘。整个输入框是一个焦点单元，按 OK 显式
- *    `focus()` 到 TextInput —— TV 端唤出输入法的唯一可靠路径。
+ * ── 交互约定（与音乐 / 广播页一致）───────────────────────────────────────
+ *  - 所有可点元素走 FocusablePressable，遥控器聚焦有统一高亮环。
+ *  - 输入走系统 / 遥控器自带键盘；整块输入框可聚焦，按 OK 显式 focus()。
  *  - 首字母：打「QYN」等于打「庆余年」（复用 utils/pinyin 的查表）。
  *  - 点卡片：单源直接进详情；多源先展开源列表，选哪个源用哪个源进详情。
- *  - 返回键：先收起来源列表 → 再收键盘 → 最后才退页。
- *  - 边搜边出：每个源返回就刷新结果，用户看着「2 部 → 15 部」，不是干等。
+ *  - 返回键：先收起版本卡 → 再收来源列表 → 再收键盘 → 最后才退页。
+ *  - 边搜边出：每个源返回就刷新结果，同时取消上一轮在途请求，避免乱序覆盖。
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -41,9 +44,12 @@ import {
 } from "react-native";
 import { useRouter } from "expo-router";
 import {
+  ArrowDownUp,
+  Check,
   CornerDownLeft,
   Flame,
   History,
+  Info,
   Layers,
   Play,
   QrCode,
@@ -64,6 +70,7 @@ import { RemoteControlModal } from "@/components/RemoteControlModal";
 
 import { api } from "@/services/api";
 import { Colors } from "@/constants/Colors";
+import { LOCAL_BUILD_INFO } from "@/constants/BuildInfo";
 import { HOT_LETTERS, HOT_SEARCH_ITEMS, HOT_TOP_ITEMS } from "@/constants/HotSearch";
 import { useCompactLayout, CompactMetrics } from "@/utils/DesignTokens";
 import { getCommonResponsiveStyles } from "@/utils/ResponsiveStyles";
@@ -82,9 +89,35 @@ import { clearHistory, loadHistory, pushHistory, saveHistory } from "./history";
 
 const logger = Logger.withTag("SearchScreen");
 
+/** 界面版本：装到新版后可在页头版本徽章里直接看到，用于自查是否生效 */
+const SEARCH_UI_VERSION = "SEARCH-UI-R2";
 const LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ".split("");
 /** 超长关键词会拖慢采集源，前端先截断 */
 const MAX_KEYWORD_LENGTH = 40;
+
+/** 分类筛选项。className 来自各源，用词不统一，匹配时走宽松规则 */
+const CLASS_FILTERS = ["全部", "电影", "剧集", "综艺", "动漫"] as const;
+type ClassFilter = (typeof CLASS_FILTERS)[number];
+type SortBy = "relevance" | "year" | "sources";
+
+/** 各源的 class_name 写法差异很大，这里做宽松归类，宁可多算一类也不漏 */
+const classMatches = (raw: string, filter: ClassFilter): boolean => {
+  if (filter === "全部") return true;
+  const text = String(raw ?? "");
+  if (!text) return false;
+  switch (filter) {
+    case "电影":
+      return /电影|影片|movie|film|单片/i.test(text);
+    case "剧集":
+      return /剧|电视|series|tv|连续/i.test(text);
+    case "综艺":
+      return /综艺|娱乐|variety|秀/i.test(text);
+    case "动漫":
+      return /动漫|动画|anime|cartoon|二次元/i.test(text);
+    default:
+      return true;
+  }
+};
 
 export default function SearchScreen() {
   const router = useRouter();
@@ -110,6 +143,11 @@ export default function SearchScreen() {
   const [inputFocused, setInputFocused] = useState(false);
   /** 已展开源列表的剧（key），null 表示都收起 */
   const [expandedKey, setExpandedKey] = useState<string | null>(null);
+  /** 分类筛选 / 排序：本版新增，让结果多时也能快速收窄 */
+  const [classFilter, setClassFilter] = useState<ClassFilter>("全部");
+  const [sortBy, setSortBy] = useState<SortBy>("relevance");
+  /** 版本徽章点开后展示构建指纹，供用户确认装到的是新版 */
+  const [versionOpen, setVersionOpen] = useState(false);
 
   const inputRef = useRef<TextInput>(null);
   /** 在途检索的取消器：换关键词 / 离开页面都要 abort */
@@ -135,13 +173,13 @@ export default function SearchScreen() {
     await clearHistory();
   }, []);
 
-  // ── 卸载时取消在途请求，避免结果写回已卸载组件 ──────────────────────────
+  /** 卸载时取消在途请求，避免结果写回已卸载组件 */
   useEffect(() => () => abortRef.current?.abort(), []);
 
   /**
    * 执行搜索。
-   * 每次搜索先 abort 上一轮 —— 这是旧版最隐蔽的 bug：
-   * 连打两次关键词时，先发的请求若后返回会把新结果覆盖掉。
+   * 每次搜索先 abort 上一轮 —— 连打两次关键词时，先发的请求若后返回
+   * 会把新结果覆盖掉，这是必须防住的乱序问题。
    */
   const runSearch = useCallback(
     async (raw?: string) => {
@@ -173,6 +211,8 @@ export default function SearchScreen() {
       setSearchedTerm(term);
       setExpandedKey(null);
       setActiveLetter(null);
+      setClassFilter("全部");
+      setVersionOpen(false);
       void remember(term);
 
       try {
@@ -226,6 +266,7 @@ export default function SearchScreen() {
     setSearchedTerm("");
     setExpandedKey(null);
     setActiveLetter(null);
+    setClassFilter("全部");
   }, []);
 
   /** 只补失败 / 超时的源，不动已看到的结果 */
@@ -238,7 +279,6 @@ export default function SearchScreen() {
       if (items.length > 0) {
         setGroups((prev) => mergeIntoGroups(prev, items, searchedTerm));
       }
-      // 用重试结果替换对应源的状态，其余源保持原样
       setSources((prev) =>
         prev.map((state) => recovered.find((item) => item.key === state.key) ?? state),
       );
@@ -254,7 +294,11 @@ export default function SearchScreen() {
   const onTVEvent = useCallback(
     (event: any) => {
       if (event?.eventType !== "back") return;
-      // 返回键分段消费：先收展开的源，再收键盘，最后才退页
+      // 返回键分段消费：版本卡 → 展开的源 → 键盘 → 退页
+      if (versionOpen) {
+        setVersionOpen(false);
+        return;
+      }
       if (expandedKey) {
         setExpandedKey(null);
         return;
@@ -266,7 +310,7 @@ export default function SearchScreen() {
       }
       router.back();
     },
-    [expandedKey, inputFocused, router],
+    [expandedKey, inputFocused, router, versionOpen],
   );
   useSafeTVEventHandler(onTVEvent);
 
@@ -330,6 +374,24 @@ export default function SearchScreen() {
   );
   const okCount = useMemo(() => sources.filter((s) => s.status === "ok").length, [sources]);
 
+  /** 分类筛选 + 排序：本版新增。默认相关度，保持聚合层给出的原始顺序 */
+  const visibleGroups = useMemo(() => {
+    const filtered = classFilter === "全部"
+      ? groups
+      : groups.filter((g) => classMatches(g.className, classFilter));
+    if (sortBy === "relevance") return filtered;
+    return [...filtered].sort((a, b) => {
+      if (sortBy === "year") {
+        const ay = parseInt(String(a.year ?? "").slice(0, 4), 10) || 0;
+        const by = parseInt(String(b.year ?? "").slice(0, 4), 10) || 0;
+        if (ay !== by) return by - ay;
+      } else {
+        if (a.sourceCount !== b.sourceCount) return b.sourceCount - a.sourceCount;
+      }
+      return b.score - a.score;
+    });
+  }, [groups, classFilter, sortBy]);
+
   /** 匹配建议：按片名或首字母匹配热搜词条 */
   const suggestions = useMemo(() => {
     const q = keyword.trim();
@@ -349,8 +411,49 @@ export default function SearchScreen() {
   );
 
   const formLabel = DeviceUtils.getFormLabel(deviceForm ?? DeviceUtils.getDeviceForm());
+  const buildShort = (LOCAL_BUILD_INFO.buildId || "").slice(0, 8) || "未知";
 
-  // ── 输入条 ──────────────────────────────────────────────────────────────
+  // ── 页头：渐变徽章 + 标题 + 副标题 + 版本徽章（对齐音乐 / 广播页范式）───
+  const pageHeader = (
+    <View style={dyn.pageHeader}>
+      <View style={dyn.pageTitleRow}>
+        <View style={dyn.badge}>
+          <Search size={metrics.body + 4} color={Colors.brand.onAccent} />
+        </View>
+        <View style={dyn.pageTitleText}>
+          <ThemedText style={dyn.pageTitle}>搜索</ThemedText>
+          <ThemedText style={dyn.pageSubtitle} numberOfLines={1}>
+            {`ZTV SEARCH · 多源聚合 · 按剧合并${summary.sources ? ` · ${summary.sources} 源` : ""}`}
+          </ThemedText>
+        </View>
+      </View>
+      <View style={dyn.headerActions}>
+        <FocusablePressable
+          style={[dyn.versionChip, versionOpen && dyn.versionChipOn]}
+          onPress={() => setVersionOpen((v) => !v)}
+          accessibilityLabel="查看界面版本与构建指纹"
+        >
+          <Info size={metrics.caption + 1} color={Colors.brand.accent} />
+          <ThemedText style={dyn.versionChipText}>v2.8.1 重建版</ThemedText>
+        </FocusablePressable>
+      </View>
+    </View>
+  );
+
+  /** 版本详情卡：点页头徽章展开，用户可据此确认装到的是新版 */
+  const versionCard = versionOpen && (
+    <View style={dyn.versionCard}>
+      <View style={dyn.versionCardRow}>
+        <Check size={metrics.caption + 1} color={Colors.brand.accent} />
+        <ThemedText style={dyn.versionCardTitle}>{`界面版本 ${SEARCH_UI_VERSION}`}</ThemedText>
+      </View>
+      <ThemedText style={dyn.versionCardText}>
+        {`构建指纹 ${buildShort} · 本页已按音乐 / 广播页范式重排，新增分类筛选与排序。`}
+      </ThemedText>
+    </View>
+  );
+
+  // ── 输入台 ──────────────────────────────────────────────────────────────
   const searchRow = (
     <View style={dyn.searchRow}>
       <Pressable
@@ -405,6 +508,50 @@ export default function SearchScreen() {
       <FocusablePressable style={dyn.actionButton} onPress={onQrPress} accessibilityLabel="手机扫码输入">
         <QrCode size={metrics.body + 2} color={Colors.text.primary} />
       </FocusablePressable>
+    </View>
+  );
+
+  /** 分类筛选 + 排序条：只在有结果时出现 */
+  const filterBar = hasResults && (
+    <View style={dyn.filterBar}>
+      <View style={dyn.filterRow}>
+        {CLASS_FILTERS.map((item) => (
+          <FocusablePressable
+            key={item}
+            style={[dyn.filterChip, classFilter === item && dyn.filterChipOn]}
+            onPress={() => {
+              setClassFilter(item);
+              setExpandedKey(null);
+            }}
+            accessibilityLabel={`筛选 ${item}`}
+          >
+            <ThemedText style={[dyn.filterChipText, classFilter === item && dyn.filterChipTextOn]}>
+              {item}
+            </ThemedText>
+          </FocusablePressable>
+        ))}
+      </View>
+      <View style={dyn.sortRow}>
+        <ArrowDownUp size={metrics.caption} color={Colors.text.tertiary} />
+        {(
+          [
+            ["relevance", "相关度"],
+            ["year", "年份"],
+            ["sources", "来源数"],
+          ] as const
+        ).map(([key, label]) => (
+          <TouchableOpacity
+            key={key}
+            onPress={() => setSortBy(key)}
+            accessibilityLabel={`按${label}排序`}
+            style={dyn.sortChip}
+          >
+            <ThemedText style={[dyn.sortChipText, sortBy === key && dyn.sortChipTextOn]}>
+              {label}
+            </ThemedText>
+          </TouchableOpacity>
+        ))}
+      </View>
     </View>
   );
 
@@ -529,7 +676,7 @@ export default function SearchScreen() {
     </ScrollView>
   );
 
-  // ── 右栏：源状态条 ──────────────────────────────────────────────────────
+  // ── 右栏：源状态条（本版改为可视化进度 + 分类计数）─────────────────────
   const sourceBar = sources.length > 0 && (
     <View style={dyn.sourceBar}>
       <View style={dyn.sourceSummaryRow}>
@@ -537,11 +684,6 @@ export default function SearchScreen() {
         <ThemedText style={dyn.sourceSummaryText}>
           {`${okCount}/${sources.length} 源有结果 · ${summary.titles} 部`}
         </ThemedText>
-        {phase === "loading" && (
-          <ThemedText style={dyn.sourceProgress}>
-            {progress.total > 0 ? `搜索中 ${progress.done}/${progress.total}` : "搜索中…"}
-          </ThemedText>
-        )}
         {failedCount > 0 && phase !== "loading" && (
           <TouchableOpacity onPress={() => void onRetryFailed()} style={dyn.retryChip} activeOpacity={0.75}>
             <RefreshCw size={11} color={Colors.brand.rating} />
@@ -549,6 +691,25 @@ export default function SearchScreen() {
           </TouchableOpacity>
         )}
       </View>
+      {/* 源状态灯：每个源一个色块，成功 / 空 / 失败一眼可分 */}
+      <View style={dyn.sourceRail} accessibilityLabel="源状态概览">
+        {sources.map((source) => (
+          <View
+            key={source.key}
+            style={[
+              dyn.sourceLight,
+              source.status === "ok" && dyn.sourceLightOk,
+              source.status === "empty" && dyn.sourceLightEmpty,
+              (source.status === "error" || source.status === "timeout") && dyn.sourceLightFail,
+            ]}
+          />
+        ))}
+      </View>
+      {phase === "loading" && progress.total > 0 && (
+        <View style={dyn.progressTrack}>
+          <View style={[dyn.progressFill, { width: `${Math.round((progress.done / progress.total) * 100)}%` }]} />
+        </View>
+      )}
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={dyn.sourceChipRow}>
         {sources.map((source) => (
           <View
@@ -684,10 +845,26 @@ export default function SearchScreen() {
   const renderResultBody = () => {
     // 1) 有结果：边搜边显示，加载中也不清屏
     if (hasResults) {
+      if (visibleGroups.length === 0) {
+        return (
+          <View style={dyn.placeholder}>
+            <Layers size={metrics.body + 12} color={Colors.text.disabled} />
+            <ThemedText style={dyn.placeholderText}>{`「${classFilter}」下暂时没有结果`}</ThemedText>
+            <ThemedText style={dyn.placeholderHint}>切换到「全部」查看其余分类</ThemedText>
+            <StyledButton
+              text="查看全部"
+              variant="ghost"
+              onPress={() => setClassFilter("全部")}
+              style={dyn.retryButton}
+              textStyle={dyn.retryButtonTextAlt}
+            />
+          </View>
+        );
+      }
       return (
         <ScrollView style={dyn.resultScroll} contentContainerStyle={dyn.resultContent} showsVerticalScrollIndicator={false}>
           <View style={isWide ? dyn.cardGrid : undefined}>
-            {groups.map((group, index) => renderCard(group, index))}
+            {visibleGroups.map((group, index) => renderCard(group, index))}
           </View>
         </ScrollView>
       );
@@ -747,38 +924,21 @@ export default function SearchScreen() {
   const rightColumn = (
     <View style={[dyn.rightColumn, isWide && dyn.rightColumnWide]}>
       {resultHeader}
+      {filterBar}
       {sourceBar}
       <View style={dyn.resultPanel}>{renderResultBody()}</View>
     </View>
   );
 
   // ── 页面 ────────────────────────────────────────────────────────────────
-  const subtitle = `多源聚合 · 按剧合并${summary.sources ? ` · ${summary.sources} 个源` : ""}${
-    isTVLike ? " · 遥控器 / 扫码输入" : ""
-  }`;
-
   const body = (
     <ThemedView style={[commonStyles.container, dyn.container]}>
-      <View style={dyn.pageHeader}>
-        <View style={dyn.pageTitleGroup}>
-          <ThemedText style={dyn.pageTitle}>搜索</ThemedText>
-          <ThemedText style={dyn.pageSubtitle} numberOfLines={1}>
-            {subtitle}
-          </ThemedText>
-        </View>
-        {deviceType === "mobile" && (
-          <TouchableOpacity onPress={onQrPress} style={dyn.qrChip} activeOpacity={0.7}>
-            <QrCode size={14} color={Colors.brand.accent} />
-            <ThemedText style={dyn.qrChipText}>扫码输入</ThemedText>
-          </TouchableOpacity>
-        )}
-      </View>
-
+      {pageHeader}
+      {versionCard}
       <View style={[dyn.columns, isWide && dyn.columnsWide]}>
         {leftColumn}
         {rightColumn}
       </View>
-
       <RemoteControlModal />
     </ThemedView>
   );
@@ -835,27 +995,56 @@ const createStyles = (m: CompactMetrics, spacing: number) =>
   StyleSheet.create({
     container: { flex: 1, paddingHorizontal: spacing, paddingTop: spacing },
 
-    // 页头
+    // 页头（与音乐 / 广播页同一范式：渐变徽章 + 标题 + 副标题 + 操作）
     pageHeader: {
       flexDirection: "row",
       alignItems: "center",
       justifyContent: "space-between",
-      gap: m.gapSm,
       marginBottom: m.gapSm,
+      marginTop: m.isTVLike ? m.gap : m.gap / 2,
+      gap: 8,
     },
-    pageTitleGroup: { flexShrink: 1 },
-    pageTitle: { fontSize: m.pageTitle, fontWeight: "700", color: Colors.text.primary },
+    pageTitleRow: { flexDirection: "row", alignItems: "center", gap: 8, flex: 1 },
+    pageTitleText: { flexShrink: 1 },
+    badge: {
+      width: Math.max(Math.round(m.minTouchTarget * 0.8), m.headerHeight - 4),
+      height: Math.max(Math.round(m.minTouchTarget * 0.8), m.headerHeight - 4),
+      borderRadius: m.radiusSm - 2,
+      alignItems: "center",
+      justifyContent: "center",
+      backgroundColor: Colors.brand.accent,
+    },
+    pageTitle: { fontSize: m.pageTitle, fontWeight: "bold", color: Colors.text.primary },
     pageSubtitle: { fontSize: m.caption, color: Colors.text.tertiary, marginTop: 2 },
-    qrChip: {
+    headerActions: { flexDirection: "row", alignItems: "center", gap: 6 },
+    versionChip: {
       flexDirection: "row",
       alignItems: "center",
       gap: 4,
-      paddingHorizontal: 10,
-      paddingVertical: 6,
+      paddingHorizontal: 9,
+      paddingVertical: 5,
       borderRadius: 14,
-      backgroundColor: "rgba(0,230,168,0.12)",
+      backgroundColor: Colors.surface.overlay,
+      borderWidth: 1,
+      borderColor: Colors.surface.border,
     },
-    qrChipText: { fontSize: m.caption, color: Colors.brand.accent },
+    versionChipOn: { borderColor: Colors.brand.accent, backgroundColor: "rgba(0,230,168,0.10)" },
+    versionChipText: { fontSize: m.caption, color: Colors.brand.accent },
+
+    // 版本详情卡：自查「装的是不是新版」
+    versionCard: {
+      paddingHorizontal: 10,
+      paddingVertical: 8,
+      marginBottom: m.gapSm,
+      borderRadius: m.radiusSm,
+      backgroundColor: Colors.surface.raised,
+      borderWidth: 1,
+      borderColor: Colors.brand.accent,
+      gap: 4,
+    },
+    versionCardRow: { flexDirection: "row", alignItems: "center", gap: 6 },
+    versionCardTitle: { fontSize: m.caption + 1, fontWeight: "600", color: Colors.text.primary },
+    versionCardText: { fontSize: m.caption, color: Colors.text.secondary },
 
     // 分栏
     columns: { flex: 1, flexDirection: "column", minHeight: 0, gap: m.gap },
@@ -864,7 +1053,7 @@ const createStyles = (m: CompactMetrics, spacing: number) =>
     leftColumnWide: { width: m.leftWidth, flexShrink: 0, maxHeight: m.contentHeight },
     leftColumnContent: { flexGrow: 1, paddingBottom: spacing, gap: m.gapSm },
 
-    // 输入条
+    // 输入台
     searchRow: { flexDirection: "row", alignItems: "center", gap: m.gapSm },
     inputBox: {
       flex: 1,
@@ -897,6 +1086,25 @@ const createStyles = (m: CompactMetrics, spacing: number) =>
     metaRow: { flexDirection: "row", justifyContent: "space-between", gap: 8, paddingHorizontal: 2 },
     metaText: { fontSize: m.caption, color: Colors.text.disabled, flexShrink: 1 },
     metaHint: { fontSize: m.caption, color: Colors.text.tertiary },
+
+    // 分类 / 排序（本版新增）
+    filterBar: { gap: 6 },
+    filterRow: { flexDirection: "row", flexWrap: "wrap", gap: 5 },
+    filterChip: {
+      paddingHorizontal: 10,
+      paddingVertical: 5,
+      borderRadius: 14,
+      backgroundColor: Colors.surface.raised,
+      borderWidth: 1,
+      borderColor: Colors.surface.border,
+    },
+    filterChipOn: { backgroundColor: Colors.brand.accent, borderColor: Colors.brand.accent },
+    filterChipText: { fontSize: m.caption, color: Colors.text.secondary },
+    filterChipTextOn: { fontSize: m.caption, color: Colors.brand.onAccent, fontWeight: "600" },
+    sortRow: { flexDirection: "row", alignItems: "center", gap: 8 },
+    sortChip: { paddingHorizontal: 4, paddingVertical: 2 },
+    sortChipText: { fontSize: m.caption, color: Colors.text.disabled },
+    sortChipTextOn: { fontSize: m.caption, color: Colors.brand.accent, fontWeight: "600" },
 
     // 探索面板
     panel: {
@@ -980,7 +1188,18 @@ const createStyles = (m: CompactMetrics, spacing: number) =>
     },
     sourceSummaryRow: { flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 6 },
     sourceSummaryText: { fontSize: m.caption, color: Colors.text.secondary },
-    sourceProgress: { fontSize: m.caption, color: Colors.brand.accent },
+    sourceRail: { flexDirection: "row", flexWrap: "wrap", gap: 3 },
+    sourceLight: { width: 14, height: 5, borderRadius: 3, backgroundColor: Colors.text.disabled },
+    sourceLightOk: { backgroundColor: Colors.brand.accent },
+    sourceLightEmpty: { backgroundColor: Colors.text.tertiary },
+    sourceLightFail: { backgroundColor: Colors.brand.live },
+    progressTrack: {
+      height: 4,
+      borderRadius: 2,
+      backgroundColor: Colors.surface.overlay,
+      overflow: "hidden",
+    },
+    progressFill: { height: 4, borderRadius: 2, backgroundColor: Colors.brand.accent },
     retryChip: {
       flexDirection: "row",
       alignItems: "center",

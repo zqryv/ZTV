@@ -194,7 +194,16 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
   },
 
   startDownload: async () => {
-    const { downloadUrl, releasePageUrl, inAppInstall, assetName, remoteVersion, target, assetSize } = get();
+    const {
+      downloadUrl,
+      releasePageUrl,
+      inAppInstall,
+      assetName,
+      remoteVersion,
+      remoteBuildId,
+      target,
+      assetSize,
+    } = get();
 
     // 不支持应用内安装的平台（iOS / macOS / Windows / 鸿蒙 NEXT）直接打开浏览器
     if (!inAppInstall) {
@@ -216,7 +225,15 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
       // 把资产体积交给下载器：分块数、进度百分比与完整性校验都依赖它
       updateService.setExpectedAssetBytes(assetSize);
       set({ downloading: true, cancelled: false, error: null });
-      const fileName = assetName || `ZTV-v${remoteVersion}.apk`;
+      /**
+       * 本地文件名必须带构建指纹。同版本覆盖发布时，资产名与下载地址都不变；
+       * 若文件名只含版本号，上一轮下载的旧 APK 会被当成「已完成」直接复用，
+       * 用户点了更新装的却是旧包 —— 这正是「装了新版界面没变」的根因。
+       */
+      const fileName = updateService.getLocalAssetName(
+        assetName || `ZTV-v${remoteVersion}.apk`,
+        remoteBuildId,
+      );
       const path = await updateService.downloadRelease(
         downloadUrl,
         fileName,

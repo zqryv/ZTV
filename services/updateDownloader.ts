@@ -301,7 +301,6 @@ async function downloadWithRange(
   };
 
   let total = expectedBytes > 0 ? expectedBytes : 0;
-  let lastError: unknown = null;
   const failures: UpdateFailure[] = [];
   /**
    * 已完成分块所属的「源特征」。
@@ -591,7 +590,6 @@ async function downloadWithRange(
       logger.info(`[Download] 完成 ${finalSize} 字节，来源 ${hostOf(url)}`);
       return { uri: toFileUri(targetPath), bytes: finalSize, usedUrl: url };
     } catch (error) {
-      lastError = error;
       failures.push(classifyUpdateFailure(error, "download"));
       logger.warn(
         `[Download] 源 ${urlIndex + 1}/${urls.length} (${hostOf(url)}) 失败：${String(error)}`
@@ -627,7 +625,7 @@ export async function downloadAsset(options: DownloadOptions): Promise<DownloadR
       logger.warn(`[Download] Range 分块失败，尝试单文件兜底：${String(error)}`);
       try {
         return await downloadSingleFile(urls, targetUri, onProgress, expectedBytes, signal);
-      } catch (fallbackError) {
+      } catch {
         // 抛出信息更完整的那个（分块版带 failures 明细）
         throw error;
       }
@@ -705,13 +703,31 @@ export async function cleanupPartial(targetUri: string): Promise<void> {
   await FileSystem.deleteAsync(toFileUri(path), { idempotent: true }).catch(() => undefined);
 }
 
-/** 检查目标位置是否已有完整安装包（体积达标），用于跳过重复下载 */
-export async function findExistingAsset(targetUri: string, minBytes = MIN_ASSET_BYTES): Promise<number> {
+/**
+ * 检查目标位置是否已有完整安装包，用于跳过重复下载。
+ *
+ * 体积校验必须**精确匹配**期望值，而不是「大于下限就算完整」：
+ * Release 资产会被同版本覆盖，旧包与新包体积往往只差几百 KB。
+ * 旧实现只要体积达标就直接复用，加上文件名只含版本号，就会把上一轮的
+ * 旧 APK 当成新包装回去 —— 表现为「更新成功但界面没变」。
+ *
+ * 文件名带上 buildId 是第一道隔离，这里按期望体积精确校验是第二道，
+ * 两者 together 才能杜绝跨构建复用。expectedBytes 为 0（未知）时退回下限判断。
+ */
+export async function findExistingAsset(
+  targetUri: string,
+  minBytes = MIN_ASSET_BYTES,
+  expectedBytes = 0,
+): Promise<number> {
   try {
     const info = await FileSystem.getInfoAsync(targetUri);
-    if (info.exists && Number((info as any)?.size ?? 0) >= minBytes) {
-      return Number((info as any).size ?? 0);
+    const size = Number((info as any)?.size ?? 0);
+    if (!info.exists || size < minBytes) return 0;
+    if (expectedBytes > 0) {
+      // 允许极小误差（文件系统块对齐），但不接受「随便一个够大的旧包」
+      if (Math.abs(size - expectedBytes) > 1024) return 0;
     }
+    return size;
   } catch {
     // ignore
   }
