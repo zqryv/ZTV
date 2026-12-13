@@ -74,7 +74,7 @@ check("自绘屏幕键盘与拼音 IME 已移除",
   !has("modules/search/SearchScreen.tsx", "SearchKeyboard"));
 check("搜索框走系统 / 遥控器自带键盘",
   has("modules/search/SearchScreen.tsx", "showSoftInputOnFocus") &&
-  has("modules/search/SearchScreen.tsx", "textInputRef.current?.focus()") &&
+  has("modules/search/SearchScreen.tsx", "inputRef.current?.focus()") &&
   has("modules/search/SearchScreen.tsx", "onSubmitEditing"));
 check("音乐封面尺寸取自标尺", has("modules/music/MusicScreen.tsx", "const coverSize = metrics.coverSize"));
 check("右栏曲目网格与精选榜单", has("modules/music/MusicScreen.tsx", "gridColumns") && has("modules/music/MusicScreen.tsx", "精选榜单"));
@@ -84,14 +84,17 @@ check("右栏曲目网格与精选榜单", has("modules/music/MusicScreen.tsx", 
 check("搜索页「猜你想搜」TOP5",
   has("modules/search/SearchScreen.tsx", "HOT_TOP_ITEMS.slice(0, 5)") &&
   has("modules/search/SearchScreen.tsx", "猜你想搜"));
-// v2.8.1 搜索重写的关键：结果必须按剧合并，否则十几源刷屏
+// v2.8.1 搜索重建：结果必须按剧合并，否则十几源刷屏。
+// 合并逻辑单独成组（modules/search/group.ts），与归一化/打分解耦；
+// 类型 TitleGroup 在 types.ts，界面只消费合并后的分组。
 check("搜索页按剧合并（一部片一张卡）",
-  has("modules/search/grouping.ts", "groupResults") &&
-  has("modules/search/grouping.ts", "TitleGroup") &&
-  has("modules/search/SearchScreen.tsx", "groupResults") &&
+  has("modules/search/group.ts", "groupResults") &&
+  has("modules/search/group.ts", "sourceCount") &&
+  has("modules/search/types.ts", "TitleGroup") &&
   has("modules/search/SearchScreen.tsx", "sourceCount"));
 check("搜索页分批增量渲染与取消",
-  has("modules/search/SearchScreen.tsx", "onPartial") &&
+  has("modules/search/aggregator.ts", "onPartial") &&
+  has("modules/search/aggregator.ts", "AbortController") &&
   has("modules/search/SearchScreen.tsx", "AbortController"));
 check("收音机电视单列 / 桌面双列", has("modules/radio/RadioScreen.tsx", "isTVLike ? 1 : isWide ? 2 : 1"));
 
@@ -267,10 +270,10 @@ check("模块化路由薄壳", ["app/search.tsx", "app/music.tsx", "app/radio.ts
 check("在线音乐核心与离线缓存框架保留",
   has("modules/music/MusicScreen.tsx", "loadMusicCore") &&
   has("modules/radio/RadioScreen.tsx", "loadOnlineStations"));
-// v2.8.1 新增：搜索客户端聚合 / 音乐取流解析 / 电台进页面自动加载
+// v2.8.1 搜索重建：聚合层随搜索模块一起重做，落在 modules/search/aggregator.ts
 check("搜索改为客户端多源聚合",
-  has("services/searchAggregator.ts", "searchAllSources") &&
-  has("services/searchAggregator.ts", "onPartial") &&
+  has("modules/search/aggregator.ts", "searchAllSources") &&
+  has("modules/search/aggregator.ts", "onPartial") &&
   has("modules/search/SearchScreen.tsx", "searchAllSources"));
 check("音乐播放前解析取流地址",
   has("services/musicApi.ts", "resolveStream") &&

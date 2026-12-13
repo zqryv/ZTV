@@ -71,7 +71,7 @@ const codeOf = (rel) => stripComments(read(rel));
 check("自绘屏幕键盘与拼音 IME 已删除",
   !exists("components/SearchKeyboard.tsx") && !exists("utils/pinyinIme.ts"));
 check("搜索框按 OK 显式 focus 到 TextInput",
-  has("modules/search/SearchScreen.tsx", "textInputRef.current?.focus()") &&
+  has("modules/search/SearchScreen.tsx", "inputRef.current?.focus()") &&
   has("modules/search/SearchScreen.tsx", "showSoftInputOnFocus"));
 check("搜索首字母检索与远程输入保留",
   has("modules/search/SearchScreen.tsx", "matchesInitials") &&

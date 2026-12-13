@@ -165,7 +165,7 @@ check("首项有 TV 初始焦点", has("modules/music/MusicScreen.tsx", "hasTVPr
 check("搜索页左栏输入区按宽度自适应",
   !exists("components/SearchKeyboard.tsx") &&
   has("modules/search/SearchScreen.tsx", "leftColumnWide") &&
-  has("modules/search/SearchScreen.tsx", "textInputRef.current?.focus()"));
+  has("modules/search/SearchScreen.tsx", "inputRef.current?.focus()"));
 check("添加源弹窗保存按钮有焦点态",
   has("modules/radio/RadioScreen.tsx", "modalBtnFocused") &&
   has("modules/music/MusicScreen.tsx", "modalBtnFocused"));

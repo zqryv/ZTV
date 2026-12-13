@@ -9,11 +9,13 @@
 版本号仍为 **2.8.1**，替换的是实现本身。三个「不能用」的功能这次按根因重做，不是补丁。
 
 - **先说根因**：三处故障都不在播放器。搜索只有后端一次聚合、无超时无取消无排序；音乐只有 iTunes 试听（中国区恒 0 结果）与电台流，**根本没有完整曲目**；收音机要求手动点刷新，且把 `http://` 与 `m3u8` 流全过滤掉。因此重写的是数据层，界面层跟着改。
-- **搜索（参考 LibreTV / OrionTV / LunaTV，v2.8.1 二次重写）**：数据层仍是 `services/searchAggregator.ts` 的**客户端逐源并发**（源列表缓存 10 分钟、并发上限 6、单源 8s 超时、`onPartial` 增量回调、`AbortController` 取消上一次请求、按相关度打分去重）。**界面与结果展示本轮推倒重做**，新增 `modules/search/grouping.ts` 做「按剧合并」——这是旧版最难受的地方：多源聚合后同一部剧在十几个源各出现一次，用户看到的是同一张海报刷屏十几遍，真正想看的被挤到第二屏。现在：
-  - **一部片一张卡**，角标「N 源」，结果从「几十条重复」变成「十几部片」；卡片点开先展开源列表（`源A / 源B / …`），选定源再进详情，返回键语义是「收起来源 → 收键盘 → 退页」。
-  - **三段式一屏布局**：顶部输入条（始终可见可聚焦）+ 左栏「探索」（最近搜索 / 匹配影片 / 猜你想搜 TOP5 / A–Z 榜单索引）+ 右栏「结果区」（源状态条 + 结果网格）。未搜索时右栏直接是完整榜单，不需要先打一个字才知道能搜什么。
-  - **合并规则有测试兜底**：`normalizeForGrouping` 抹掉「国语 / 粤语 / 高清 / 中字 / 第 N 季 / Season N / 年份」等噪声；`groupKey` 用「标题|年份」避免把 1994 与 2019 的《倚天》并成一部，但对「一边缺年份」刻意放宽（很多源不回年份，严格相等会让同一部片裂成两张卡）。
-  - `services/api.ts` 的 `searchVideo` 保留 `exact` 参数，不再因「标题不完全等于关键词」丢掉带副标题的结果。
+- **搜索（参考 LibreTV / OrionTV / LunaTV；v2.8.1 **删除重做**，含数据层）**：这一轮把旧的搜索实现整体删掉（`modules/search/SearchScreen.tsx`、`grouping.ts`、`services/searchAggregator.ts` 及其测试全部移除），按新结构重建为 `modules/search/{types,normalize,group,aggregator,history}.ts` + 全新 `SearchScreen.tsx`。旧版两个根因都不在请求层：**结果平铺**（十几源各返回同一部片，界面就是十几张重复海报）与**探索信息挤压**（热搜/历史/建议/源状态堆成一条长页面，遥控器焦点要穿过七八个区域才到结果）。新版：
+  - **按剧合并**（`group.ts`）：`normalizeTitle` 抹掉「国语/粤语/中字/第 N 季/Season N/年份/标点」等噪声后聚簇，一部片一张卡、角标「N 源」。合并策略刻意保守——**年份明确不同就拆开**（1994 与 2019 的《倚天》不能并），**缺年份则放宽**（很多源不回年份，严格相等会让同片裂成两卡）；**裸数字后缀不剥离**（`流浪地球2` 与 `流浪地球` 分开），因为合错片比多一卡更糟。
+  - **界面重排**：页头 + 左栏「探索」（猜你想搜 TOP5 / 最近搜索 / 匹配影片 / A–Z 榜单索引）+ 右栏「结果」（源状态条 + 卡片网格）；宽屏左右分栏，窄屏单列。未搜索时右栏直接是完整榜单，不必先打字。
+  - **交互语义**：点卡片单源直接进详情、多源先展开源列表选源；返回键「收起来源 → 收键盘 → 退页」；输入走系统/遥控器自带键盘（整块输入框可聚焦，按 OK 显式 `focus()`）；首字母检索复用 `utils/pinyin.ts`（`QYN` → 庆余年）。
+  - **超时不依赖底层**（`aggregator.ts`）：单源 8s 超时用 `Promise.race` 自己判死，而不是「只发 abort 信号等 fetch 抛错」——RN 某些网络栈在连接卡死时不响应 abort，会让整轮 `Promise.all` 永远不 resolve，表现就是「一直转圈」。这是旧实现的隐性故障点。
+  - **失败可增量修复**：`retryFailedSources` 只补失败/超时源，不清空已看到的结果；只有「全部源硬失败」才抛错（避免把网络故障显示成「真的没有这部片」）。
+  - `services/api.ts` 的 `searchVideo` 保留 `exact` 参数，不因「标题不完全等于关键词」丢掉带副标题的结果。
 - **在线音乐（参考 Solara 的取流与降级思路，自行实现）**：新增 `services/musicApi.ts`（Meting 协议：检索 / 取流 / 歌词 / 封面 / 榜单）与 `services/musicNative.ts`（**原生直连兜底**：聚合接口 429 / 521 时改走网易云、酷我 Web 接口）。取流按 `999 → 320 → 192 → 128` 降级，仍失败则用「歌名 + 歌手」跨库换源，最后才报「暂无可播放地址」。**检索阶段不取流、播放前才解析**（`preparePlayback`），所以点歌能立刻响，而不是 30 条结果各等一个来回。界面重做为五板块（推荐 / 搜索 / 榜单 / 收藏 / 最近）+ 左栏 hero 播放器（封面取色氛围、可点进度条 seek、五键控制、时间轴歌词高亮）+ 右栏曲目网格与精选榜单；新增音质档位、收藏与最近收听持久化。
 - **广播**：进页面**自动加载**（失败自动重试一次），不再依赖手动刷新；流地址清洗改为保留 `http://` 与 `m3u8`、只排除 `.pls/.asx`，并按码率与 https 优先级排序、同名去重；调谐器界面由 `positionMs` 驱动波形与刻度高亮，新增台名搜索、收藏、最近收听、睡眠定时（0/15/30/60 分钟，带倒计时）与失败重试按钮；恢复「仅离线」筛选与预缓存（点播型音源可缓存到本地，命中缓存后断网也能听）。
 - **自动更新（v2.8.1 接入设置界面）**：更新链路本身在 2.7 / 2.8 已做完——版本候选**收齐响应后按优先级取第一个带 `buildId` 的**（不再「谁快用谁」，避免 jsDelivr 边缘缓存滞后漏更新）、`pickBest()` 在 GitHub API 明确更高版本时提前返回、`startAutoUpdateLoop()` 常驻定时 + 回前台补检、检查失败回落上次成功快照、版本比较支持 `2.8.1-beta < 2.8.1`。
@@ -22,7 +24,7 @@
   - **开关**：`updateStore` 新增 `autoCheckEnabled` + `setAutoCheckEnabled()`，落 AsyncStorage（`update_auto_check_enabled`）；**关闭后定时器与回前台补检都不再发请求**，打开即按「已超过间隔则立即补检」补一次，不用等满 12 小时。常量 `AUTO_CHECK` 降级为「未存过偏好时的缺省值」。
   - **状态展示**：当前版本 / 本机构建指纹 / 当前设备 / 远端版本与构建 / 构建时间 / 安装包名 / 上次检查时间 / 本次检查结果，一行一项；检查中、失败、有更新、已最新四种状态互斥，不会出现「正在检查… 已是最新版本」这种同屏矛盾文案。
   - **TV 焦点**：面板全部走 `FocusablePressable`（旧实现是裸 `StyledButton` + `Platform.isTV` 手写描边，遥控器聚焦无明确高亮，与搜索 / 音乐 / 收音机三页的焦点规则不一致）。
-- **验证**：`tsc --noEmit` 0 错误；Jest **17 suites / 236 tests**（新增 `grouping` 24 项、`searchPipeline` 7 项端到端、`updateFormat` 13 项、`autoUpdateToggle` 9 项）；`verifyRefactor` **62/62**、`verifyModules` **45/45**、`verifyLargeScreenMatrix` **248/248**、`verifyHarmonyApp` **43/43**、`verifyAudioSources` **14/14**（真实网络：检索、榜单、取流均返回可播地址）。
+- **验证**：`tsc --noEmit` 0 错误；Jest **22 suites / 298 tests**（搜索重建新增 `normalize` / `group` / `aggregator` / `history` / `searchE2E` / `SearchScreen.render` 共 84 项）；`verifyRefactor` **64/64**、`verifyModules` **45/45**、`verifyLargeScreenMatrix` **248/248**、`verifyHarmonyApp` **43/43**、`verifyAudioSources` **14/14**（真实网络：检索、榜单、取流均返回可播地址）。
 
 ### v2.8.1 联想电视兼容 / 鸿蒙转 APP 模式
 
@@ -196,15 +198,18 @@
 | `stores/homeStore.ts`、`app/index.tsx` | 首页分类置末 TV / MUSIC，追加音乐播放、收音机入口并跳转 |
 | `app/live.tsx` | 按入口加载对应源、遥控器交互、空状态引导页 |
 | `app/search.tsx`、`utils/pinyin.ts`、`constants/HotSearch.ts` | 首字母检索、热搜影视榜、A–Z 索引与点击快搜 |
-| `modules/search/grouping.ts` | **按剧合并**：同名片跨源合并为一张卡（`TitleGroup`），归一化抹掉国语 / 高清 / 第 N 季 / 年份等噪声 |
-| `modules/search/SearchScreen.tsx` | 搜索页三段式界面：输入条 / 探索栏（历史 · 建议 · 猜你想搜 TOP5 · A–Z）/ 结果区（源状态条 + 合并卡片网格） |
+| `modules/search/types.ts` | 搜索模块的类型约定：`SourceState`（源状态）、`TitleGroup`（合并后的「一部片」）、`AggregateResult`、`SearchPhase` |
+| `modules/search/normalize.ts` | 标题归一化（去国语/中字/第 N 季/年份/全角与标点）与相关度打分；首字母检索复用 `utils/pinyin.ts` |
+| `modules/search/group.ts` | **按剧合并**：同名片跨源合并为一张卡（角标「N 源」）；年份明确不同才拆，缺年份放宽，裸数字后缀保守不剥 |
+| `modules/search/aggregator.ts` | 客户端多源聚合：并发上限 6、单源 8s 超时（`Promise.race` 自判死，不依赖 fetch 响应 abort）、`onPartial` 增量回调、`AbortController` 取消、结果缓存与失败源单独重试 |
+| `modules/search/history.ts` | 搜索历史持久化：大小写不敏感去重、重复词提到最前、上限 8 条；读写失败一律降级，不阻断搜索 |
+| `modules/search/SearchScreen.tsx` | 搜索页界面：页头 + 左栏探索（猜你想搜 TOP5 / 最近搜索 / 匹配影片 / A–Z）+ 右栏结果（源状态条 + 合并卡片网格）；单源直连详情、多源先展开源列表 |
 | `components/settings/UpdateSection.tsx` | 设置页「应用更新」：自动检查开关、版本与构建指纹、上次检查时间与结果、检查 / 更新 / 取消下载 |
 | `components/settings/updateFormat.ts` | 更新面板的纯展示逻辑（相对时间、检查结论文案、开关副标题），有单测覆盖 |
 | `app/music.tsx`、`app/radio.tsx`、`constants/AudioLibrary.ts` | 音乐播放页（在线搜索/风格分国）、收音机页（在线电台/分国）、曲库与电台类型定义 |
 | `services/musicApi.ts` | 在线音乐数据层：Meting 协议多曲库检索 / 取流（码率降级 + 跨库换源）/ 歌词 / 封面 / 榜单 |
 | `services/musicNative.ts` | 原生直连兜底：聚合接口 429 / 停机时改走网易云、酷我 Web 接口，保证仍能出歌 |
 | `services/onlineMusic.ts` | 曲库聚合（检索 / 榜单 / 风格）与 radio-browser 在线电台（多镜像竞速、流地址清洗） |
-| `services/searchAggregator.ts` | 客户端多源聚合搜索：并发上限、单源超时、增量回调、取消与相关度排序 |
 | `services/audioPlayer.ts`、`stores/audioStore.ts` | 基于 `expo-av` 的播放服务与歌单/电台状态、自定义音源与在线结果持久化；播放超时、备用地址回退、停止释放资源 |
 | `hooks/useAudioLifecycle.ts`、`app/_layout.tsx` | 应用退后台 / 硬件返回 / Web 隐藏时停止播放并释放音频会话 |
 | `app/music.tsx`、`app/radio.tsx` | 按 Ardot 设计稿重排界面：沉浸式正在播放（光晕 / 大封面 / 五键 / 四工具）与调谐器焦点卡（FM 频率 / 波形 / 分类胶囊 / 电台卡片），功能与数据接口保持不变 |

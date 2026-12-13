@@ -1,0 +1,344 @@
+/**
+ * 多源聚合检索（v2.8.1 重建）。
+ *
+ * 旧实现（已删除）把聚合放在后端 `/api/search`：后端要自己跑完十几个采集源
+ * 才返回，任何一个源卡住整页就一直转圈，客户端没有超时、没有取消，
+ * 连打两次关键词还会出现「先发的后返回、把新结果覆盖掉」的竞态。
+ *
+ * 新版改为**客户端聚合**（与 LibreTV / LunaTV / OrionTV 的做法一致）：
+ *   1) 先取源列表（失败才退回后端聚合接口）；
+ *   2) 每个源独立并发（默认 6 路），单源 8s 超时，失败只影响该源；
+ *   3) 每完成一个源就回调一次 `onPartial`，界面边搜边出结果；
+ *   4) 全局 AbortSignal，切关键词 / 退出页面立即取消全部在途请求；
+ *   5) 相同关键词 3 分钟内走结果缓存，避免反复捶采集源。
+ *
+ * 本文件不碰 React，全部是可单测的纯逻辑 + Promise 编排。
+ */
+import { ApiSite, SearchResult, api } from "@/services/api";
+import Logger from "@/utils/Logger";
+import type { AggregateResult, SearchOptions, SourceState } from "./types";
+import { groupResults } from "./group";
+
+const logger = Logger.withTag("SearchAggregator");
+
+/** 单源默认超时：采集源普遍慢，8s 是「不误杀」与「不让用户干等」的折中 */
+const DEFAULT_TIMEOUT = 8000;
+/** 并发上限：太高会被采集源限流（429），太低则整体拖长 */
+const DEFAULT_CONCURRENCY = 6;
+/** 源列表缓存：源配置极少变动 */
+const SOURCE_TTL = 10 * 60 * 1000;
+/** 结果缓存：同一关键词短时间内不重复打源 */
+const RESULT_TTL = 3 * 60 * 1000;
+
+let sourceCache: { at: number; list: ApiSite[] } | null = null;
+const resultCache = new Map<string, { at: number; items: SearchResult[] }>();
+
+/** 清空缓存。测试与「手动刷新源」需要，界面一般不调用。 */
+export const clearSearchCaches = (): void => {
+  sourceCache = null;
+  resultCache.clear();
+};
+
+/**
+ * 取采集源列表（带缓存）。
+ *
+ * 过掉没有 key 或没有 api 的残项 —— 这类条目发出去必然失败，
+ * 会白白占掉一个并发名额并让源状态条上多一个假失败。
+ */
+export const getSearchSources = async (signal?: AbortSignal): Promise<ApiSite[]> => {
+  if (sourceCache && Date.now() - sourceCache.at < SOURCE_TTL) return sourceCache.list;
+  const list = await api.getResources(signal);
+  const valid = (Array.isArray(list) ? list : []).filter((site) => !!site?.key && !!site?.api);
+  // 只有非空才写缓存：一次网络抖动不该让「没有源」这个错误结果被缓存 10 分钟
+  if (valid.length > 0) sourceCache = { at: Date.now(), list: valid };
+  return valid;
+};
+
+/**
+ * 单源检索，带超时与外部取消。
+ *
+ * 为什么用 `Promise.race` 而不是「只发 abort 信号等底层抛错」：
+ * abort 只是「请求取消的通知」，能否真正结束等待取决于底层 fetch 实现。
+ * RN 的某些网络栈（尤其电视端的 polyfill）在连接卡死时不会及时响应 abort，
+ * 于是这个源会一直挂在 await 上 —— 整轮 `Promise.all` 永远不 resolve，
+ * 用户看到的就是「一直转圈」。这里让超时/取消**自己**把等待判死，
+ * 不依赖底层是否守约。abort 仍然发出去，用于尽早释放连接。
+ */
+const searchOneSource = async (
+  term: string,
+  site: ApiSite,
+  timeoutMs: number,
+  externalSignal?: AbortSignal,
+): Promise<SearchResult[]> => {
+  const controller = new AbortController();
+  const forwardAbort = () => controller.abort();
+  try {
+    externalSignal?.addEventListener?.("abort", forwardAbort, { once: true });
+  } catch {
+    /* 部分运行时的 signal 不支持 addEventListener，仍有下面的超时兜底 */
+  }
+
+  /** 这一路「放弃等待」的信号：超时或外部取消时 settle */
+  let settle: (reason: { timedOut: boolean; canceled: boolean }) => void = () => {};
+  const giveUp = new Promise<never>((_, reject) => {
+    settle = (reason) => reject(Object.assign(new Error("search aborted"), reason));
+  });
+
+  const timer = setTimeout(() => {
+    controller.abort();
+    settle({ timedOut: true, canceled: false });
+  }, timeoutMs);
+
+  const onExternalAbort = () => {
+    controller.abort();
+    settle({ timedOut: false, canceled: true });
+  };
+  try {
+    externalSignal?.addEventListener?.("abort", onExternalAbort, { once: true });
+  } catch {
+    /* ignore */
+  }
+
+  // 已经取消的信号不必再发请求
+  if (externalSignal?.aborted) {
+    clearTimeout(timer);
+    throw Object.assign(new Error("search canceled"), { timedOut: false, canceled: true });
+  }
+
+  try {
+    const request = api
+      .searchVideo(term, site.key, controller.signal, false)
+      .then((response) => (Array.isArray(response?.results) ? response.results : []));
+
+    return await Promise.race([request, giveUp]);
+  } catch (error: any) {
+    // 区分「自身超时」与「被外部取消」，界面据此决定标记 timeout 还是静默丢弃
+    if (error?.timedOut !== undefined) throw error;
+    const selfTimedOut = controller.signal.aborted && !externalSignal?.aborted;
+    throw Object.assign(error instanceof Error ? error : new Error(String(error)), {
+      timedOut: selfTimedOut,
+      canceled: !!externalSignal?.aborted,
+    });
+  } finally {
+    clearTimeout(timer);
+    try {
+      externalSignal?.removeEventListener?.("abort", forwardAbort);
+      externalSignal?.removeEventListener?.("abort", onExternalAbort);
+    } catch {
+      /* ignore */
+    }
+  }
+};
+
+/** 条目补齐 source / source_name：后端不一定回，缺了详情页就取不到源 */
+const stampSource = (items: SearchResult[], site: { key: string; name?: string }): SearchResult[] =>
+  items.map((item) => ({
+    ...item,
+    source: item.source || site.key,
+    source_name: item.source_name || site.name || site.key,
+  }));
+
+/** 后端聚合兜底：源列表拿不到时才走 */
+const fallbackSearch = async (term: string, signal?: AbortSignal): Promise<SearchResult[]> => {
+  try {
+    const response = await api.searchVideos(term);
+    if (signal?.aborted) return [];
+    return Array.isArray(response?.results) ? response.results : [];
+  } catch (error) {
+    logger.info("聚合兜底接口也失败了:", error);
+    throw error;
+  }
+};
+
+/**
+ * 全源并发检索。
+ *
+ * 抛错的唯一情形是「所有源都硬失败」——此时界面该显示错误与重试，
+ * 而不是一个让人误以为「真的没有这部片」的空列表。
+ */
+export const searchAllSources = async (
+  query: string,
+  options: SearchOptions = {},
+): Promise<AggregateResult> => {
+  const term = query.trim();
+  if (!term) return { groups: [], sources: [], done: 0, total: 0, fallback: false };
+
+  const cached = resultCache.get(term);
+  if (cached && Date.now() - cached.at < RESULT_TTL) {
+    return {
+      groups: groupResults(cached.items, term),
+      sources: [],
+      done: 0,
+      total: 0,
+      fallback: false,
+    };
+  }
+
+  const { signal, timeoutMs = DEFAULT_TIMEOUT, concurrency = DEFAULT_CONCURRENCY, onPartial } = options;
+
+  let sites: ApiSite[] = [];
+  try {
+    sites = await getSearchSources(signal);
+  } catch (error) {
+    logger.info("取源列表失败，退回后端聚合:", error);
+  }
+
+  // ── 兜底：一个源都拿不到 → 后端聚合接口 ────────────────────────────────
+  if (sites.length === 0) {
+    const items = await fallbackSearch(term, signal);
+    const merged = items.length > 0 ? items : [];
+    const result: AggregateResult = {
+      groups: groupResults(merged, term),
+      sources: [
+        {
+          key: "__aggregate__",
+          name: "聚合搜索",
+          status: merged.length > 0 ? "ok" : "empty",
+          count: merged.length,
+          ms: 0,
+        },
+      ],
+      done: 1,
+      total: 1,
+      fallback: true,
+    };
+    if (merged.length > 0) resultCache.set(term, { at: Date.now(), items: merged });
+    return result;
+  }
+
+  // ── 正常路径：每个源独立并发 ───────────────────────────────────────────
+  const states: SourceState[] = sites.map((site) => ({
+    key: site.key,
+    name: site.name || site.key,
+    status: "pending",
+    count: 0,
+    ms: 0,
+  }));
+
+  const collected: SearchResult[] = [];
+  let done = 0;
+
+  const emit = () => {
+    onPartial?.({
+      groups: groupResults(collected, term),
+      sources: states.map((state) => ({ ...state })),
+      done,
+      total: sites.length,
+      fallback: false,
+    });
+  };
+
+  // 先把「全是 pending」的状态推给界面，让用户立刻看到「正在搜 N 个源」
+  emit();
+
+  let cursor = 0;
+  let hardFailures = 0;
+
+  const worker = async () => {
+    while (cursor < sites.length) {
+      const index = cursor;
+      cursor += 1;
+      const site = sites[index];
+      const state = states[index];
+      const startedAt = Date.now();
+
+      if (signal?.aborted) {
+        state.status = "canceled";
+        state.error = "已取消";
+        done += 1;
+        continue;
+      }
+
+      try {
+        const items = await searchOneSource(term, site, timeoutMs, signal);
+        state.ms = Date.now() - startedAt;
+        state.status = items.length > 0 ? "ok" : "empty";
+        state.count = items.length;
+        if (items.length > 0) collected.push(...stampSource(items, site));
+      } catch (error: any) {
+        state.ms = Date.now() - startedAt;
+        if (error?.canceled) {
+          state.status = "canceled";
+          state.error = "已取消";
+        } else if (error?.timedOut) {
+          state.status = "timeout";
+          state.error = "超时";
+          hardFailures += 1;
+        } else {
+          state.status = "error";
+          state.error = String(error?.message ?? "请求失败");
+          hardFailures += 1;
+        }
+      } finally {
+        done += 1;
+        if (!signal?.aborted) emit();
+      }
+    }
+  };
+
+  await Promise.all(
+    Array.from({ length: Math.min(Math.max(1, concurrency), sites.length) }, () => worker()),
+  );
+
+  const groups = groupResults(collected, term);
+  if (groups.length === 0 && hardFailures === sites.length) {
+    throw new Error("全部采集源均不可用，请检查网络或后端配置");
+  }
+
+  if (collected.length > 0) resultCache.set(term, { at: Date.now(), items: collected });
+  return { groups, sources: states, done, total: sites.length, fallback: false };
+};
+
+/**
+ * 只重试失败 / 超时的源。
+ *
+ * 与全量重搜的区别：不清空已有结果，只把缺的补进来。
+ * 采集源抖动很常见（尤其 TV 端弱网），让用户点一下就能补，
+ * 比「整页重来、已看到的结果全部消失」体验好得多。
+ */
+export const retryFailedSources = async (
+  query: string,
+  failed: SourceState[],
+  options: SearchOptions = {},
+): Promise<{ items: SearchResult[]; recovered: SourceState[] }> => {
+  const term = query.trim();
+  if (!term || failed.length === 0) return { items: [], recovered: [] };
+
+  const { signal, timeoutMs = DEFAULT_TIMEOUT } = options;
+  const recovered: SourceState[] = [];
+  const items: SearchResult[] = [];
+
+  const results = await Promise.all(
+    failed.map(async (state) => {
+      const startedAt = Date.now();
+      try {
+        const hits = await searchOneSource(
+          term,
+          { key: state.key, api: "", name: state.name },
+          timeoutMs,
+          signal,
+        );
+        return {
+          state: {
+            ...state,
+            status: (hits.length > 0 ? "ok" : "empty") as SourceState["status"],
+            count: hits.length,
+            ms: Date.now() - startedAt,
+            error: undefined,
+          },
+          hits: stampSource(hits, { key: state.key, name: state.name }),
+        };
+      } catch {
+        // 二次失败保持原状态，不把「还是失败」变成「没有结果」
+        return { state: { ...state, ms: Date.now() - startedAt }, hits: [] as SearchResult[] };
+      }
+    }),
+  );
+
+  for (const entry of results) {
+    recovered.push(entry.state);
+    items.push(...entry.hits);
+  }
+
+  return { items, recovered };
+};
