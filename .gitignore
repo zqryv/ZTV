@@ -9,6 +9,8 @@ npm-debug.*
 *.p12
 *.key
 *.mobileprovision
+# EAS 本地凭证（p12 / mobileprovision 路径与密码），严禁提交
+credentials.json
 *.orig.*
 web-build/
 

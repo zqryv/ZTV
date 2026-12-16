@@ -271,7 +271,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 18
+          # EAS CLI 要求 Node.js 20.18.3+ / 22；Node 18 无法运行新版本 eas-cli
+          node-version: 22
           cache: yarn
       - name: Install dependencies
         run: yarn install --frozen-lockfile
@@ -280,15 +281,18 @@ jobs:
       - name: Build iOS IPA via EAS
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+          # 可选仓库变量：production（App Store / TestFlight）或自定义的 Ad Hoc 直装 profile
+          IOS_EAS_PROFILE: ${{ vars.IOS_EAS_PROFILE || 'production' }}
         run: |
           unset EXPO_TV
-          eas build --platform ios --profile production --non-interactive --output artifact.json
+          # --output 只对 --local 本地构建有效；远程构建的元数据要用 --json 从 stdout 取
+          eas build --platform ios --profile "$IOS_EAS_PROFILE" --non-interactive --wait --json > artifact.json
       - name: Download IPA and stage
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
         run: |
           mkdir -p artifacts
-          URL=$(node -p "require('./artifact.json').artifacts.buildUrl")
+          URL=$(node -e "const fs=require('fs');const j=JSON.parse(fs.readFileSync('artifact.json','utf8'));const b=Array.isArray(j)?j[0]:j;const u=b&&b.artifacts&&b.artifacts.buildUrl;if(!u){console.error('artifact.json 缺少 buildUrl:',JSON.stringify(j).slice(0,500));process.exit(1)}console.log(u)")
           curl -L -H "Authorization: Bearer $EXPO_TOKEN" -o "artifacts/ZTV-v${{ needs.version.outputs.version }}-ios.ipa" "$URL"
       - uses: actions/upload-artifact@v4
         with:
