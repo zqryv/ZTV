@@ -1,0 +1,96 @@
+/**
+ * 更新通道路由回归测试（v2.8.1 国内网络稳定性）。
+ *
+ * 覆盖：
+ *  - 下载镜像前缀包含 OrionTV 同款 ghfast.top，且直连仍在末位；
+ *  - getDownloadCandidates 返回「多镜像 + 直连」完整候选；
+ *  - 国内通道下 getReleaseAssetUrls 把全部非空镜像（含排首位的 ghproxy.net）都放进国内组，
+ *    修复旧实现 slice(1) 丢掉首位镜像的问题；
+ *  - 版本检查候选仍以 Pages version.json 置顶（无 CDN 缓存滞后）。
+ */
+import { UPDATE_CONFIG, DOWNLOAD_MIRROR_PREFIXES } from "@/constants/UpdateConfig";
+import {
+  DOWNLOAD_MIRROR_PREFIXES as CHANNEL_MIRROR_PREFIXES,
+  getReleaseAssetUrls,
+  getVersionChannelUrls,
+  setUpdateRegion,
+} from "@/services/updateChannels";
+
+const mockStorage: Record<string, string> = {};
+
+jest.mock("@react-native-async-storage/async-storage", () => ({
+  getItem: jest.fn(async (key: string) => mockStorage[key] ?? null),
+  setItem: jest.fn(async (key: string, value: string) => {
+    mockStorage[key] = value;
+    return undefined;
+  }),
+  removeItem: jest.fn(async (key: string) => {
+    delete mockStorage[key];
+    return undefined;
+  }),
+}));
+
+const DIRECT =
+  "https://github.com/zqryv/ZTV/releases/download/v2.8.1/ZTV-v2.8.1-android-tv.apk";
+
+describe("下载镜像配置（国内加速）", () => {
+  it("常量与通道两处镜像前缀一致，均包含 ghfast.top 且直连在末位", () => {
+    expect(DOWNLOAD_MIRROR_PREFIXES).toEqual(CHANNEL_MIRROR_PREFIXES);
+    expect(DOWNLOAD_MIRROR_PREFIXES).toContain("https://ghfast.top/");
+    expect(DOWNLOAD_MIRROR_PREFIXES).toContain("https://ghproxy.net/");
+    expect(DOWNLOAD_MIRROR_PREFIXES).toContain("https://gh-proxy.com/");
+    expect(DOWNLOAD_MIRROR_PREFIXES[DOWNLOAD_MIRROR_PREFIXES.length - 1]).toBe("");
+  });
+
+  it("getDownloadCandidates 返回全部镜像 + 直连，供失败时自动换源", () => {
+    const candidates = UPDATE_CONFIG.getDownloadCandidates("2.8.1", "android-tv");
+    expect(candidates).toEqual(DOWNLOAD_MIRROR_PREFIXES.map((prefix) => `${prefix}${DIRECT}`));
+    expect(candidates.some((url) => url.startsWith("https://ghfast.top/"))).toBe(true);
+    expect(candidates[candidates.length - 1]).toBe(DIRECT);
+  });
+
+  it("非下载直链不套镜像，原样返回", () => {
+    const page = "https://github.com/zqryv/ZTV/releases/tag/v2.8.1";
+    expect(UPDATE_CONFIG.getDownloadCandidates("2.8.1", "harmony-app")).toEqual([page]);
+  });
+});
+
+describe("getReleaseAssetUrls（按网络区域重排）", () => {
+  beforeEach(() => {
+    delete mockStorage.ztv_update_region;
+    delete mockStorage.ztv_update_preferred_base;
+  });
+
+  it("国内通道：首选 ghproxy.net，包含 ghfast.top，直连作为兜底保留", async () => {
+    await setUpdateRegion("domestic");
+    const urls = await getReleaseAssetUrls(DIRECT);
+    expect(urls[0]).toBe(`https://ghproxy.net/${DIRECT}`);
+    expect(urls).toContain(`https://ghfast.top/${DIRECT}`);
+    expect(urls).toContain(`https://gh-proxy.com/${DIRECT}`);
+    expect(urls).toContain(DIRECT);
+    // 不应重复
+    expect(new Set(urls).size).toBe(urls.length);
+  });
+
+  it("海外通道：直连排首位，镜像仍保留兜底", async () => {
+    await setUpdateRegion("overseas");
+    const urls = await getReleaseAssetUrls(DIRECT);
+    expect(urls[0]).toBe(DIRECT);
+    expect(urls).toContain(`https://ghproxy.net/${DIRECT}`);
+    expect(urls).toContain(`https://ghfast.top/${DIRECT}`);
+  });
+
+  it("非 Release 直链不做镜像改写", async () => {
+    const page = "https://github.com/zqryv/ZTV/releases/tag/v2.8.1";
+    expect(await getReleaseAssetUrls(page)).toEqual([page]);
+  });
+});
+
+describe("getVersionChannelUrls", () => {
+  it("Pages 的 version.json 始终置顶", async () => {
+    await setUpdateRegion("domestic");
+    const urls = await getVersionChannelUrls();
+    expect(urls[0]).toMatch(/^https:\/\/zqryv\.github\.io\/ZTV\/version\.json\?t=\d+$/);
+    expect(urls.some((url) => url.includes("fastly.jsdelivr.net"))).toBe(true);
+  });
+});

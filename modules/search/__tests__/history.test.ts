@@ -5,7 +5,16 @@
  * 重复词提到最前、超上限截断。这三条以前埋在组件里，无法单测。
  */
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import { HISTORY_LIMIT, clearHistory, loadHistory, pushHistory, saveHistory } from "../history";
+import {
+  HISTORY_LIMIT,
+  clearHistory,
+  filterHistory,
+  loadHistory,
+  pushHistory,
+  removeHistory,
+  saveHistory,
+  shouldShowHistoryDropdown,
+} from "../history";
 
 jest.mock("@react-native-async-storage/async-storage", () => ({
   __esModule: true,
@@ -52,6 +61,35 @@ describe("pushHistory", () => {
 
   it("首尾空白被裁掉", () => {
     expect(pushHistory([], "  繁花  ")).toEqual(["繁花"]);
+  });
+});
+
+describe("removeHistory / filterHistory / shouldShowHistoryDropdown（LibreTV 下拉交互）", () => {
+  it("删除单条（大小写不敏感）", () => {
+    expect(removeHistory(["繁花", "The Last of Us", "庆余年"], "the last of us")).toEqual([
+      "繁花",
+      "庆余年",
+    ]);
+  });
+
+  it("按输入过滤历史，空输入返回全部", () => {
+    expect(filterHistory(["庆余年", "繁花", "庆余年 第二季"], "庆")).toEqual([
+      "庆余年",
+      "庆余年 第二季",
+    ]);
+    expect(filterHistory(["庆余年", "繁花"], "  ")).toEqual(["庆余年", "繁花"]);
+    expect(filterHistory(["庆余年", "繁花"], "zzz")).toEqual([]);
+  });
+
+  it("唯一匹配项与输入完全相同时不展示下拉", () => {
+    expect(shouldShowHistoryDropdown(["庆余年"], "庆余年")).toBe(false);
+    expect(shouldShowHistoryDropdown(["庆余年"], "庆余")).toBe(true);
+    expect(shouldShowHistoryDropdown(["庆余年", "庆余年 第二季"], "庆余年")).toBe(true);
+    expect(shouldShowHistoryDropdown([], "庆余年")).toBe(false);
+  });
+
+  it("历史上限为 10 条", () => {
+    expect(HISTORY_LIMIT).toBe(10);
   });
 });
 

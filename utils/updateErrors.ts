@@ -87,7 +87,7 @@ export function classifyUpdateFailure(
     return make(
       "network-unreachable",
       stage === "check" ? "无法连接更新服务器" : "与下载服务器的连接中断",
-      "GitHub 在当前网络下可能被阻断。应用已自动尝试国内镜像；如仍失败，可用「浏览器下载」或更换网络后重试。"
+      "GitHub 在当前网络下可能被阻断。应用已自动尝试国内加速镜像并退避重试；如仍失败，可用「浏览器下载」或更换网络后重试。"
     );
   }
 
@@ -195,7 +195,7 @@ export function summarizeFailures(failures: UpdateFailure[]): { text1: string; t
   if (kinds.size === 1 && kinds.has("network-unreachable")) {
     return {
       text1: "所有更新通道均无法连接",
-      text2: "当前网络无法访问 GitHub 及其镜像。请更换网络（如手机热点）后重试，或用「浏览器下载」。",
+      text2: "已尝试 GitHub 直连、国内加速镜像与多轮重试，当前网络仍无法访问更新服务器。请更换网络（如手机热点）后重试，或用「浏览器下载」。",
     };
   }
   if (kinds.has("invalid-content") || kinds.has("http-status")) {

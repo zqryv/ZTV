@@ -64,6 +64,9 @@ export const DOMESTIC_BASES = [
   `https://fastly.jsdelivr.net/gh/${OWNER}/${REPO}@main`,
   `https://gcore.jsdelivr.net/gh/${OWNER}/${REPO}@main`,
   `https://cdn.jsdelivr.net/gh/${OWNER}/${REPO}@main`,
+  /** 国内 raw 加速代理（OrionTV 使用）：jsDelivr 全挂或缓存滞后时的补充 */
+  `https://ghfast.top/${GH_RAW}`,
+  `https://ghproxy.net/${GH_RAW}`,
 ];
 
 /** GitHub 直连：海外 / 企业网络最优，国内常被阻断，放末位兜底 */
@@ -78,6 +81,7 @@ export const OVERSEAS_BASES = [GH_RAW, GH_WEB_RAW];
  */
 export const DOWNLOAD_MIRROR_PREFIXES = [
   "https://ghproxy.net/",
+  "https://ghfast.top/",
   "https://gh-proxy.com/",
   "",
 ];
@@ -218,7 +222,14 @@ export const getReleaseAssetUrls = async (directUrl: string): Promise<string[]> 
   if (!directUrl.includes("/releases/download/")) return [directUrl];
   const region = await getUpdateRegion();
   const overseas = [`${directUrl}`];
-  const domestic = DOWNLOAD_MIRROR_PREFIXES.slice(1).map((prefix) => `${prefix}${directUrl}`);
+  /**
+   * 修正 v2.8.0 的 `slice(1)`：它把排在首位的 ghproxy.net 排除在「国内候选」之外，
+   * 导致国内通道重排后首选反而落到较慢的 gh-proxy.com。现在凡是非空前缀都算国内镜像，
+   * 直连作为海外/兜底候选，由 orderByRegion 决定先后，全部保留并去重。
+   */
+  const domestic = DOWNLOAD_MIRROR_PREFIXES.filter((prefix) => prefix.length > 0).map(
+    (prefix) => `${prefix}${directUrl}`,
+  );
   const ordered = orderByRegion(domestic, overseas, region);
   return Array.from(new Set(ordered));
 };

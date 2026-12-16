@@ -134,7 +134,7 @@ export function UpdateModal() {
           {/* 失败时给出明确的下一步，而不是只显示红字 */}
           {!!error && inAppInstall && !downloading && (
             <ThemedText style={styles.hintText}>
-              已自动尝试国内加速镜像；已下载的部分会保留，可点「重试下载」继续。若仍失败，请用下方「浏览器下载」。
+              已自动尝试国内加速镜像（ghproxy / ghfast / gh-proxy）并自动换源；已下载的部分会保留，可点「重试下载」继续。若仍失败，请用下方「浏览器下载」。
             </ThemedText>
           )}
 

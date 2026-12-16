@@ -290,7 +290,7 @@ class UpdateService {
     }
     if (this.inFlight) return this.inFlight;
 
-    this.inFlight = this.raceVersionInfo()
+    this.inFlight = this.checkWithRetry()
       .then((info) => {
         this.cached = { info, at: Date.now() };
         return info;
@@ -299,6 +299,35 @@ class UpdateService {
         this.inFlight = null;
       });
     return this.inFlight;
+  }
+
+  /**
+   * 带退避重试的版本检查（v2.8.1，参考 OrionTV updateService 的 3 次重试 + 指数退避）。
+   *
+   * 单轮 `raceVersionInfo` 已并发竞速全部端点，但它只给每个端点一次机会：
+   * 国内网络下首轮常因 DNS 冷启动、TLS 握手被重置、镜像瞬时 429/HTML 拦截页
+   * 而「全灭」，隔一两秒再试往往就能通。因此整轮失败后按
+   * 1.5s → 3s 退避重试，最多 `CHECK_RETRY_ATTEMPTS` 轮；重试期间仍走
+   * `inFlight` 去重，不会并发重复检查。最后一次失败沿用归类后的
+   * 用户可读提示（`lastCheckFailure`），不再二次归类丢失细节。
+   */
+  private async checkWithRetry(): Promise<VersionInfo> {
+    const attempts = Math.max(1, Number(UPDATE_CONFIG.CHECK_RETRY_ATTEMPTS) || 1);
+    let lastError: unknown = null;
+    for (let attempt = 1; attempt <= attempts; attempt += 1) {
+      try {
+        return await this.raceVersionInfo();
+      } catch (error) {
+        lastError = error;
+        if (attempt >= attempts) break;
+        const delay = UPDATE_CONFIG.CHECK_RETRY_BASE_DELAY_MS * attempt;
+        logger.warn(`版本检查第 ${attempt}/${attempts} 轮失败，${delay}ms 后重试`, error);
+        await new Promise((resolve) => setTimeout(resolve, delay));
+      }
+    }
+    const failure = this.lastCheckFailure ?? classifyUpdateFailure(lastError, "check");
+    this.lastCheckFailure = failure;
+    throw new Error(failure.text1);
   }
 
   /**

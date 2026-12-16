@@ -18,6 +18,7 @@ import { ApiSite, SearchResult, api } from "@/services/api";
 import Logger from "@/utils/Logger";
 import type { AggregateResult, SearchOptions, SourceState } from "./types";
 import { groupResults } from "./group";
+import { scoreResult } from "./normalize";
 
 const logger = Logger.withTag("SearchAggregator");
 
@@ -31,7 +32,25 @@ const SOURCE_TTL = 10 * 60 * 1000;
 const RESULT_TTL = 3 * 60 * 1000;
 
 let sourceCache: { at: number; list: ApiSite[] } | null = null;
-const resultCache = new Map<string, { at: number; items: SearchResult[] }>();
+/** 结果缓存同时保留源状态：命中缓存时界面仍能正确显示源状态条 */
+const resultCache = new Map<string, { at: number; items: SearchResult[]; sources: SourceState[] }>();
+
+/**
+ * 相关度过滤（对齐 LibreTV 的 `filterRelevantResults`）。
+ *
+ * 有的采集源会对关键词做模糊扩展，返回一堆与查询毫无关系的片名；
+ * 它们既占满首屏，又让「没有找到」被误判成「找到了」。
+ * 这里丢掉与查询没有任何字符重合（`scoreResult === 0`）的条目。
+ *
+ * 保守兜底：若过滤后一条不剩（常见于用户直接输入拼音首字母，
+ * 例如「QYN」——采集源可能按其他字段命中了片名），保留原始结果，
+ * 宁可多给几条也不把可能有用的结果清空。
+ */
+export const filterRelevantResults = (items: SearchResult[], query: string): SearchResult[] => {
+  if (items.length === 0) return items;
+  const relevant = items.filter((item) => scoreResult(item, query) > 0);
+  return relevant.length > 0 ? relevant : items;
+};
 
 /** 清空缓存。测试与「手动刷新源」需要，界面一般不调用。 */
 export const clearSearchCaches = (): void => {
@@ -165,11 +184,12 @@ export const searchAllSources = async (
 
   const cached = resultCache.get(term);
   if (cached && Date.now() - cached.at < RESULT_TTL) {
+    const cachedSources = cached.sources.map((state) => ({ ...state }));
     return {
       groups: groupResults(cached.items, term),
-      sources: [],
-      done: 0,
-      total: 0,
+      sources: cachedSources,
+      done: cachedSources.length,
+      total: cachedSources.length,
       fallback: false,
     };
   }
@@ -185,24 +205,27 @@ export const searchAllSources = async (
 
   // ── 兜底：一个源都拿不到 → 后端聚合接口 ────────────────────────────────
   if (sites.length === 0) {
-    const items = await fallbackSearch(term, signal);
-    const merged = items.length > 0 ? items : [];
+    const rawItems = await fallbackSearch(term, signal);
+    const merged = filterRelevantResults(rawItems, term);
+    const fallbackSources: SourceState[] = [
+      {
+        key: "__aggregate__",
+        name: "聚合搜索",
+        status: merged.length > 0 ? "ok" : "empty",
+        count: merged.length,
+        ms: 0,
+      },
+    ];
     const result: AggregateResult = {
       groups: groupResults(merged, term),
-      sources: [
-        {
-          key: "__aggregate__",
-          name: "聚合搜索",
-          status: merged.length > 0 ? "ok" : "empty",
-          count: merged.length,
-          ms: 0,
-        },
-      ],
+      sources: fallbackSources,
       done: 1,
       total: 1,
       fallback: true,
     };
-    if (merged.length > 0) resultCache.set(term, { at: Date.now(), items: merged });
+    if (merged.length > 0) {
+      resultCache.set(term, { at: Date.now(), items: merged, sources: fallbackSources });
+    }
     return result;
   }
 
@@ -254,7 +277,9 @@ export const searchAllSources = async (
         state.ms = Date.now() - startedAt;
         state.status = items.length > 0 ? "ok" : "empty";
         state.count = items.length;
-        if (items.length > 0) collected.push(...stampSource(items, site));
+        if (items.length > 0) {
+          collected.push(...filterRelevantResults(stampSource(items, site), term));
+        }
       } catch (error: any) {
         state.ms = Date.now() - startedAt;
         if (error?.canceled) {
@@ -285,7 +310,13 @@ export const searchAllSources = async (
     throw new Error("全部采集源均不可用，请检查网络或后端配置");
   }
 
-  if (collected.length > 0) resultCache.set(term, { at: Date.now(), items: collected });
+  if (collected.length > 0) {
+    resultCache.set(term, {
+      at: Date.now(),
+      items: collected,
+      sources: states.map((state) => ({ ...state })),
+    });
+  }
   return { groups, sources: states, done, total: sites.length, fallback: false };
 };
 

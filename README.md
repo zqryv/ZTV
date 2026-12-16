@@ -4,6 +4,26 @@
 
 ## ✨ ZTV 功能
 
+### 本轮重构（v2.8.1 · 搜索 `SEARCH-UI-R3` + 国内网络更新增强）
+
+版本号仍为 **2.8.1**，替换实现本身。本轮以 [OrionTV](https://github.com/orion-lib/OrionTV) 与 [LibreTV](https://github.com/LibreSpark/LibreTV) 为基准，对搜索的界面 / 交互 / 数据层做彻底重构，并补齐更新链路在国内网络下的稳定性。
+
+- **搜索界面与交互（对齐 LibreTV + OrionTV 范式，标识 `SEARCH-UI-R3`）** —— `modules/search/SearchScreen.tsx`
+  - **输入区（OrionTV 极简式）**：胶囊输入框 + 独立「搜索」按钮 + 「手机扫码输入」二维码入口（调起远程输入，回填后自动搜索）；输入框显式 `focus()`，`onSubmitEditing` 直接回车搜索；超长关键词按 `MAX_KEYWORD_LENGTH=40` 截断。
+  - **搜索历史下拉（LibreTV `useSearchHistory` 式）**：输入框聚焦即展开，输入时实时过滤（`filterHistory`）；遥控器 ↑/↓ 循环高亮、回车采纳高亮项；每条可单独删除（`removeHistory`），清空后可「撤销」；上限 `HISTORY_LIMIT=10`。
+  - **结果区**：`“xxx” 的搜索结果` 统计头（就绪源数 / 命中影片数与结果条数 / 失败源数）；分类筛选（全部 / 电影 / 剧集 / 综艺 / 动漫）+ 排序（相关度 / 年份 / 来源数）；失败源告警条（`⏱ 超时` / `✗ 失败` 明细 + 一键「重试 N 个失败源」，只补失败源不清结果）；源状态概览（成功源数 / 状态灯 / 进度条 / 每源状态 chips）。
+  - **空状态与错误提示（LibreTV 式）**：空关键词提交提示「请输入搜索内容」且不发请求；无源时给出「还没有可用的点播源 + 去设置添加源」引导；无结果时给出「没有找到「term」」+ 热搜建议；首屏加载为骨架卡 + 渐显提示；网络错误给出 `WifiOff` + 「重新搜索」。
+  - **性能与分批渲染**：聚合层边搜边推（`onPartial` 增量更新），切换关键词自动 `AbortController` 取消上一轮；结果缓存 3 分钟并**保留各源状态**（命中缓存不再显示成「0 源完成」）；相关度过滤 `filterRelevantResults`（`scoreResult > 0`，全部为 0 时保守保留）；结果按 `RESULT_PAGE_SIZE=60` 分批渲染 + 「加载更多（还有 N 部）」。
+  - **保留 ZTV 约定**：宽屏左右分栏（左探索 / 右结果）、按剧合并卡片（`groupResults`，`N 源` 角标，多源先展开再选源）、首字母检索、热搜 TOP5 / A–Z 索引、页头版本徽章（点开显示 `界面版本 SEARCH-UI-R3` 与构建指纹）。
+- **搜索数据层** —— `modules/search/aggregator.ts`、`modules/search/history.ts`：新增 `filterRelevantResults`（相关度过滤）、结果缓存保留源状态；新增 `removeHistory` / `filterHistory` / `shouldShowHistoryDropdown` 与 `HISTORY_LIMIT=10`。
+- **更新机制国内网络增强（参考 OrionTV 的重试 + 多镜像思路）**
+  - **检查重试 + 退避** —— `services/updateService.ts`：整轮竞速全部失败后按 `1.5s → 3s` 退避重试，最多 `CHECK_RETRY_ATTEMPTS=3` 轮（`checkWithRetry`），仍走 `inFlight` 去重与 5 分钟缓存；最终失败沿用归类后的用户可读提示，不再二次归类丢细节。
+  - **镜像补齐与顺序修正** —— `constants/UpdateConfig.ts`、`services/updateChannels.ts`：下载镜像前缀与 raw 镜像新增 OrionTV 同款 `ghfast.top`（前缀为 ghproxy.net → ghfast.top → gh-proxy.com → 直连）；`getReleaseAssetUrls` 修复旧实现 `slice(1)` 丢掉首位 ghproxy.net 的问题，国内通道下全部非空镜像参与排序、直连保留兜底；版本 / 构建指纹候选新增 ghfast raw 兜底（Pages `version.json` / `build-info.json` 仍置顶）。
+  - **失败提示优化** —— `utils/updateErrors.ts`、`components/UpdateModal.tsx`：明确告知「已自动尝试国内加速镜像并退避重试」，更换网络 / 浏览器下载的下一步建议保留。
+  - **新增测试** —— `services/__tests__/updateChannels.test.ts`：镜像前缀一致性、`getDownloadCandidates` 多源候选、国内 / 海外通道排序与去重、Pages version.json 置顶。
+- **验证**：`tsc --noEmit` 0 错误；Jest **25 suites / 331 tests** 全量通过（新增 `updateChannels` 测试、搜索历史下拉 / 空关键词提示 / 分批加载等用例）；`verifyRefactor` **64/64**、`verifyModules` **45/45**、`verifyLargeScreenMatrix` **248/248**、`verifyHarmonyApp` **43/43**、`verifyAudioSources` **14/14**。
+- **构建指纹**：`0c70b0fa68ebd889`（上一版 `3ba9e939df871310`）；装到新版后可在搜索页页头点开版本徽章核对 `SEARCH-UI-R3` 与该指纹前缀。
+
 ### 当前版本变更（v2.8.1 搜索 / 在线音乐 / 广播三模块重构，同版本覆盖）
 
 版本号仍为 **2.8.1**，替换的是实现本身。三个「不能用」的功能这次按根因重做，不是补丁。

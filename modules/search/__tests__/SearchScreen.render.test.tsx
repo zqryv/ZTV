@@ -121,9 +121,21 @@ jest.mock("../history", () => ({
   loadHistory: jest.fn(() => Promise.resolve(["庆余年", "繁花"])),
   saveHistory: jest.fn(() => Promise.resolve()),
   clearHistory: jest.fn(() => Promise.resolve()),
-  pushHistory: (prev: string[], term: string) => [term, ...prev].slice(0, 8),
+  pushHistory: (prev: string[], term: string) => {
+    const key = term.trim().toLowerCase();
+    return [term, ...prev.filter((item) => item.toLowerCase() !== key)].slice(0, 10);
+  },
+  removeHistory: (prev: string[], term: string) =>
+    prev.filter((item) => item.toLowerCase() !== term.trim().toLowerCase()),
+  filterHistory: (prev: string[], input: string) => {
+    const q = input.trim().toLowerCase();
+    return q ? prev.filter((item) => item.toLowerCase().includes(q)) : prev;
+  },
+  shouldShowHistoryDropdown: (matches: string[], input: string) =>
+    matches.length > 0 &&
+    !(matches.length === 1 && matches[0].trim().toLowerCase() === input.trim().toLowerCase()),
   HISTORY_KEY: "ztv_search_history",
-  HISTORY_LIMIT: 8,
+  HISTORY_LIMIT: 10,
 }));
 
 // ── store ────────────────────────────────────────────────────────────────
@@ -568,8 +580,75 @@ describe("搜索界面", () => {
     });
 
     const all = textOf(tree);
-    expect(all).toContain("SEARCH-UI-R2");
+    expect(all).toContain("SEARCH-UI-R3");
     expect(all).toContain("构建指纹 56c5c844");
+  });
+
+  it("输入框聚焦后展开历史下拉，按输入过滤并可单条删除", async () => {
+    const tree = await renderScreen();
+    const input = findByLabel(tree, "搜索关键词");
+
+    await act(async () => {
+      input.props.onFocus();
+    });
+    expect(findByLabel(tree, "搜索历史下拉")).toBeTruthy();
+    expect(findByLabel(tree, "删除历史 庆余年")).toBeTruthy();
+    expect(findByLabel(tree, "删除历史 繁花")).toBeTruthy();
+
+    // 输入「庆」后下拉里只剩匹配项（繁花被过滤掉）
+    await act(async () => {
+      findByLabel(tree, "搜索关键词").props.onChangeText("庆");
+    });
+    expect(findByLabel(tree, "删除历史 庆余年")).toBeTruthy();
+    expect(findByLabel(tree, "删除历史 繁花")).toBeFalsy();
+  });
+
+  it("空关键词提交给出「请输入搜索内容」提示且不发请求", async () => {
+    const tree = await renderScreen();
+    await act(async () => {
+      findByLabel(tree, "搜索关键词").props.onSubmitEditing();
+    });
+    expect(textOf(tree)).toContain("请输入搜索内容");
+    expect(mockSearchAllSources).not.toHaveBeenCalled();
+  });
+
+  it("结果超过 60 部分批渲染，可点「加载更多」展开", async () => {
+    const many = Array.from({ length: 61 }, (_, i) =>
+      group({
+        key: `片${i + 1}|2024`,
+        title: `影片-${i + 1}`,
+        normalized: `影片${i + 1}`,
+        year: "2024",
+        score: 100 - i * 0.01,
+      }),
+    );
+    mockSearchAllSources.mockResolvedValue({
+      groups: many,
+      sources: [{ key: "a", name: "源A", status: "ok", count: 61, ms: 10 }],
+      done: 1,
+      total: 1,
+      fallback: false,
+    });
+
+    const tree = await renderScreen();
+    await act(async () => {
+      findByLabel(tree, "搜索关键词").props.onChangeText("影片");
+    });
+    await act(async () => {
+      findByLabel(tree, "搜索关键词").props.onSubmitEditing();
+    });
+    await act(async () => {});
+
+    expect(textOf(tree)).toContain("加载更多（还有 1 部）");
+    expect(textOf(tree)).not.toContain("影片-61");
+
+    const more = findByLabel(tree, "加载更多结果");
+    expect(more).toBeTruthy();
+    await act(async () => {
+      more.props.onPress();
+    });
+    expect(textOf(tree)).toContain("影片-61");
+    expect(textOf(tree)).not.toContain("加载更多（还有");
   });
 
   it("有结果时出现分类筛选与排序切换，排序可改结果顺序", async () => {
@@ -639,5 +718,8 @@ describe("搜索界面", () => {
 
     expect(findByLabel(tree, "源状态概览")).toBeTruthy();
     expect(textOf(tree)).toContain("重试 1 个失败源");
+    // 失败源告警条（LibreTV 范式）：区分超时与失败并有可读文案
+    expect(textOf(tree)).toContain("部分源未返回结果");
+    expect(textOf(tree)).toContain("⏱ 源B 超时");
   });
 });

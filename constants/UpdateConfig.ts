@@ -88,6 +88,7 @@ const DOMESTIC_VERSION_MIRRORS: Array<() => string> = [
   () => `https://gcore.jsdelivr.net/gh/${GITHUB_OWNER}/${GITHUB_REPO}@main/package.json?t=${Date.now()}`,
   () => `https://cdn.jsdelivr.net/gh/${GITHUB_OWNER}/${GITHUB_REPO}@main/package.json?t=${Date.now()}`,
   () => `https://ghproxy.net/${GITHUB_RAW_BASE}/main/package.json?t=${Date.now()}`,
+  () => `https://ghfast.top/${GITHUB_RAW_BASE}/main/package.json?t=${Date.now()}`,
 ];
 
 const OVERSEAS_VERSION_MIRRORS: Array<() => string> = [
@@ -121,6 +122,7 @@ for (let i = 0; i < Math.max(DOMESTIC_VERSION_MIRRORS.length, OVERSEAS_VERSION_M
  */
 export const DOWNLOAD_MIRROR_PREFIXES = [
   "https://ghproxy.net/",
+  "https://ghfast.top/",
   "https://gh-proxy.com/",
   "",
 ];
@@ -133,6 +135,16 @@ export const UPDATE_CONFIG = {
 
   /** 单个候选请求超时：并发执行，不再串行累加 */
   CHECK_TIMEOUT_MS: 4500,
+
+  /**
+   * 整轮检查全部失败后的重试轮数（v2.8.1，参考 OrionTV 的更新重试）。
+   * 国内网络首轮常因 DNS / TLS 冷启动或镜像瞬时限流而全灭，
+   * 退避后重试能明显提高一次「检查更新」的成功率。
+   */
+  CHECK_RETRY_ATTEMPTS: 3,
+
+  /** 重试退避基数：第 n 轮失败后等待 n * 该值（1.5s / 3s） */
+  CHECK_RETRY_BASE_DELAY_MS: 1500,
 
   /** 检查成功后的内存缓存有效期，避免反复请求拖慢启动 */
   CACHE_TTL_MS: 5 * 60 * 1000,
@@ -169,6 +181,7 @@ export const UPDATE_CONFIG = {
       `https://gcore.jsdelivr.net/gh/${GITHUB_OWNER}/${GITHUB_REPO}@main/${file}?t=${stamp}`,
       `https://cdn.jsdelivr.net/gh/${GITHUB_OWNER}/${GITHUB_REPO}@main/${file}?t=${stamp}`,
       `https://ghproxy.net/${GITHUB_RAW_BASE}/main/${file}?t=${stamp}`,
+      `https://ghfast.top/${GITHUB_RAW_BASE}/main/${file}?t=${stamp}`,
       `${GITHUB_RAW_BASE}/main/${file}?t=${stamp}`,
     ];
   },
