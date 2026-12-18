@@ -58,16 +58,66 @@ export const clearSearchCaches = (): void => {
   resultCache.clear();
 };
 
+/** 把响应里的列表摊平（兼容数组 / `{resources:[]}` / `{data:{list:[]}}` 等包装） */
+const toList = (raw: unknown, keys: string[]): any[] => {
+  if (Array.isArray(raw)) return raw;
+  if (!raw || typeof raw !== "object") return [];
+  const record = raw as Record<string, unknown>;
+  for (const key of keys) {
+    const value = record[key];
+    if (Array.isArray(value)) return value;
+    if (value && typeof value === "object") {
+      const nested = toList(value, keys);
+      if (nested.length > 0) return nested;
+    }
+  }
+  return [];
+};
+
+/**
+ * 规整源列表。
+ *
+ * 旧实现要求条目同时带 `key` 和 `api`，否则整个源被丢掉。但客户端逐源检索
+ * 实际只需要 `resourceId=key`（`/api/search/one` 由后端按 key 找源），
+ * 某些部署的 `/api/search/resources` 并不返回 `api` 字段——于是所有源被过滤掉，
+ * 界面表现为「搜不到视频」。这里只要求 key 非空，其余字段缺了就补默认值。
+ */
+export const normalizeSiteList = (raw: unknown): ApiSite[] => {
+  const list = toList(raw, ["resources", "sites", "list", "data", "results"]);
+  const seen = new Set<string>();
+  const out: ApiSite[] = [];
+  for (const item of list) {
+    if (!item || typeof item !== "object") continue;
+    const record = item as Record<string, any>;
+    const key = String(record.key ?? record.id ?? record.source ?? "").trim();
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    out.push({
+      key,
+      api: String(record.api ?? record.apiUrl ?? record.url ?? ""),
+      name: String(record.name ?? record.label ?? record.title ?? key),
+      detail: record.detail,
+    });
+  }
+  return out;
+};
+
+/** 取单源检索的条目数组（兼容 `{results}` 与裸数组） */
+const readResults = (response: unknown): SearchResult[] => {
+  if (Array.isArray(response)) return response as SearchResult[];
+  const record = (response ?? {}) as Record<string, any>;
+  return Array.isArray(record.results) ? record.results : [];
+};
+
 /**
  * 取采集源列表（带缓存）。
  *
- * 过掉没有 key 或没有 api 的残项 —— 这类条目发出去必然失败，
- * 会白白占掉一个并发名额并让源状态条上多一个假失败。
+ * 只过滤没有 key 的残项 —— 这类条目发出去必然失败。
  */
 export const getSearchSources = async (signal?: AbortSignal): Promise<ApiSite[]> => {
   if (sourceCache && Date.now() - sourceCache.at < SOURCE_TTL) return sourceCache.list;
-  const list = await api.getResources(signal);
-  const valid = (Array.isArray(list) ? list : []).filter((site) => !!site?.key && !!site?.api);
+  const raw = await api.getResources(signal);
+  const valid = normalizeSiteList(raw);
   // 只有非空才写缓存：一次网络抖动不该让「没有源」这个错误结果被缓存 10 分钟
   if (valid.length > 0) sourceCache = { at: Date.now(), list: valid };
   return valid;
@@ -127,7 +177,7 @@ const searchOneSource = async (
   try {
     const request = api
       .searchVideo(term, site.key, controller.signal, false)
-      .then((response) => (Array.isArray(response?.results) ? response.results : []));
+      .then((response) => readResults(response));
 
     return await Promise.race([request, giveUp]);
   } catch (error: any) {
@@ -157,12 +207,12 @@ const stampSource = (items: SearchResult[], site: { key: string; name?: string }
     source_name: item.source_name || site.name || site.key,
   }));
 
-/** 后端聚合兜底：源列表拿不到时才走 */
+/** 后端聚合兜底：源列表不可用，或逐源检索全部无结果（源列表过期 / 后端只实现聚合接口）时走 */
 const fallbackSearch = async (term: string, signal?: AbortSignal): Promise<SearchResult[]> => {
   try {
-    const response = await api.searchVideos(term);
+    const response = await api.searchVideos(term, signal);
     if (signal?.aborted) return [];
-    return Array.isArray(response?.results) ? response.results : [];
+    return readResults(response);
   } catch (error) {
     logger.info("聚合兜底接口也失败了:", error);
     throw error;
@@ -306,6 +356,49 @@ export const searchAllSources = async (
   );
 
   const groups = groupResults(collected, term);
+
+  /**
+   * 二次兜底：逐源检索一条结果都没有时，再试一次后端聚合接口。
+   *
+   * 逐源走 `/api/search/one` 依赖「资源列表里的 key 在后端确实存在」，
+   * 一旦源列表过期、后端只实现了 `/api/search` 聚合接口、或所有源都被风控，
+   * 用户看到的就是「输入关键词却什么都搜不到」。聚合接口能返回结果就并入，
+   * 并把 `fallback` 置为 true 让界面标注来源。
+   */
+  if (groups.length === 0 && !signal?.aborted) {
+    try {
+      const rawItems = await fallbackSearch(term, signal);
+      const merged = filterRelevantResults(
+        rawItems.map((item) => ({
+          ...item,
+          source: item.source || "__aggregate__",
+          source_name: item.source_name || "聚合搜索",
+        })),
+        term,
+      );
+      if (merged.length > 0) {
+        const aggState: SourceState = {
+          key: "__aggregate__",
+          name: "聚合搜索",
+          status: "ok",
+          count: merged.length,
+          ms: 0,
+        };
+        const mergedStates = [...states.map((state) => ({ ...state })), aggState];
+        resultCache.set(term, { at: Date.now(), items: merged, sources: mergedStates });
+        return {
+          groups: groupResults(merged, term),
+          sources: mergedStates,
+          done: done + 1,
+          total: sites.length + 1,
+          fallback: true,
+        };
+      }
+    } catch (error) {
+      logger.info("逐源无结果且聚合兜底失败:", error);
+    }
+  }
+
   if (groups.length === 0 && hardFailures === sites.length) {
     throw new Error("全部采集源均不可用，请检查网络或后端配置");
   }

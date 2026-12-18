@@ -4,7 +4,25 @@
 
 ## ✨ ZTV 功能
 
-### 本轮重构（v2.8.1 · 搜索 `SEARCH-UI-R3` + 国内网络更新增强）
+### 本轮重构（v2.8.1 · 删除重写搜索界面 `SEARCH-UI-R4`，影视 + 歌曲统一检索，修复键盘与清空）
+
+版本号仍为 **2.8.1**，直接覆盖实现。针对「搜不到视频 / 歌曲、再次输入调不出键盘、无法清空搜索框」三处故障，**删除旧 `modules/search/SearchScreen.tsx`（R3，1829 行）后从零重写**，并加固后端接口兼容与歌曲检索。
+
+- **搜索界面（`SEARCH-UI-R4`，`modules/search/SearchScreen.tsx` 全新重写）**
+  - **可再次调出键盘**：旧版提交搜索只 `Keyboard.dismiss()`、未 `blur()` 输入框，输入框仍持焦点导致再次 `focus()` 在 Android 上无效；新版 `openKeyboard()` 先 `blur()` 再延时 `focus()`（60ms + 220ms 补一次），提交 / 返回时 `releaseInputFocus()` 彻底释放焦点；`TextInput` 直接作为触屏与遥控器焦点目标（不再包在 `Pressable` 里），`blurOnSubmit`，并常驻「唤出键盘」按钮（遥控器任意时刻按 OK 可唤出输入法）。
+  - **可清空搜索框**：常驻可聚焦清空按钮（`accessibilityLabel=清空搜索框`，有内容时显示），`clearKeyword()` 中止影视 / 歌曲请求并重置关键词、结果、筛选、排序、分区、进度、错误、高亮与来源展开状态，清空后自动回到可输入态；空态与错误条也提供「清空重搜」。
+  - **影视 + 歌曲统一检索**：`runSearch` 并发执行 `searchAllSources`（影视多源聚合）与 `searchSongHits`（在线曲库聚合），两者各有 `AbortController` 互不阻塞；结果区分「影视」「歌曲」分区，顶部「全部 / 影视 / 歌曲」tab 带数量切换；影视保留分类筛选（全部 / 电影 / 剧集 / 综艺 / 动漫）、排序（相关度 / 年份 / 来源数）、按剧合并卡片与「加载更多」；歌曲行显示歌名 / 歌手 / 专辑 / 曲库，点击跳 `/music` 携带 `q/play/artist/source` 自动检索并播放。
+  - **其余保留**：搜索历史下拉（过滤、↑↓ 高亮、单条删除、清空可撤销）、猜你想搜 TOP5、A–Z 首字母索引、热搜榜单、手机扫码远程输入回填、宽屏左右分栏、页头版本徽章（`SEARCH-UI-R4` + 构建指纹）。
+- **数据层加固**
+  - `services/api.ts`：`getResources` / `searchVideo` / `searchVideos` 统一兼容裸数组、`{results}`、`{data:{list}}`、`{resources}`、`{sites}`、`{items}` 等响应包装；字段别名兼容 `key/id/source`、`api/apiUrl/url`、`title/name/vod_name`、`poster/pic/cover/vod_pic`、`source/source_key/site`、`source_name/sourceName/site_name`，不再因包装或别名差异直接空结果。
+  - `modules/search/aggregator.ts`：新增 `normalizeSiteList`（源只要求 `key` 非空，不再因缺 `api` 字段把所有源过滤掉）、`readResults`；逐源检索全部无结果时**再走后端聚合 `/api/search` 兜底**并合并结果与源状态；`fallbackSearch` 正确传递 `AbortSignal`。
+  - 新增 `modules/search/songs.ts`：复用 `searchAcrossProviders`（网易云 / 酷我 / QQ / JOOX 并发，失败降级），`scoreSong` 按 歌名精确 > 前缀 > 包含 > 被包含 > 歌手 > 专辑 > 字符重合度 打分，`filterRelevantSongs` 过滤无关结果（全 0 时保守保留），整体超时 10s 且支持取消，歌曲失败不影响影视结果。
+  - `modules/search/types.ts`：新增 `SongPhase`。
+  - `modules/music/MusicScreen.tsx`：支持 `useLocalSearchParams` 的 `q/play/artist`，从搜索页点歌曲直达后自动检索并 `startTrack` 播放；失败有可读提示。
+- **测试与验证**：`tsc --noEmit` 0 错误；`eslint` 改动文件 0 error；Jest **26 suites / 343 tests** 全通过（重写 `SearchScreen.render.test.tsx`，新增 `songs.test.ts`）；`verifyRefactor` 64/64、`verifyModules` 45/45、`verifyLargeScreenMatrix` 248/248、`verifyHarmonyApp` 43/43、`verifyAudioSources` 14/14、`syncHarmonyVersion --check` 通过。
+- **构建指纹**：`a164e95cbe4fa46b`（上一版 `0c70b0fa68ebd889`）；装到新版后可在搜索页页头点开版本徽章核对 `SEARCH-UI-R4` 与该指纹前缀。
+
+### 上一轮重构（v2.8.1 · 搜索 `SEARCH-UI-R3` + 国内网络更新增强）
 
 版本号仍为 **2.8.1**，替换实现本身。本轮以 [OrionTV](https://github.com/orion-lib/OrionTV) 与 [LibreTV](https://github.com/LibreSpark/LibreTV) 为基准，对搜索的界面 / 交互 / 数据层做彻底重构，并补齐更新链路在国内网络下的稳定性。
 

@@ -55,7 +55,7 @@ import {
   Radio,
 } from "lucide-react-native";
 import Toast from "react-native-toast-message";
-import { useRouter } from "expo-router";
+import { useLocalSearchParams, useRouter } from "expo-router";
 import { ThemedView } from "@/components/ThemedView";
 import { ThemedText } from "@/components/ThemedText";
 import { StyledButton } from "@/components/StyledButton";
@@ -108,6 +108,11 @@ export default function MusicScreen() {
   const metrics = useCompactLayout();
   const { isWide, isTVLike } = metrics;
   const router = useRouter();
+  // 从搜索页点歌曲跳转过来时携带 q（检索词）/ play（要直接播放的歌名）/ artist
+  const routeParams = useLocalSearchParams<{ q?: string; play?: string; artist?: string }>();
+  const routeQuery = typeof routeParams.q === "string" ? routeParams.q.trim() : "";
+  const routePlay = typeof routeParams.play === "string" ? routeParams.play.trim() : "";
+  const routeArtist = typeof routeParams.artist === "string" ? routeParams.artist.trim() : "";
   // 按扣除侧栏 / 顶栏后的真实可用宽度推导右栏，避免 Web 大屏被侧栏挤压
   const rightWidth = isWide
     ? Math.max(240, Math.round(metrics.contentWidth - metrics.leftWidth - metrics.gap * 1.5))
@@ -406,13 +411,69 @@ export default function MusicScreen() {
   const bootstrappedRef = useRef(false);
   useEffect(() => {
     if (bootstrappedRef.current) return;
+    // 带检索词从搜索页跳转过来时由下方专用 effect 负责加载，不先加载默认榜单
+    if (routeQuery) {
+      bootstrappedRef.current = true;
+      return;
+    }
     if (tracks.length > 0) {
       bootstrappedRef.current = true;
       return;
     }
     bootstrappedRef.current = true;
     void loadSource("latest", "", "全部", "all", true);
-  }, [tracks.length, loadSource]);
+  }, [routeQuery, tracks.length, loadSource]);
+
+  /**
+   * 搜索页点歌曲 → 携带 q/play/artist 进入本页：自动检索并直接播放对应曲目。
+   * 用签名去重，避免同一组参数在状态更新时反复触发。
+   */
+  const consumedRouteRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!routeQuery) return;
+    const signature = `${routeQuery}|${routePlay}|${routeArtist}`;
+    if (consumedRouteRef.current === signature) return;
+    consumedRouteRef.current = signature;
+    bootstrappedRef.current = true;
+    setSearchText(routeQuery);
+    setBoard("search");
+    setSourceMode("latest");
+    setGenre("全部");
+    setProvider("all");
+    void (async () => {
+      setLoading(true);
+      setError(null);
+      try {
+        const core = await loadMusicCore("latest", routeQuery, "全部", "all");
+        if (core.tracks.length === 0) throw new Error("empty result");
+        setOnlineTracks(core.tracks);
+        if (routePlay) {
+          const wantedTitle = routePlay.toLowerCase();
+          const wantedArtist = (routeArtist.split(/[\/,&、]/)[0] || routeArtist).trim().toLowerCase();
+          const hit =
+            core.tracks.find(
+              (t) =>
+                t.title.trim().toLowerCase() === wantedTitle &&
+                (!wantedArtist || t.artist.toLowerCase().includes(wantedArtist)),
+            ) ??
+            core.tracks.find((t) => t.title.trim().toLowerCase() === wantedTitle) ??
+            (wantedArtist
+              ? core.tracks.find((t) => t.artist.toLowerCase().includes(wantedArtist))
+              : undefined) ??
+            core.tracks[0];
+          if (hit) void startTrack(hit);
+        }
+      } catch (err) {
+        recordMusicFailure();
+        logger.info("route search failed:", err);
+        setError("在线曲库暂时不可用，可切换曲库或稍后重试");
+      } finally {
+        setLoading(false);
+      }
+    })();
+    // 只认路由参数变化；startTrack 等回调由最新闭包提供
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [routeQuery, routePlay, routeArtist]);
 
   /** 遥控器：只保留媒体键与返回键，方向/OK 交给焦点引擎 */
   const handleTVEvent = useCallback(

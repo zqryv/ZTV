@@ -87,3 +87,6 @@ export interface SearchOptions {
 
 /** 检索过程中的阶段，界面据此决定展示加载 / 结果 / 空态 / 错误 */
 export type SearchPhase = "idle" | "loading" | "ready" | "empty" | "error";
+
+/** 歌曲检索阶段（与影视检索并行且互不阻塞） */
+export type SongPhase = "idle" | "loading" | "ready" | "empty" | "error";

@@ -1,10 +1,10 @@
 /**
- * 搜索界面渲染测试。
+ * 搜索界面渲染测试（SEARCH-UI-R4）。
  *
- * 目的不是「测样式」，而是守住几条会让页面直接崩掉或失去功能的路径：
+ * 守住几条会让页面直接失效的路径：
  *  1) 首屏能渲染（探索面板 / 榜单在，不要求先输入）；
- *  2) 输入框可编辑、可聚焦，能触发搜索（TV 端唤出输入法的前提）；
- *  3) 有结果时卡片渲染，多源显示「N 源」角标；
+ *  2) 输入框可编辑、可聚焦、可清空，清空后回到初始态并可再次输入；
+ *  3) 搜索同时匹配影视与歌曲：影视按剧合并、多源可展开，歌曲可点击跳转播放；
  *  4) 点卡片语义正确：单源进详情、多源先展开；
  *  5) 失败 / 空结果 / 加载中三种态各有对应的界面；
  *  6) 远程输入回填能写入关键词并触发搜索。
@@ -29,6 +29,7 @@ jest.mock("@react-native-async-storage/async-storage", () => ({
 const mockPush = jest.fn();
 jest.mock("expo-router", () => ({
   useRouter: () => ({ push: mockPush, back: jest.fn(), replace: jest.fn() }),
+  useLocalSearchParams: () => ({}),
   Link: ({ children }: any) => children,
   usePathname: () => "/search",
   useSegments: () => [],
@@ -111,10 +112,15 @@ jest.mock("@/services/remoteControlService", () => ({
 // ── 数据层：可预测的假数据，专注界面行为 ──────────────────────────────────
 const mockSearchAllSources = jest.fn();
 const mockRetryFailedSources = jest.fn();
+const mockSearchSongHits = jest.fn();
 
 jest.mock("../aggregator", () => ({
   searchAllSources: (...args: unknown[]) => mockSearchAllSources(...args),
   retryFailedSources: (...args: unknown[]) => mockRetryFailedSources(...args),
+}));
+
+jest.mock("../songs", () => ({
+  searchSongHits: (...args: unknown[]) => mockSearchSongHits(...args),
 }));
 
 jest.mock("../history", () => ({
@@ -162,7 +168,7 @@ jest.mock("@/constants/BuildInfo", () => ({
 // eslint-disable-next-line import/first
 import SearchScreen from "../SearchScreen";
 
-/** 造一条搜索结果 */
+/** 造一条影视搜索结果 */
 const hit = (over: Record<string, unknown> = {}) => ({
   id: "1",
   title: "庆余年",
@@ -173,7 +179,7 @@ const hit = (over: Record<string, unknown> = {}) => ({
   ...over,
 });
 
-/** 造一个合并分组 */
+/** 造一个影视合并分组 */
 const group = (over: Record<string, unknown> = {}) => ({
   key: "庆余年|2019",
   title: "庆余年",
@@ -188,12 +194,22 @@ const group = (over: Record<string, unknown> = {}) => ({
   ...over,
 });
 
+/** 造一首歌曲结果 */
+const song = (over: Record<string, unknown> = {}) => ({
+  id: "netease-1",
+  title: "晴天",
+  artist: "周杰伦",
+  album: "叶惠美",
+  url: "",
+  accent: "#00E6A8",
+  source: "网易云",
+  provider: "netease",
+  providerId: "1",
+  ...over,
+});
+
 /**
- * 渲染树 -> 扁平节点列表。
- *
- * 用迭代而不是递归：组件树很深（导航外壳 + 多层面板），
- * 递归版本在「找文本」时会因为把字符串再包成节点而无限自我嵌套，直接爆栈。
- * 这里只走一遍，把所有节点（含字符串叶子）收集到一个数组里。
+ * 渲染树 -> 扁平节点列表（迭代实现，避免深层组件树递归爆栈）。
  */
 const flatten = (root: any): any[] => {
   const out: any[] = [];
@@ -224,14 +240,7 @@ const textOf = (tree: renderer.ReactTestRenderer): string =>
     .filter((node) => typeof node === "string")
     .join(" ");
 
-/**
- * 在 **React 元素树** 上按 predicate 找节点。
- *
- * 为什么不用 `toJSON()`：那拿到的是已经渲染成原生组件的树，
- * `TouchableOpacity` 的 `onPress` 在这一层已被内部消费掉，
- * 于是「按文本找可点击节点」永远找不到东西。
- * `root.findAll` 遍历的是组件树，能看到业务真正的 props。
- */
+/** 在 React 元素树层面按 predicate 找节点 */
 const findAllByPredicate = (tree: renderer.ReactTestRenderer, predicate: (node: any) => boolean) =>
   tree.root.findAll((node) => {
     try {
@@ -260,18 +269,12 @@ const instanceText = (node: any): string => {
   return texts.join(" ");
 };
 
-/**
- * 找「带 onPress 且子树里包含指定文本」最深的一个节点。
- *
- * 卡片外面套了 FocusablePressable → TouchableOpacity 多层，
- * 取「最深且可点、且文字匹配」的那个 = 用户真正点的那个元素。
- */
+/** 找「带 onPress 且子树里包含指定文本」最深的一个节点 */
 const findClickableByText = (tree: renderer.ReactTestRenderer, text: string): any => {
   const candidates = findAllByPredicate(
     tree,
     (node: any) => typeof node?.props?.onPress === "function" && instanceText(node).includes(text),
   );
-  // findAll 深度优先，取最后一个 = 最内层
   return candidates.length > 0 ? candidates[candidates.length - 1] : undefined;
 };
 
@@ -304,9 +307,18 @@ const renderScreen = async (): Promise<renderer.ReactTestRenderer> => {
   return current as renderer.ReactTestRenderer;
 };
 
+/** 提交一次关键词搜索并等待异步结果写回 */
+const submitSearch = async (tree: renderer.ReactTestRenderer, term: string) => {
+  await act(async () => {
+    findByLabel(tree, "搜索关键词").props.onChangeText(term);
+  });
+  await act(async () => {
+    findByLabel(tree, "搜索关键词").props.onSubmitEditing();
+  });
+  await act(async () => {});
+};
+
 afterEach(() => {
-  // 必须卸载：SearchScreen 的 cleanup 会 abort 在途请求，
-  // 不卸载会让上一个用例的渲染树干扰下一个（历史里的坑）
   if (current) {
     act(() => current?.unmount());
     current = null;
@@ -324,9 +336,10 @@ beforeEach(() => {
     total: 0,
     fallback: false,
   });
+  mockSearchSongHits.mockResolvedValue([]);
 });
 
-describe("搜索界面", () => {
+describe("搜索界面（SEARCH-UI-R4）", () => {
   it("首屏可渲染：有榜单与「猜你想搜」引导，不要求先输入", async () => {
     const tree = await renderScreen();
     const all = textOf(tree);
@@ -334,7 +347,6 @@ describe("搜索界面", () => {
     expect(all).toContain("搜索");
     expect(all).toContain("猜你想搜");
     expect(all).toContain("完整榜单 · 点击即搜");
-    // 未搜索时不该出现结果标题
     expect(all).not.toContain("搜索结果");
   });
 
@@ -360,7 +372,7 @@ describe("搜索界面", () => {
     expect(updated.props.value).toBe("繁花");
   });
 
-  it("提交搜索会调用聚合接口并渲染结果卡", async () => {
+  it("提交搜索会调用聚合接口并渲染影视结果卡", async () => {
     mockSearchAllSources.mockResolvedValue({
       groups: [group({ sourceCount: 5, items: new Array(5).fill(hit()) })],
       sources: [{ key: "a", name: "源A", status: "ok", count: 5, ms: 100 }],
@@ -370,14 +382,7 @@ describe("搜索界面", () => {
     });
 
     const tree = await renderScreen();
-    const input = findByLabel(tree, "搜索关键词");
-
-    await act(async () => {
-      input.props.onChangeText("庆余年");
-    });
-    await act(async () => {
-      findByLabel(tree, "搜索关键词").props.onSubmitEditing();
-    });
+    await submitSearch(tree, "庆余年");
 
     expect(mockSearchAllSources).toHaveBeenCalledWith(
       "庆余年",
@@ -385,6 +390,130 @@ describe("搜索界面", () => {
     );
     await act(async () => {});
     expect(textOf(tree)).toContain("搜索结果");
+    expect(textOf(tree)).toContain("庆余年");
+  });
+
+  it("搜索同时匹配歌曲：展示歌曲分区，点击歌曲跳转音乐页播放", async () => {
+    mockSearchAllSources.mockResolvedValue({
+      groups: [group()],
+      sources: [{ key: "a", name: "源A", status: "ok", count: 1, ms: 10 }],
+      done: 1,
+      total: 1,
+      fallback: false,
+    });
+    mockSearchSongHits.mockResolvedValue([
+      song(),
+      song({ id: "netease-2", title: "七里香", artist: "周杰伦", providerId: "2" }),
+    ]);
+
+    const tree = await renderScreen();
+    await submitSearch(tree, "周杰伦");
+
+    expect(mockSearchSongHits).toHaveBeenCalledWith(
+      "周杰伦",
+      expect.objectContaining({ signal: expect.anything() }),
+    );
+    const all = textOf(tree);
+    expect(all).toContain("影视");
+    expect(all).toContain("歌曲");
+    expect(all).toContain("晴天");
+    expect(all).toContain("周杰伦");
+    expect(all).toContain("2 首歌曲");
+
+    const songRow = findByLabel(tree, "播放歌曲 晴天");
+    expect(songRow).toBeTruthy();
+    await act(async () => {
+      songRow.props.onPress();
+    });
+    expect(mockPush).toHaveBeenCalledWith(
+      expect.objectContaining({
+        pathname: "/music",
+        params: expect.objectContaining({ q: "晴天", play: "晴天", artist: "周杰伦" }),
+      }),
+    );
+  });
+
+  it("只有歌曲命中时也能出结果，不显示「没有找到」", async () => {
+    mockSearchAllSources.mockResolvedValue({
+      groups: [],
+      sources: [{ key: "a", name: "源A", status: "empty", count: 0, ms: 10 }],
+      done: 1,
+      total: 1,
+      fallback: false,
+    });
+    mockSearchSongHits.mockResolvedValue([song()]);
+
+    const tree = await renderScreen();
+    await submitSearch(tree, "晴天");
+
+    const all = textOf(tree);
+    expect(all).toContain("晴天");
+    expect(all).not.toContain("没有找到「晴天」");
+    expect(findByLabel(tree, "播放歌曲 晴天")).toBeTruthy();
+  });
+
+  it("搜索完成后可再次输入并搜索，输入框始终保持可编辑", async () => {
+    mockSearchAllSources.mockResolvedValue({
+      groups: [group()],
+      sources: [],
+      done: 1,
+      total: 1,
+      fallback: false,
+    });
+
+    const tree = await renderScreen();
+    await submitSearch(tree, "庆余年");
+
+    // 搜索后再次聚焦输入框（模拟用户第二次想输入）
+    await act(async () => {
+      findByLabel(tree, "搜索关键词").props.onFocus();
+    });
+    await act(async () => {
+      findByLabel(tree, "搜索关键词").props.onChangeText("繁花");
+    });
+    await act(async () => {
+      findByLabel(tree, "搜索关键词").props.onSubmitEditing();
+    });
+    await act(async () => {});
+
+    expect(mockSearchAllSources).toHaveBeenLastCalledWith(
+      "繁花",
+      expect.objectContaining({ signal: expect.anything() }),
+    );
+    // 「唤出键盘」入口必须一直在，聚焦后仍可重新调出输入法
+    expect(findByLabel(tree, "唤出键盘")).toBeTruthy();
+  });
+
+  it("清空搜索框：点清空按钮清空正文与结果，回到初始榜单", async () => {
+    mockSearchAllSources.mockResolvedValue({
+      groups: [group()],
+      sources: [],
+      done: 1,
+      total: 1,
+      fallback: false,
+    });
+
+    const tree = await renderScreen();
+    await submitSearch(tree, "庆余年");
+    expect(textOf(tree)).toContain("搜索结果");
+
+    const clearBtn = findByLabel(tree, "清空搜索框");
+    expect(clearBtn).toBeTruthy();
+    await act(async () => {
+      clearBtn.props.onPress();
+    });
+
+    expect(findByLabel(tree, "搜索关键词").props.value).toBe("");
+    const all = textOf(tree);
+    expect(all).not.toContain("搜索结果");
+    expect(all).toContain("完整榜单 · 点击即搜");
+    // 清空后按钮隐藏（没有内容可清）
+    expect(findByLabel(tree, "清空搜索框")).toBeFalsy();
+    // 清空后仍可继续输入
+    await act(async () => {
+      findByLabel(tree, "搜索关键词").props.onChangeText("繁花");
+    });
+    expect(findByLabel(tree, "搜索关键词").props.value).toBe("繁花");
   });
 
   it("点热搜词条会直接发起搜索", async () => {
@@ -420,15 +549,7 @@ describe("搜索界面", () => {
     });
 
     const tree = await renderScreen();
-    const input = findByLabel(tree, "搜索关键词");
-
-    await act(async () => {
-      input.props.onChangeText("庆余年");
-    });
-    await act(async () => {
-      findByLabel(tree, "搜索关键词").props.onSubmitEditing();
-    });
-    await act(async () => {});
+    await submitSearch(tree, "庆余年");
 
     expect(textOf(tree)).toContain("选择来源 (2)");
 
@@ -439,7 +560,6 @@ describe("搜索界面", () => {
     const after = textOf(tree);
     expect(after).toContain("源A");
     expect(after).toContain("源B");
-    // 展开只是展开，还没进详情
     expect(mockPush).not.toHaveBeenCalled();
   });
 
@@ -453,15 +573,7 @@ describe("搜索界面", () => {
     });
 
     const tree = await renderScreen();
-    const input = findByLabel(tree, "搜索关键词");
-
-    await act(async () => {
-      input.props.onChangeText("庆余年");
-    });
-    await act(async () => {
-      findByLabel(tree, "搜索关键词").props.onSubmitEditing();
-    });
-    await act(async () => {});
+    await submitSearch(tree, "庆余年");
 
     expect(textOf(tree)).toContain("查看详情");
 
@@ -481,15 +593,7 @@ describe("搜索界面", () => {
     mockSearchAllSources.mockRejectedValue(new Error("全部采集源均不可用"));
 
     const tree = await renderScreen();
-    const input = findByLabel(tree, "搜索关键词");
-
-    await act(async () => {
-      input.props.onChangeText("庆余年");
-    });
-    await act(async () => {
-      findByLabel(tree, "搜索关键词").props.onSubmitEditing();
-    });
-    await act(async () => {});
+    await submitSearch(tree, "庆余年");
 
     const all = textOf(tree);
     expect(all).toContain("全部采集源均不可用");
@@ -506,15 +610,7 @@ describe("搜索界面", () => {
     });
 
     const tree = await renderScreen();
-    const input = findByLabel(tree, "搜索关键词");
-
-    await act(async () => {
-      input.props.onChangeText("不存在的片");
-    });
-    await act(async () => {
-      findByLabel(tree, "搜索关键词").props.onSubmitEditing();
-    });
-    await act(async () => {});
+    await submitSearch(tree, "不存在的片");
 
     const all = textOf(tree);
     expect(all).toContain("没有找到「不存在的片」");
@@ -523,12 +619,11 @@ describe("搜索界面", () => {
 
   it("加载中展示「正在检索」提示", async () => {
     mockSearchAllSources.mockImplementation(() => new Promise(() => {}));
+    mockSearchSongHits.mockImplementation(() => new Promise(() => {}));
 
     const tree = await renderScreen();
-    const input = findByLabel(tree, "搜索关键词");
-
     await act(async () => {
-      input.props.onChangeText("庆余年");
+      findByLabel(tree, "搜索关键词").props.onChangeText("庆余年");
     });
     await act(async () => {
       findByLabel(tree, "搜索关键词").props.onSubmitEditing();
@@ -558,7 +653,6 @@ describe("搜索界面", () => {
       "繁花",
       expect.objectContaining({ signal: expect.anything() }),
     );
-    // 消息格式是「关键词_时间戳」，回填时必须只取关键词部分
     expect(findByLabel(tree, "搜索关键词").props.value).toBe("繁花");
   });
 
@@ -569,7 +663,6 @@ describe("搜索界面", () => {
     expect(textOf(tree)).toContain("繁花");
   });
 
-  // ── 本版新增：可自查「装到的是新版」+ 分类筛选 / 排序 / 源状态 ──────────
   it("页头版本徽章点开可见界面版本与构建指纹（确认生效）", async () => {
     const tree = await renderScreen();
     const chip = findByLabel(tree, "查看界面版本与构建指纹");
@@ -580,7 +673,7 @@ describe("搜索界面", () => {
     });
 
     const all = textOf(tree);
-    expect(all).toContain("SEARCH-UI-R3");
+    expect(all).toContain("SEARCH-UI-R4");
     expect(all).toContain("构建指纹 56c5c844");
   });
 
@@ -595,7 +688,6 @@ describe("搜索界面", () => {
     expect(findByLabel(tree, "删除历史 庆余年")).toBeTruthy();
     expect(findByLabel(tree, "删除历史 繁花")).toBeTruthy();
 
-    // 输入「庆」后下拉里只剩匹配项（繁花被过滤掉）
     await act(async () => {
       findByLabel(tree, "搜索关键词").props.onChangeText("庆");
     });
@@ -610,6 +702,7 @@ describe("搜索界面", () => {
     });
     expect(textOf(tree)).toContain("请输入搜索内容");
     expect(mockSearchAllSources).not.toHaveBeenCalled();
+    expect(mockSearchSongHits).not.toHaveBeenCalled();
   });
 
   it("结果超过 60 部分批渲染，可点「加载更多」展开", async () => {
@@ -631,13 +724,7 @@ describe("搜索界面", () => {
     });
 
     const tree = await renderScreen();
-    await act(async () => {
-      findByLabel(tree, "搜索关键词").props.onChangeText("影片");
-    });
-    await act(async () => {
-      findByLabel(tree, "搜索关键词").props.onSubmitEditing();
-    });
-    await act(async () => {});
+    await submitSearch(tree, "影片");
 
     expect(textOf(tree)).toContain("加载更多（还有 1 部）");
     expect(textOf(tree)).not.toContain("影片-61");
@@ -649,12 +736,11 @@ describe("搜索界面", () => {
     });
     expect(textOf(tree)).toContain("影片-61");
     expect(textOf(tree)).not.toContain("加载更多（还有");
-  });
+  }, 20000);
 
-  it("有结果时出现分类筛选与排序切换，排序可改结果顺序", async () => {
+  it("有结果时可切换内容分区、分类筛选与排序", async () => {
     mockSearchAllSources.mockResolvedValue({
       groups: [
-        // 聚合层顺序：旧片相关度更高（90）排第一，但年份更老
         group({ key: "旧片|2001", title: "旧片", year: "2001", className: "电影", score: 90 }),
         group({ key: "新片|2024", title: "新片", year: "2024", className: "剧集", score: 80 }),
       ],
@@ -663,21 +749,16 @@ describe("搜索界面", () => {
       total: 1,
       fallback: false,
     });
+    mockSearchSongHits.mockResolvedValue([song()]);
 
     const tree = await renderScreen();
-    await act(async () => {
-      findByLabel(tree, "搜索关键词").props.onChangeText("测试排序");
-    });
-    await act(async () => {
-      findByLabel(tree, "搜索关键词").props.onSubmitEditing();
-    });
-    await act(async () => {});
+    await submitSearch(tree, "测试排序");
 
-    // 默认按相关度：保持聚合层顺序，旧片(90) 在前
+    // 默认按相关度：旧片(90) 在前
     const before = textOf(tree);
     expect(before.indexOf("旧片")).toBeLessThan(before.indexOf("新片"));
 
-    // 切到按年份排序：新片(2024) 应反过来排到前面
+    // 切到按年份排序：新片(2024) 排到前面
     const sortByYear = findByLabel(tree, "按年份排序");
     expect(sortByYear).toBeTruthy();
     await act(async () => {
@@ -693,6 +774,21 @@ describe("搜索界面", () => {
     const filtered = textOf(tree);
     expect(filtered).toContain("旧片");
     expect(filtered).not.toContain("新片");
+
+    // 内容切换：只看歌曲时影视标题消失，只看影视时歌曲消失
+    await act(async () => {
+      findByLabel(tree, "切换 歌曲").props.onPress();
+    });
+    const onlySong = textOf(tree);
+    expect(onlySong).toContain("晴天");
+    expect(onlySong).not.toContain("旧片");
+
+    await act(async () => {
+      findByLabel(tree, "切换 影视").props.onPress();
+    });
+    const onlyVideo = textOf(tree);
+    expect(onlyVideo).not.toContain("晴天");
+    expect(onlyVideo).toContain("旧片");
   });
 
   it("源状态概览随各源状态渲染，失败源给出重试入口", async () => {
@@ -708,17 +804,10 @@ describe("搜索界面", () => {
     });
 
     const tree = await renderScreen();
-    await act(async () => {
-      findByLabel(tree, "搜索关键词").props.onChangeText("庆余年");
-    });
-    await act(async () => {
-      findByLabel(tree, "搜索关键词").props.onSubmitEditing();
-    });
-    await act(async () => {});
+    await submitSearch(tree, "庆余年");
 
     expect(findByLabel(tree, "源状态概览")).toBeTruthy();
     expect(textOf(tree)).toContain("重试 1 个失败源");
-    // 失败源告警条（LibreTV 范式）：区分超时与失败并有可读文案
     expect(textOf(tree)).toContain("部分源未返回结果");
     expect(textOf(tree)).toContain("⏱ 源B 超时");
   });

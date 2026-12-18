@@ -75,6 +75,62 @@ export interface ServerConfig {
   StorageType: "localstorage" | "redis" | string;
 }
 
+/**
+ * 把后端响应里「列表」部分取出来。
+ *
+ * 不同版本 / 不同部署的 ZTV 后端对同一接口的包装并不一致：
+ * 有的直接返回数组，有的包成 `{ results: [] }`、`{ data: { list: [] } }`、
+ * `{ resources: [] }`。旧实现只认一种，遇到别的形态就会得到 undefined，
+ * 界面表现为「搜索不到任何内容」。这里统一摊平成数组，其余逻辑不再关心包装。
+ */
+const extractList = (payload: unknown, keys: string[]): any[] => {
+  if (Array.isArray(payload)) return payload;
+  if (!payload || typeof payload !== "object") return [];
+  const record = payload as Record<string, unknown>;
+  for (const key of keys) {
+    const value = record[key];
+    if (Array.isArray(value)) return value;
+    if (value && typeof value === "object") {
+      const nested = extractList(value, keys);
+      if (nested.length > 0) return nested;
+    }
+  }
+  return [];
+};
+
+/** 把采集源条目规整成统一字段（兼容 key/id/source、api/url 等写法） */
+const normalizeSite = (raw: any): ApiSite | null => {
+  if (!raw || typeof raw !== "object") return null;
+  const key = String(raw.key ?? raw.id ?? raw.source ?? "").trim();
+  if (!key) return null;
+  return {
+    key,
+    api: String(raw.api ?? raw.apiUrl ?? raw.url ?? ""),
+    name: String(raw.name ?? raw.label ?? raw.title ?? key),
+    detail: raw.detail,
+  };
+};
+
+/**
+ * 把搜索结果条目补齐界面必需字段。
+ *
+ * 部分源用 `name` / `pic` / `cover`，界面与分组逻辑认的是 `title` / `poster`；
+ * 只映射缺失字段，已有字段保持原样，避免覆盖掉源站更精确的数据。
+ */
+const normalizeSearchItem = (raw: any): SearchResult | null => {
+  if (!raw || typeof raw !== "object") return null;
+  const title = String(raw.title ?? raw.name ?? raw.vod_name ?? "").trim();
+  if (!title) return null;
+  return {
+    ...raw,
+    title,
+    poster: raw.poster ?? raw.pic ?? raw.cover ?? raw.vod_pic ?? "",
+    source: String(raw.source ?? raw.source_key ?? raw.site ?? ""),
+    source_name: String(raw.source_name ?? raw.sourceName ?? raw.site_name ?? ""),
+    year: raw.year === undefined || raw.year === null ? "" : String(raw.year),
+  } as SearchResult;
+};
+
 export class API {
   public baseURL: string = "";
 
@@ -271,10 +327,15 @@ export class API {
     return response.json();
   }
 
-  async searchVideos(query: string): Promise<{ results: SearchResult[] }> {
+  async searchVideos(query: string, signal?: AbortSignal): Promise<{ results: SearchResult[] }> {
     const url = `/api/search?q=${encodeURIComponent(query)}`;
-    const response = await this._fetch(url);
-    return response.json();
+    const response = await this._fetch(url, signal ? { signal } : {});
+    const data = await response.json();
+    const list = extractList(data, ["results", "list", "data", "items"]);
+    const results = list
+      .map(normalizeSearchItem)
+      .filter((item): item is SearchResult => !!item);
+    return { results };
   }
 
   /**
@@ -292,8 +353,12 @@ export class API {
     exact = true,
   ): Promise<{ results: SearchResult[] }> {
     const url = `/api/search/one?q=${encodeURIComponent(query)}&resourceId=${encodeURIComponent(resourceId)}`;
-    const response = await this._fetch(url, { signal });
-    const { results } = await response.json();
+    const response = await this._fetch(url, signal ? { signal } : {});
+    const data = await response.json();
+    const list = extractList(data, ["results", "list", "data", "items"]);
+    const results = list
+      .map(normalizeSearchItem)
+      .filter((item): item is SearchResult => !!item);
     return {
       results: exact ? results.filter((item: any) => item.title === query) : results,
     };
@@ -301,8 +366,12 @@ export class API {
 
   async getResources(signal?: AbortSignal): Promise<ApiSite[]> {
     const url = `/api/search/resources`;
-    const response = await this._fetch(url, { signal });
-    return response.json();
+    const response = await this._fetch(url, signal ? { signal } : {});
+    const data = await response.json();
+    const list = extractList(data, ["resources", "sites", "list", "data", "results"]);
+    return list
+      .map(normalizeSite)
+      .filter((site): site is ApiSite => !!site);
   }
 
   async getVideoDetail(source: string, id: string): Promise<VideoDetail> {
