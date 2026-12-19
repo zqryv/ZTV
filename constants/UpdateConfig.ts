@@ -89,6 +89,14 @@ const DOMESTIC_VERSION_MIRRORS: Array<() => string> = [
   () => `https://cdn.jsdelivr.net/gh/${GITHUB_OWNER}/${GITHUB_REPO}@main/package.json?t=${Date.now()}`,
   () => `https://ghproxy.net/${GITHUB_RAW_BASE}/main/package.json?t=${Date.now()}`,
   () => `https://ghfast.top/${GITHUB_RAW_BASE}/main/package.json?t=${Date.now()}`,
+  () => `https://gh-proxy.com/${GITHUB_RAW_BASE}/main/package.json?t=${Date.now()}`,
+  () => `https://ghproxy.cc/${GITHUB_RAW_BASE}/main/package.json?t=${Date.now()}`,
+  () => `https://gh-proxy.net/${GITHUB_RAW_BASE}/main/package.json?t=${Date.now()}`,
+  () => `https://github.moeyy.xyz/${GITHUB_RAW_BASE}/main/package.json?t=${Date.now()}`,
+  () => `https://gh.llkk.cc/${GITHUB_RAW_BASE}/main/package.json?t=${Date.now()}`,
+  () => `https://ghproxy.cn/${GITHUB_RAW_BASE}/main/package.json?t=${Date.now()}`,
+  () => `https://hub.gitmirror.com/${GITHUB_RAW_BASE}/main/package.json?t=${Date.now()}`,
+  () => `https://gitproxy.click/${GITHUB_RAW_BASE}/main/package.json?t=${Date.now()}`,
 ];
 
 const OVERSEAS_VERSION_MIRRORS: Array<() => string> = [
@@ -124,6 +132,13 @@ export const DOWNLOAD_MIRROR_PREFIXES = [
   "https://ghproxy.net/",
   "https://ghfast.top/",
   "https://gh-proxy.com/",
+  "https://ghproxy.cc/",
+  "https://gh-proxy.net/",
+  "https://github.moeyy.xyz/",
+  "https://gh.llkk.cc/",
+  "https://ghproxy.cn/",
+  "https://hub.gitmirror.com/",
+  "https://gitproxy.click/",
   "",
 ];
 
@@ -134,7 +149,7 @@ export const UPDATE_CONFIG = {
   CHECK_INTERVAL: 12 * 60 * 60 * 1000,
 
   /** 单个候选请求超时：并发执行，不再串行累加 */
-  CHECK_TIMEOUT_MS: 4500,
+  CHECK_TIMEOUT_MS: 3500,
 
   /**
    * 整轮检查全部失败后的重试轮数（v2.8.1，参考 OrionTV 的更新重试）。
@@ -182,6 +197,14 @@ export const UPDATE_CONFIG = {
       `https://cdn.jsdelivr.net/gh/${GITHUB_OWNER}/${GITHUB_REPO}@main/${file}?t=${stamp}`,
       `https://ghproxy.net/${GITHUB_RAW_BASE}/main/${file}?t=${stamp}`,
       `https://ghfast.top/${GITHUB_RAW_BASE}/main/${file}?t=${stamp}`,
+      `https://gh-proxy.com/${GITHUB_RAW_BASE}/main/${file}?t=${stamp}`,
+      `https://ghproxy.cc/${GITHUB_RAW_BASE}/main/${file}?t=${stamp}`,
+      `https://gh-proxy.net/${GITHUB_RAW_BASE}/main/${file}?t=${stamp}`,
+      `https://github.moeyy.xyz/${GITHUB_RAW_BASE}/main/${file}?t=${stamp}`,
+      `https://gh.llkk.cc/${GITHUB_RAW_BASE}/main/${file}?t=${stamp}`,
+      `https://ghproxy.cn/${GITHUB_RAW_BASE}/main/${file}?t=${stamp}`,
+      `https://hub.gitmirror.com/${GITHUB_RAW_BASE}/main/${file}?t=${stamp}`,
+      `https://gitproxy.click/${GITHUB_RAW_BASE}/main/${file}?t=${stamp}`,
       `${GITHUB_RAW_BASE}/main/${file}?t=${stamp}`,
     ];
   },

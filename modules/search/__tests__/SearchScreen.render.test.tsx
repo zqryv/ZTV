@@ -1,5 +1,5 @@
 /**
- * 搜索界面渲染测试（SEARCH-UI-R4）。
+ * 搜索界面渲染测试（SEARCH-UI-R5）。
  *
  * 守住几条会让页面直接失效的路径：
  *  1) 首屏能渲染（探索面板 / 榜单在，不要求先输入）；
@@ -14,6 +14,9 @@
 import React from "react";
 import renderer, { act } from "react-test-renderer";
 import { SafeAreaProvider } from "react-native-safe-area-context";
+
+// 真实渲染整页组件树在并行跑全量测试时较慢，放宽单测超时避免 CI 偶发超时
+jest.setTimeout(30000);
 
 // ── 存储：services/api 会间接引用，必须从一开始就 mock 掉原生模块 ──────────
 jest.mock("@react-native-async-storage/async-storage", () => ({
@@ -339,14 +342,16 @@ beforeEach(() => {
   mockSearchSongHits.mockResolvedValue([]);
 });
 
-describe("搜索界面（SEARCH-UI-R4）", () => {
-  it("首屏可渲染：有榜单与「猜你想搜」引导，不要求先输入", async () => {
+describe("搜索界面（SEARCH-UI-R5）", () => {
+  it("首屏只展示搜索相关内容：输入引导，不再有榜单与猜你想搜", async () => {
     const tree = await renderScreen();
     const all = textOf(tree);
 
     expect(all).toContain("搜索");
-    expect(all).toContain("猜你想搜");
-    expect(all).toContain("完整榜单 · 点击即搜");
+    expect(all).toContain("输入片名、剧集、歌曲或歌手开始搜索");
+    expect(all).not.toContain("猜你想搜");
+    expect(all).not.toContain("完整榜单");
+    expect(all).not.toContain("榜单索引");
     expect(all).not.toContain("搜索结果");
   });
 
@@ -484,7 +489,7 @@ describe("搜索界面（SEARCH-UI-R4）", () => {
     expect(findByLabel(tree, "唤出键盘")).toBeTruthy();
   });
 
-  it("清空搜索框：点清空按钮清空正文与结果，回到初始榜单", async () => {
+  it("清空搜索框：点清空按钮清空正文与结果，回到初始输入引导", async () => {
     mockSearchAllSources.mockResolvedValue({
       groups: [group()],
       sources: [],
@@ -506,7 +511,7 @@ describe("搜索界面（SEARCH-UI-R4）", () => {
     expect(findByLabel(tree, "搜索关键词").props.value).toBe("");
     const all = textOf(tree);
     expect(all).not.toContain("搜索结果");
-    expect(all).toContain("完整榜单 · 点击即搜");
+    expect(all).toContain("输入片名、剧集、歌曲或歌手开始搜索");
     // 清空后按钮隐藏（没有内容可清）
     expect(findByLabel(tree, "清空搜索框")).toBeFalsy();
     // 清空后仍可继续输入
@@ -514,21 +519,6 @@ describe("搜索界面（SEARCH-UI-R4）", () => {
       findByLabel(tree, "搜索关键词").props.onChangeText("繁花");
     });
     expect(findByLabel(tree, "搜索关键词").props.value).toBe("繁花");
-  });
-
-  it("点热搜词条会直接发起搜索", async () => {
-    const tree = await renderScreen();
-    const node = findClickableByText(tree, "庆余年 第二季");
-
-    expect(node).toBeTruthy();
-    await act(async () => {
-      node.props.onPress();
-    });
-
-    expect(mockSearchAllSources).toHaveBeenCalledWith(
-      "庆余年 第二季",
-      expect.objectContaining({ signal: expect.anything() }),
-    );
   });
 
   it("多源卡片点击先展开源列表，不直接跳详情", async () => {
@@ -656,25 +646,33 @@ describe("搜索界面（SEARCH-UI-R4）", () => {
     expect(findByLabel(tree, "搜索关键词").props.value).toBe("繁花");
   });
 
-  it("历史记录面板展示并可点选回搜", async () => {
+  it("历史记录在聚焦时展示，并可点选直接发起搜索", async () => {
     const tree = await renderScreen();
 
+    await act(async () => {
+      findByLabel(tree, "搜索关键词").props.onFocus();
+    });
     expect(textOf(tree)).toContain("最近搜索");
     expect(textOf(tree)).toContain("繁花");
+
+    await act(async () => {
+      findByLabel(tree, "搜索历史 繁花").props.onPress();
+    });
+    expect(mockSearchAllSources).toHaveBeenCalledWith(
+      "繁花",
+      expect.objectContaining({ signal: expect.anything() }),
+    );
   });
 
-  it("页头版本徽章点开可见界面版本与构建指纹（确认生效）", async () => {
+  it("不再显示界面版本与构建指纹等更新信息", async () => {
     const tree = await renderScreen();
-    const chip = findByLabel(tree, "查看界面版本与构建指纹");
-
-    expect(chip).toBeTruthy();
-    await act(async () => {
-      chip.props.onPress();
-    });
-
     const all = textOf(tree);
-    expect(all).toContain("SEARCH-UI-R4");
-    expect(all).toContain("构建指纹 56c5c844");
+
+    expect(findByLabel(tree, "查看界面版本与构建指纹")).toBeFalsy();
+    expect(all).not.toContain("界面版本");
+    expect(all).not.toContain("构建指纹");
+    expect(all).not.toContain("SEARCH-UI-R4");
+    expect(all).not.toContain("重构版");
   });
 
   it("输入框聚焦后展开历史下拉，按输入过滤并可单条删除", async () => {

@@ -136,12 +136,20 @@ check("大屏命中 TV 形态（Web 也能拿到 10-foot 标尺）",
   m1080.isTVLike && m720.isTVLike && m4k.isTVLike);
 
 // ── 4. 静态不变式 ─────────────────────────────────────────────────────────
-for (const page of ["modules/search/SearchScreen.tsx", "modules/music/MusicScreen.tsx", "modules/radio/RadioScreen.tsx"]) {
+for (const page of ["modules/music/MusicScreen.tsx", "modules/radio/RadioScreen.tsx"]) {
   check(`${page} 左栏滚动兜底`,
     has(page, "contentContainerStyle={dyn.leftColumnContent}") && has(page, "leftColumnContent"));
   check(`${page} 分栏受可用高度约束`, has(page, "maxHeight: m.contentHeight"));
   check(`${page} 使用最小点击区标尺`, has(page, "minTouchTarget"));
 }
+// v2.8.1 SEARCH-UI-R5：搜索页取消左右分栏，结果区占满可用宽度，电视 / 投影仪不再被挤压
+check("搜索页结果主区域全宽显示",
+  has("modules/search/SearchScreen.tsx", "resultsMain") &&
+  has("modules/search/SearchScreen.tsx", 'width: "100%"') &&
+  has("modules/search/SearchScreen.tsx", "gridCardWidth") &&
+  has("modules/search/SearchScreen.tsx", "minTouchTarget") &&
+  has("modules/search/SearchScreen.tsx", "contentContainerStyle={dyn.resultContent}") &&
+  !has("modules/search/SearchScreen.tsx", "leftColumnWide"));
 check("音乐右栏按扣除侧栏后的宽度推导", has("modules/music/MusicScreen.tsx", "metrics.contentWidth - metrics.leftWidth"));
 check("系统字体缩放已关闭", has("components/ThemedText.tsx", "allowFontScaling={false}") &&
   has("components/ThemedText.tsx", "maxFontSizeMultiplier={1}"));
@@ -162,9 +170,9 @@ check("首项有 TV 初始焦点", has("modules/music/MusicScreen.tsx", "hasTVPr
   has("modules/radio/RadioScreen.tsx", "hasTVPreferredFocus"));
 // v2.8.0：自绘屏幕键盘已移除，输入回到系统 / 遥控器自带键盘。
 // 大屏侧仍要保证搜索框不溢出左栏、且能被遥控器激活并输入。
-check("搜索页左栏输入区按宽度自适应",
+check("搜索页输入区按宽度自适应",
   !exists("components/SearchKeyboard.tsx") &&
-  has("modules/search/SearchScreen.tsx", "leftColumnWide") &&
+  has("modules/search/SearchScreen.tsx", "resultsMain") &&
   has("modules/search/SearchScreen.tsx", "inputRef.current?.focus()"));
 check("添加源弹窗保存按钮有焦点态",
   has("modules/radio/RadioScreen.tsx", "modalBtnFocused") &&

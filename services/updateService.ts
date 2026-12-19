@@ -16,6 +16,7 @@ import { DeviceUtils } from "@/utils/DeviceUtils";
 import Logger from "@/utils/Logger";
 import { getLocalBuildId } from "@/constants/BuildInfo";
 import {
+  dedupeUrlsByBase,
   getReleaseAssetUrls,
   getUpdateRegion,
   setUpdateRegion,
@@ -52,6 +53,8 @@ export interface VersionInfo {
   builtAt: string;
   /** 安装包体积（字节，来自 Release 资产元数据；未知时为 0） */
   assetSize: number;
+  /** 该结果来自哪个端点（用于识别权威的 Pages version.json，便于尽早结束竞速） */
+  origin?: string;
 }
 
 /** build-info.json 的结构 */
@@ -257,10 +260,17 @@ class UpdateService {
       buildId,
       builtAt,
       assetSize: Number(asset?.size ?? 0) || 0,
+      origin: "github-api",
     };
   }
 
-  private fromPackage(pkg: { version?: string }, target: UpdateTarget, buildId = "", builtAt = ""): VersionInfo {
+  private fromPackage(
+    pkg: { version?: string },
+    target: UpdateTarget,
+    buildId = "",
+    builtAt = "",
+    origin = "",
+  ): VersionInfo {
     const version = this.normalizeVersion(pkg.version ?? "");
     if (!version) throw new Error("package.json 中没有有效版本号");
     return {
@@ -275,6 +285,7 @@ class UpdateService {
       buildId,
       builtAt,
       assetSize: 0,
+      origin,
     };
   }
 
@@ -342,28 +353,51 @@ class UpdateService {
    */
   private async fetchRemoteBuildInfo(timeoutMs: number): Promise<RemoteBuildInfo | null> {
     const channelUrls = await getBuildInfoChannelUrls().catch(() => [] as string[]);
-    const urls = Array.from(new Set([...channelUrls, ...UPDATE_CONFIG.getBuildInfoUrls()]));
+    // 去重：通道候选与静态候选会生成不同的时间戳，同一端点不能请求两次
+    const urls = dedupeUrlsByBase([...channelUrls, ...UPDATE_CONFIG.getBuildInfoUrls()]);
+    if (urls.length === 0) return null;
     /**
-     * v2.8.1：不再「谁先返回用谁」。
+     * v2.8.1：不再「谁先返回用谁」，也不等全部端点都超时。
      *
-     * 构建指纹决定「版本号不变时是否提示更新」，读到一个滞后的副本
-     * （jsDelivr 的 @main 缓存）就会漏掉更新。这里收齐所有成功响应，
-     * 按 URL 顺序（Pages 置顶）取第一个带 buildId 的结果，
-     * 而不是被最快的那个镜像带偏。
+     * 构建指纹决定「版本号不变时是否提示更新」，读到滞后的副本
+     * （jsDelivr 的 @main 缓存）就会漏掉更新。这里：
+     *  - Pages 的 build-info.json 一旦返回有效 buildId，立即采用（无缓存滞后）；
+     *  - 其余镜像只作为兜底：Pages 在 1.8s 内未返回时，用已拿到的任意有效结果；
+     *  - 全部端点都失败时返回 null，判定退回版本号比较。
+     * 相比旧实现 Promise.all 等所有镜像（含死源）到超时，检查速度明显更快。
      */
-    const settled = await Promise.all(
-      urls.map((url) =>
+    const pagesUrl = urls.find((url) => url.includes("github.io"));
+    return new Promise((resolve) => {
+      let settled = false;
+      let pending = urls.length;
+      let fallback: RemoteBuildInfo | null = null;
+      const finish = (info: RemoteBuildInfo | null) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(info);
+      };
+      const timer = setTimeout(() => finish(fallback), Math.min(timeoutMs, 1800));
+      urls.forEach((url) => {
         swallowRejection(
           this.fetchJson<RemoteBuildInfo>(url, timeoutMs, { Accept: "application/json" }),
-        ).catch(() => null),
-      ),
-    );
-    const first = settled.find((info) => !!info && !!String(info.buildId ?? "").trim());
-    if (!first) {
-      logger.debug("build-info unavailable, fallback to version compare");
-      return null;
-    }
-    return first;
+        )
+          .then((info) => {
+            const valid = !!info && !!String(info.buildId ?? "").trim();
+            if (!valid) return;
+            if (url === pagesUrl) {
+              finish(info);
+              return;
+            }
+            if (!fallback) fallback = info;
+          })
+          .catch(() => null)
+          .finally(() => {
+            pending -= 1;
+            if (pending === 0) finish(fallback);
+          });
+      });
+    });
   }
 
   private async raceVersionInfo(): Promise<VersionInfo> {
@@ -389,16 +423,16 @@ class UpdateService {
     // v2.5.0：按用户所在网络优选国内 / 海外通道，再与原有镜像合并去重；
     // 全部并发竞速，任一地区端点可用即可完成版本检查。
     const channelUrls = await getVersionChannelUrls().catch(() => [] as string[]);
-    const mirrorUrls = Array.from(new Set([
+    const mirrorUrls = dedupeUrlsByBase([
       ...channelUrls,
       ...UPDATE_CONFIG.getVersionMirrorUrls(),
-    ]));
+    ]);
     const mirrorPromises = mirrorUrls.map((url) =>
       swallowRejection(
         this.fetchJson<{ version?: string }>(url, timeout, { Accept: "application/json" }, controller.signal).then(
           async (pkg) => {
             const build = await buildInfoPromise.catch(() => null);
-            return this.fromPackage(pkg, target, build?.buildId ?? "", build?.builtAt ?? "");
+            return this.fromPackage(pkg, target, build?.buildId ?? "", build?.builtAt ?? "", url);
           },
         ),
       ),
@@ -459,14 +493,19 @@ class UpdateService {
       let best: VersionInfo | null = null;
       let remaining = candidates.length;
       let finished = false;
+      let graceTimer: ReturnType<typeof setTimeout> | null = null;
       const current = this.getCurrentVersion();
 
       const finish = () => {
         if (finished) return;
         finished = true;
+        if (graceTimer) clearTimeout(graceTimer);
         if (best) resolve(best);
         else reject(new Error("所有版本源均不可用"));
       };
+
+      const isPagesVersion = (info: VersionInfo) =>
+        !!info.origin && info.origin.includes("github.io") && info.origin.includes("version.json");
 
       candidates.forEach((promise) => {
         promise
@@ -479,6 +518,13 @@ class UpdateService {
               (cmp === 0 && best.source !== "github-api" && info.source === "github-api");
             if (better) best = info;
 
+            // 权威的自有 Pages version.json 到达即可定论（无 CDN 缓存滞后），
+            // 不必再等那些已失效的镜像拖到超时 —— 这是检查更新慢的主要来源。
+            if (isPagesVersion(info)) {
+              finish();
+              return;
+            }
+            // GitHub API 给出更高版本：信息最全，直接采用
             if (
               !finished &&
               best &&
@@ -487,6 +533,17 @@ class UpdateService {
             ) {
               finish();
               return;
+            }
+            // GitHub API 版本不低于本机、但 Pages 还没回来：最多再等 800ms，
+            // 避免被失效镜像拖满整个超时窗口（Pages 若先回会在上面直接结束）。
+            if (
+              !finished &&
+              !graceTimer &&
+              best &&
+              best.source === "github-api" &&
+              this.compareVersions(best.version, current) >= 0
+            ) {
+              graceTimer = setTimeout(() => finish(), 800);
             }
             if (remaining === 0) finish();
           })

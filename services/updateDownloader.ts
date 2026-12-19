@@ -51,6 +51,19 @@ const ASSUMED_MIN_SPEED_BYTES_PER_SEC = 12 * 1024;
 /** 同一块在同一个源上的重试次数（弱网下 TCP reset 极常见，就地重试最省事） */
 const CHUNK_RETRIES = 2;
 
+/**
+ * 同一源并发下载的分块数。
+ *
+ * 国内加速镜像常按「单连接」限速，串行 512KB 一块一块下，即使镜像本身
+ * 有几百 KB/s 的带宽，也容易被单连接限速拖成十几分钟。开 4 路并行后
+ * 单源吞吐可提升数倍，同时每路仍是独立的 Range 请求，失败重试与续传
+ * 逻辑不变。
+ */
+export const DOWNLOAD_CONCURRENCY = 4;
+
+/** 开下前并发探测候选源的最长等待：按响应延迟把最快的国内镜像排到最前 */
+const PROBE_TIMEOUT_MS = 3000;
+
 /** 整包最大合法体积：超过它基本可以判定下的是错误内容 */
 export const MAX_ASSET_BYTES = 2 * 1024 * 1024 * 1024;
 
@@ -185,15 +198,16 @@ function flushQuietly(res: any): void {
 async function probeSource(
   blob: any,
   url: string,
-  signal?: { aborted: boolean }
-): Promise<{ total: number; rangeSupported: boolean }> {
+  signal?: { aborted: boolean },
+  timeoutMs = 12000
+): Promise<{ total: number; rangeSupported: boolean; headers: any }> {
   if (signal?.aborted) throw new Error("已取消");
 
   const res = await blob
     .config({
-      // 探测只取 1 字节，正常情况下几百毫秒就回；12 秒仍无响应说明这个源
-      // 已经从「慢」变成「不通」，早点判死才能尽快切到下一个源。
-      timeout: 12000,
+      // 探测只取 1 字节，正常情况下几百毫秒就回；超时说明这个源已经
+      // 从「慢」变成「不通」，早点判死才能尽快切到下一个源。
+      timeout: timeoutMs,
     })
     .fetch("GET", url, { Range: "bytes=0-0" });
 
@@ -204,7 +218,7 @@ async function probeSource(
   if (status === 416) {
     // 已经下完了（Range 超出范围），按总长度返回
     flushQuietly(res);
-    return { total: parseTotalFromContentRange(headerOf(headers, "content-range")), rangeSupported: true };
+    return { total: parseTotalFromContentRange(headerOf(headers, "content-range")), rangeSupported: true, headers };
   }
   if (status < 200 || status >= 300) {
     flushQuietly(res);
@@ -230,28 +244,34 @@ async function probeSource(
   }
 
   flushQuietly(res);
-  return { total, rangeSupported };
+  return { total, rangeSupported, headers };
 }
 
 /**
- * 只取响应头（Range 0-0 + 立即 flush），用于跨源一致性校验。
- * 不返回文件，避免把 1 字节的内容留在临时目录里。
+ * 开下前并发探测所有候选源，按响应延迟排序。
+ *
+ * 国内可用镜像会随时间变化，固定顺序经常让用户卡在某个「能连但很慢 / 已失效」
+ * 的源上等超时。这里对全部候选同时发 1 字节 Range 探测（每个都有 6s 上限），
+ * 成功的按延迟从快到慢排，失败的保留原顺序放最后（仍会在主循环里尝试并
+ * 记录具体失败原因，用于错误提示）。
  */
-async function probeSourceDetail(
+async function rankUrlsByLatency(
   blob: any,
-  url: string
-): Promise<{ headers: any; status: number; total: number }> {
-  const res = await blob.config({ timeout: 12000 }).fetch("GET", url, { Range: "bytes=0-0" });
-  const info: any = res.info();
-  const headers = info?.headers ?? {};
-  const status = Number(info?.status ?? 0);
-  const total = parseTotalFromContentRange(headerOf(headers, "content-range")) || parseContentLength(headers);
-  try {
-    res.flush?.();
-  } catch {
-    // ignore
-  }
-  return { headers, status, total };
+  urls: string[],
+  signal?: { aborted: boolean }
+): Promise<{ url: string; index: number; ms: number; probe: { total: number; rangeSupported: boolean; headers: any } | null }[]> {
+  const probed = await Promise.all(
+    urls.map(async (url, index) => {
+      const startedAt = Date.now();
+      try {
+        const probe = await probeSource(blob, url, signal, PROBE_TIMEOUT_MS);
+        return { url, index, ms: Date.now() - startedAt, probe };
+      } catch {
+        return { url, index, ms: Number.MAX_SAFE_INTEGER, probe: null };
+      }
+    })
+  );
+  return probed.sort((a, b) => a.ms - b.ms || a.index - b.index);
 }
 
 /**
@@ -360,13 +380,18 @@ async function downloadWithRange(
     return [etag, lastModified, len].filter(Boolean).join("|");
   };
 
-  // 依次尝试各源；同一个源支持多轮（因为分块级别已经能续传，单源多试也有效）
-  for (let urlIndex = 0; urlIndex < urls.length; urlIndex += 1) {
-    const url = urls[urlIndex];
+  // 先并发探测全部候选源，按延迟从快到慢排序，避免卡在失效 / 慢速镜像上
+  const ranked = await rankUrlsByLatency(blob, urls, signal);
+
+  // 依次尝试各源（已按响应速度排序）；同一个源支持多轮（分块级别已能续传）
+  for (let urlIndex = 0; urlIndex < ranked.length; urlIndex += 1) {
+    const url = ranked[urlIndex].url;
     if (signal?.aborted) throw new Error("已取消");
 
     try {
-      const probe = await probeSource(blob, url, signal);
+      // 探测阶段已成功的源直接复用结果；失败的源在主循环里重试一次，
+      // 以拿到具体失败原因（HTML 拦截 / 超时 / 连接失败）用于错误提示。
+      const probe = ranked[urlIndex].probe ?? (await probeSource(blob, url, signal, 8000));
       if (!total && probe.total) total = probe.total;
 
       if (!probe.rangeSupported) {
@@ -407,7 +432,8 @@ async function downloadWithRange(
 
       // 已有分块时，确认当前源与续传内容是否同源同版本
       if (done > 0) {
-        const currentFp = fingerprintOf((await probeSourceDetail(blob, url)).headers, total);
+        // 探测响应头已经包含 ETag / Last-Modified / 总长，直接复用，少发一次请求
+        const currentFp = fingerprintOf(probe.headers, total);
         // 内存里没有基准时，先看上次运行落盘的记录（跨 App 重启生效）
         if (chunkFingerprint === null) {
           const stored = await readStoredFingerprint();
@@ -429,7 +455,7 @@ async function downloadWithRange(
           done = 0;
         }
       } else if (chunkFingerprint === null) {
-        chunkFingerprint = fingerprintOf((await probeSourceDetail(blob, url)).headers, total);
+        chunkFingerprint = fingerprintOf(probe.headers, total);
         await writeStoredFingerprint(chunkFingerprint);
       }
 
@@ -440,9 +466,20 @@ async function downloadWithRange(
         sourceHost: hostOf(url),
       });
 
-      for (let index = 0; index < chunkCount; index += 1) {
-        if (signal?.aborted) throw new Error("已取消");
+      /**
+       * 并行下载分块（DOWNLOAD_CONCURRENCY 路）。
+       *
+       * 每个 worker 领取一个未完成的分块；已完成 / 不完整的残留分块处理方式
+       * 与串行版本一致。单块失败会在同源就地重试 2 次（带退避），仍失败则
+       * 标记整源失败，其余 worker 在完成当前请求后退出，由外层换下一个源 ——
+       * 已下好的分块全部保留用于续传。
+       */
+      let nextChunkIndex = 0;
+      let doneBytes = done;
+      let sourceFailed = false;
+      const workerCount = Math.max(1, Math.min(DOWNLOAD_CONCURRENCY, chunkCount));
 
+      const downloadChunk = async (index: number): Promise<void> => {
         const start = index * CHUNK;
         const end = Math.min(start + CHUNK, total) - 1;
         const chunkPath = `${chunkDir}/${String(index).padStart(6, "0")}.part`;
@@ -451,19 +488,11 @@ async function downloadWithRange(
         // 该块已完整存在 → 跳过（这就是断点续传的核心）
         if (await blob.fs.exists(chunkPath)) {
           const st = await blob.fs.stat(chunkPath);
-          if (Number(st?.size ?? 0) === expectedChunk) continue;
+          if (Number(st?.size ?? 0) === expectedChunk) return;
           // 存在但不完整 → 删掉重下这一块
           await blob.fs.unlink(chunkPath).catch(() => undefined);
         }
 
-        /**
-         * 一块之内就地重试。
-         *
-         * 弱网下 TCP reset / 连接中断是常态而非异常：如果每次抖动都把整块抛给
-         * 外层换源，就会表现为「进度反复回退、看起来老是中断」。这里先在同一源
-         * 上重试 2 次（带退避），实在不行才交给外层换源 —— 而外层换源时已下
-         * 好的块全部保留。
-         */
         let lastChunkError: unknown = null;
         let chunkDone = false;
 
@@ -544,15 +573,39 @@ async function downloadWithRange(
 
         if (!chunkDone) throw lastChunkError ?? new Error(`分块 ${index + 1} 下载失败`);
 
-        done = await measureDone();
+        doneBytes += expectedChunk;
         onProgress?.({
           // 留 1% 给最后的拼接与校验，避免停在 100% 却还在写盘
-          percent: Math.min(99, Math.floor((done / total) * 100)),
-          receivedBytes: done,
+          percent: Math.min(99, Math.floor((doneBytes / total) * 100)),
+          receivedBytes: doneBytes,
           totalBytes: total,
           sourceHost: hostOf(url),
         });
-      }
+      };
+
+      const worker = async (): Promise<void> => {
+        while (true) {
+          if (signal?.aborted) throw new Error("已取消");
+          if (sourceFailed) return;
+          const index = nextChunkIndex;
+          nextChunkIndex += 1;
+          if (index >= chunkCount) return;
+          try {
+            await downloadChunk(index);
+          } catch (error) {
+            sourceFailed = true;
+            throw error;
+          }
+        }
+      };
+
+      const settled = await Promise.allSettled(
+        Array.from({ length: workerCount }, () => worker())
+      );
+      const failedWorker = settled.find(
+        (item): item is PromiseRejectedResult => item.status === "rejected"
+      );
+      if (failedWorker) throw failedWorker.reason;
 
       // 全部分块就绪：按顺序拼接到目标文件
       if (await blob.fs.exists(targetPath)) {
@@ -592,7 +645,7 @@ async function downloadWithRange(
     } catch (error) {
       failures.push(classifyUpdateFailure(error, "download"));
       logger.warn(
-        `[Download] 源 ${urlIndex + 1}/${urls.length} (${hostOf(url)}) 失败：${String(error)}`
+        `[Download] 源 ${urlIndex + 1}/${ranked.length} (${hostOf(url)}) 失败：${String(error)}`
       );
       // 不删除已完成的 chunk：换源后可以接着用，这是弱网下最重要的资产
     }

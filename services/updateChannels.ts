@@ -64,9 +64,17 @@ export const DOMESTIC_BASES = [
   `https://fastly.jsdelivr.net/gh/${OWNER}/${REPO}@main`,
   `https://gcore.jsdelivr.net/gh/${OWNER}/${REPO}@main`,
   `https://cdn.jsdelivr.net/gh/${OWNER}/${REPO}@main`,
-  /** 国内 raw 加速代理（OrionTV 使用）：jsDelivr 全挂或缓存滞后时的补充 */
+  /** 国内 raw 加速代理：jsDelivr 全挂或缓存滞后时的补充，多镜像并发竞速 */
   `https://ghfast.top/${GH_RAW}`,
   `https://ghproxy.net/${GH_RAW}`,
+  `https://gh-proxy.com/${GH_RAW}`,
+  `https://ghproxy.cc/${GH_RAW}`,
+  `https://gh-proxy.net/${GH_RAW}`,
+  `https://github.moeyy.xyz/${GH_RAW}`,
+  `https://gh.llkk.cc/${GH_RAW}`,
+  `https://ghproxy.cn/${GH_RAW}`,
+  `https://hub.gitmirror.com/${GH_RAW}`,
+  `https://gitproxy.click/${GH_RAW}`,
 ];
 
 /** GitHub 直连：海外 / 企业网络最优，国内常被阻断，放末位兜底 */
@@ -83,6 +91,13 @@ export const DOWNLOAD_MIRROR_PREFIXES = [
   "https://ghproxy.net/",
   "https://ghfast.top/",
   "https://gh-proxy.com/",
+  "https://ghproxy.cc/",
+  "https://gh-proxy.net/",
+  "https://github.moeyy.xyz/",
+  "https://gh.llkk.cc/",
+  "https://ghproxy.cn/",
+  "https://hub.gitmirror.com/",
+  "https://gitproxy.click/",
   "",
 ];
 
@@ -172,6 +187,19 @@ const preferLastFastest = async (urls: string[]): Promise<string[]> => {
  *   3. GitHub raw 直连 —— 海外 / 企业网络的理论最优；
  *   4. Pages / 镜像的 package.json —— 最后兜底。
  */
+/** 去掉 `?t=` 时间戳后再去重：同一端点只保留一份，避免重复请求拖慢检查 */
+export const dedupeUrlsByBase = (urls: string[]): string[] => {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const url of urls) {
+    const base = url.split("?")[0];
+    if (seen.has(base)) continue;
+    seen.add(base);
+    out.push(url);
+  }
+  return out;
+};
+
 export const getVersionChannelUrls = async (): Promise<string[]> => {
   const region = await getUpdateRegion();
 
@@ -193,7 +221,7 @@ export const getVersionChannelUrls = async (): Promise<string[]> => {
 
   const ordered = orderByRegion(domestic, overseas, region);
   // Pages 的 version.json 永远置顶：它是唯一没有缓存滞后的自有端点
-  return preferLastFastest(Array.from(new Set([...primary, ...ordered])));
+  return preferLastFastest(dedupeUrlsByBase([...primary, ...ordered]));
 };
 
 /**
@@ -214,7 +242,7 @@ export const getBuildInfoChannelUrls = async (): Promise<string[]> => {
     ...OVERSEAS_BASES.map((b) => `${b}/build-info.json`),
     ...FALLBACK_BASES.map((b) => `${b}/build-info.json`),
   ]);
-  return preferLastFastest(Array.from(new Set([...primary, ...orderByRegion(domestic, overseas, region)])));
+  return preferLastFastest(dedupeUrlsByBase([...primary, ...orderByRegion(domestic, overseas, region)]));
 };
 
 /** 安装包直链的国内 / 海外候选，供 downloadRelease 换源重试 */

@@ -203,7 +203,19 @@ check("build-info 首个候选是 Pages（避免读到滞后指纹）",
   buildInfoBody.indexOf("${PAGES_BASE}/${file}") > -1 &&
   buildInfoBody.indexOf("${PAGES_BASE}/${file}") < buildInfoBody.indexOf("fastly.jsdelivr.net"),
   `pages@${buildInfoBody.indexOf("${PAGES_BASE}/${file}")} fastly@${buildInfoBody.indexOf("fastly.jsdelivr.net")}`);
-check("安装包多镜像换源", (updateConfig.match(/https:\/\/gh/g) || []).length >= 2);
+check("安装包多镜像换源（含多家国内加速渠道）",
+  (updateConfig.match(/https:\/\/gh/g) || []).length >= 6 &&
+  updateConfig.includes("github.moeyy.xyz") &&
+  updateConfig.includes("ghproxy.cc") &&
+  channels.includes("github.moeyy.xyz") &&
+  channels.includes("ghproxy.cc"));
+check("下载并发分块与镜像测速排序",
+  has("services/updateDownloader.ts", "DOWNLOAD_CONCURRENCY") &&
+  has("services/updateDownloader.ts", "rankUrlsByLatency") &&
+  has("services/updateDownloader.ts", "Promise.allSettled"));
+check("版本检查候选按基础地址去重",
+  has("services/updateChannels.ts", "dedupeUrlsByBase") &&
+  has("services/updateService.ts", "dedupeUrlsByBase"));
 check("更新弹窗按钮使用统一焦点控件",
   has("components/UpdateModal.tsx", "FocusablePressable") &&
   has("components/UpdateModal.tsx", "立即更新") &&

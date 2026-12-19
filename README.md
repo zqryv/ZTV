@@ -4,7 +4,23 @@
 
 ## ✨ ZTV 功能
 
-### 本轮重构（v2.8.1 · 删除重写搜索界面 `SEARCH-UI-R4`，影视 + 歌曲统一检索，修复键盘与清空）
+### 本轮优化（v2.8.1 · 搜索界面 `SEARCH-UI-R5` 重排 + 国内镜像更新提速）
+
+版本号仍为 **2.8.1**，直接覆盖实现。针对「界面混乱、电视/投影仪结果位于最右侧显示不全」与「更新速度始终很慢」重做界面布局与更新链路。
+
+- **搜索界面（`SEARCH-UI-R5`，`modules/search/SearchScreen.tsx`）**
+  - **只保留与搜索相关的内容**：删除猜你想搜 / 榜单索引 / 热门榜单 / 匹配影片 / 历史面板等探索区，删除页头的「v2.8.1 重构版」版本徽章与界面版本 / 构建指纹信息卡；首屏只剩搜索框与一句输入引导，历史记录仅在输入框聚焦时以浮层下拉出现（不挤压结果布局）。
+  - **结果占据画面主区域，电视/投影仪完整显示**：取消左右分栏（不再有左栏占宽），改为「顶部搜索栏 + 下方全宽结果区」单列布局；结果区 `flex: 1` 占满剩余高度与 100% 宽度，影视卡片按可用宽度自适应 2~4 列网格（`gridCardWidth` 由 `contentWidth` 与列数计算），加载骨架屏与「加载更多」同样全宽。
+  - **保留搜索能力**：影视多源聚合与在线歌曲并发检索、影视/歌曲 tab 与数量、分类筛选与排序、失败源重试与源状态条、按剧合并卡片；`TextInput` 直接聚焦、提交后 `blur`、常驻「唤出键盘」与「清空搜索框」按钮、空关键词提示、手机扫码远程输入。
+- **更新速度优化**
+  - **扩充国内镜像渠道** —— `constants/UpdateConfig.ts`、`services/updateChannels.ts`：下载镜像前缀在 ghproxy.net / ghfast.top / gh-proxy.com 基础上新增 ghproxy.cc、gh-proxy.net、github.moeyy.xyz、gh.llkk.cc、ghproxy.cn、hub.gitmirror.com、gitproxy.click（两处列表保持一致）；版本 / 构建指纹候选同步补充这些镜像。
+  - **下载前并发测速选最快源** —— `services/updateDownloader.ts`：新增 `rankUrlsByLatency`，对全部候选源同时发 1 字节 Range 探测（3s 上限），按响应延迟从快到慢排序，避免卡在失效/慢速镜像上等超时；探测响应头直接复用于 ETag/Last-Modified 指纹，减少一次请求。
+  - **分块并行下载** —— `services/updateDownloader.ts`：新增 `DOWNLOAD_CONCURRENCY = 4`，同一源 4 路并发下载 512KB 分块，突破单连接限速；进度按已完成字节单调递增，单块失败仍同源重试 2 次，整源失败保留已下分块续传。
+  - **版本检查提速** —— `services/updateService.ts`、`services/updateChannels.ts`：新增 `dedupeUrlsByBase` 按基础地址去重（避免同一端点带不同时间戳重复请求）；`fetchRemoteBuildInfo` 改为 Pages `build-info.json` 到达即采用、其余镜像仅作 1.8s 兜底；`pickBest` 在权威 Pages `version.json` 到达或 GitHub API 版本不低于本机后最多再等 800ms 即结束竞速；单端点检查超时从 4.5s 收紧到 3.5s。
+- **测试与验证**：`tsc --noEmit` 0 错误；`eslint` 改动文件 0 error；Jest **26 suites / 342 tests** 全通过（更新搜索界面用例，覆盖仅搜索内容、无版本信息、历史聚焦搜索等）；`verifyRefactor` 65/65、`verifyModules` 47/47、`verifyLargeScreenMatrix` 246/246、`verifyHarmonyApp` 43/43、`verifyAudioSources` 14/14、`syncHarmonyVersion --check` 通过。
+- **构建指纹**：`004364c153d0a46b`（上一版 `a164e95cbe4fa46b`）。
+
+### 上一轮重构（v2.8.1 · 删除重写搜索界面 `SEARCH-UI-R4`，影视 + 歌曲统一检索，修复键盘与清空）
 
 版本号仍为 **2.8.1**，直接覆盖实现。针对「搜不到视频 / 歌曲、再次输入调不出键盘、无法清空搜索框」三处故障，**删除旧 `modules/search/SearchScreen.tsx`（R3，1829 行）后从零重写**，并加固后端接口兼容与歌曲检索。
 

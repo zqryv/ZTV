@@ -18,6 +18,12 @@ const read = (rel) => fs.readFileSync(path.resolve(root, rel), "utf8");
 /** 文件存在才读，避免「断言某文件已删除」时脚本本身先崩掉 */
 const exists = (rel) => fs.existsSync(path.resolve(root, rel));
 const has = (rel, text) => exists(rel) && read(rel).includes(text);
+/** 剥掉注释后再判断标识符是否存在，避免「说明删了什么」的注释误报 */
+const stripComments = (text) =>
+  text
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/(^|[^:])\/\/[^\n]*/g, "$1");
+const hasCode = (rel, text) => exists(rel) && stripComments(read(rel)).includes(text);
 
 /** 极简 TS 加载器，直接读取项目里的真实常量 */
 function loadTs(rel) {
@@ -62,10 +68,19 @@ check("标尺按栏宽推导封面且受可用高度约束",
   has("utils/LargeScreen.ts", "leftWidth * coverRatio") &&
   has("utils/LargeScreen.ts", "contentHeight * 0.34"));
 
-for (const page of ["modules/search/SearchScreen.tsx", "modules/radio/RadioScreen.tsx", "modules/music/MusicScreen.tsx"]) {
+for (const page of ["modules/radio/RadioScreen.tsx", "modules/music/MusicScreen.tsx"]) {
   check(`${page} 使用统一标尺`, has(page, "useCompactLayout"));
   check(`${page} 大屏左右分栏`, has(page, "columnsWide") && has(page, "leftColumnWide"));
 }
+check("搜索页使用统一标尺", has("modules/search/SearchScreen.tsx", "useCompactLayout"));
+// v2.8.1 SEARCH-UI-R5：搜索页改为「顶部搜索栏 + 全宽结果主区域」单列布局，
+// 不再使用左右分栏，避免电视 / 投影仪上结果区被左侧探索栏挤压显示不全。
+check("搜索页结果占据全宽主区域（无左右分栏）",
+  has("modules/search/SearchScreen.tsx", "resultsMain") &&
+  has("modules/search/SearchScreen.tsx", 'width: "100%"') &&
+  has("modules/search/SearchScreen.tsx", "gridCardWidth") &&
+  !has("modules/search/SearchScreen.tsx", "leftColumnWide") &&
+  !has("modules/search/SearchScreen.tsx", "columnsWide"));
 // v2.8.0：自绘屏幕键盘与拼音 IME 已按 2.0 的方式移除，输入统一走系统 /
 // 遥控器自带键盘。关键是「按一下就把焦点交给 TextInput」这条路径必须存在，
 // 否则电视端仍然打不出字。
@@ -78,12 +93,21 @@ check("搜索框走系统 / 遥控器自带键盘",
   has("modules/search/SearchScreen.tsx", "onSubmitEditing"));
 check("音乐封面尺寸取自标尺", has("modules/music/MusicScreen.tsx", "const coverSize = metrics.coverSize"));
 check("右栏曲目网格与精选榜单", has("modules/music/MusicScreen.tsx", "gridColumns") && has("modules/music/MusicScreen.tsx", "精选榜单"));
-// v2.8.1：搜索页推倒重写为「输入条 / 探索栏 / 结果区」三段式，旧版的
-// 「TOP5 + 猜你想搜」被合并成左栏的「猜你想搜 TOP5」面板 —— 断言跟着改，
-// 但要求「免输入即可点进榜单」这条体验不能丢。
-check("搜索页「猜你想搜」TOP5",
-  has("modules/search/SearchScreen.tsx", "HOT_TOP_ITEMS.slice(0, 5)") &&
-  has("modules/search/SearchScreen.tsx", "猜你想搜"));
+// v2.8.1 SEARCH-UI-R5：界面只保留与搜索相关的内容 —— 删除猜你想搜 / 榜单 /
+// 探索面板，并删除页头的界面版本与构建指纹信息；首屏只留搜索框与输入引导。
+check("搜索页仅显示搜索相关内容（无榜单 / 探索面板 / 版本信息）",
+  !hasCode("modules/search/SearchScreen.tsx", "猜你想搜") &&
+  !hasCode("modules/search/SearchScreen.tsx", "HOT_TOP_ITEMS") &&
+  !hasCode("modules/search/SearchScreen.tsx", "完整榜单") &&
+  !hasCode("modules/search/SearchScreen.tsx", "榜单索引") &&
+  !hasCode("modules/search/SearchScreen.tsx", "查看界面版本与构建指纹") &&
+  !hasCode("modules/search/SearchScreen.tsx", "SEARCH-UI-R4") &&
+  hasCode("modules/search/SearchScreen.tsx", "输入片名、剧集、歌曲或歌手开始搜索"));
+check("搜索页可重新聚焦与清空搜索框",
+  has("modules/search/SearchScreen.tsx", "openKeyboard") &&
+  has("modules/search/SearchScreen.tsx", "releaseInputFocus") &&
+  has("modules/search/SearchScreen.tsx", "clearKeyword") &&
+  has("modules/search/SearchScreen.tsx", 'accessibilityLabel="清空搜索框"'));
 // v2.8.1 搜索重建：结果必须按剧合并，否则十几源刷屏。
 // 合并逻辑单独成组（modules/search/group.ts），与归一化/打分解耦；
 // 类型 TitleGroup 在 types.ts，界面只消费合并后的分组。

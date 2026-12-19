@@ -34,11 +34,15 @@ const DIRECT =
   "https://github.com/zqryv/ZTV/releases/download/v2.8.1/ZTV-v2.8.1-android-tv.apk";
 
 describe("下载镜像配置（国内加速）", () => {
-  it("常量与通道两处镜像前缀一致，均包含 ghfast.top 且直连在末位", () => {
+  it("常量与通道两处镜像前缀一致，包含多家国内镜像且直连在末位", () => {
     expect(DOWNLOAD_MIRROR_PREFIXES).toEqual(CHANNEL_MIRROR_PREFIXES);
     expect(DOWNLOAD_MIRROR_PREFIXES).toContain("https://ghfast.top/");
     expect(DOWNLOAD_MIRROR_PREFIXES).toContain("https://ghproxy.net/");
     expect(DOWNLOAD_MIRROR_PREFIXES).toContain("https://gh-proxy.com/");
+    // 新增国内镜像渠道，避免单一镜像限速拖慢更新
+    expect(DOWNLOAD_MIRROR_PREFIXES).toContain("https://github.moeyy.xyz/");
+    expect(DOWNLOAD_MIRROR_PREFIXES).toContain("https://ghproxy.cc/");
+    expect(DOWNLOAD_MIRROR_PREFIXES.length).toBeGreaterThanOrEqual(8);
     expect(DOWNLOAD_MIRROR_PREFIXES[DOWNLOAD_MIRROR_PREFIXES.length - 1]).toBe("");
   });
 

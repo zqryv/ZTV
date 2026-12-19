@@ -1,34 +1,22 @@
 /**
- * 搜索页（v2.8.1 · 第四次重构，界面版本 SEARCH-UI-R4）。
+ * 搜索页（v2.8.1 · 第五次重构，界面版本 SEARCH-UI-R5）。
  *
- * 这一版从零重写，解决上一版被反馈的三个问题：
- *   1) 「搜不到视频」：
- *        - 客户端逐源检索放宽了源列表过滤（只要求 key，不再强求 api 字段）；
- *        - 接口响应兼容数组 / `{results}` / `{data:{list}}` 等多种包装；
- *        - 逐源全部无结果时自动再试一次后端聚合接口 `/api/search?q=`；
- *        - 结果不再被误过滤（相关度过滤保留保守兜底）。
- *   2) 「搜不到歌曲」：
- *        - 新增歌曲统一检索（`./songs`，复用在线音乐的多曲库聚合），
- *          与影视检索并发进行、互不阻塞；歌曲结果直接可点，跳转音乐页并播放。
- *   3) 「输入后无法再次调出键盘 / 无法清空」：
- *        - TextInput 直接作为触摸与遥控器焦点目标（不再包在 Pressable 里）；
- *        - 搜索提交后显式 blur 输入框（旧版只 Keyboard.dismiss，输入框仍保持焦点，
- *          再次 focus() 是 no-op —— 这就是键盘再也弹不出来的根因）；
- *        - 提供独立的「唤出键盘」按钮：先 blur 再延迟 focus，任何时刻都能重新弹出输入法；
- *        - 提供遥控器 / 触屏都可点到的「清空搜索框」按钮（FocusablePressable），
- *          清空后复位全部结果并重新聚焦输入框。
- *
- * 交互沿用 LibreTV / OrionTV 范式并保持 ZTV 既有约定：
- *   - 左栏：胶囊输入台 + 历史下拉 + 「猜你想搜 TOP5」+ 最近搜索 + A-Z 索引；
- *   - 右栏：结果头 + 内容切换（全部 / 影视 / 歌曲）+ 分类筛选 / 排序 +
- *     失败源告警条 + 源状态灯 + 影视分组卡（一部片一张卡，多源角标）+ 歌曲列表；
- *   - 宽屏左右分栏（左探索 / 右结果），窄屏单列；
- *   - 页头版本徽章可展开查看界面版本与构建指纹，用于确认装到的是新版。
+ * 这一版按反馈重排界面：
+ *   1) 「只显示与搜索相关的内容」：删除猜你想搜 / 榜单索引 / 热门榜单 /
+ *      匹配影片 / 历史面板等探索区，以及页头的界面版本徽章与版本信息卡；
+ *      首屏只留搜索框与一句输入引导，历史记录仅在输入框聚焦时下拉出现。
+ *   2) 「结果占据画面主区域」：取消左右分栏，改为「顶部搜索栏 + 下方全宽结果区」
+ *      的单列布局，影视卡片按可用宽度自适应成 2~4 列网格，电视 / 投影仪上
+ *      不会再因为左侧探索栏挤压而显示不全。
+ *   3) 保留并继续修复搜索能力：
+ *        - 影视多源聚合与在线歌曲检索并发，影视 / 歌曲分区与 tab 切换；
+ *        - TextInput 直接聚焦，提交后显式 blur，「唤出键盘」按钮可随时重新聚焦；
+ *        - 常驻「清空搜索框」按钮，清空后复位全部状态并回到可输入态；
+ *        - 历史下拉（聚焦展开、输入过滤、单条删除、清空可撤销）、手机扫码输入。
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Alert,
-  FlatList,
   Keyboard,
   ScrollView,
   StyleSheet,
@@ -38,9 +26,6 @@ import {
 import { useRouter } from "expo-router";
 import {
   ArrowDownUp,
-  Check,
-  CornerDownLeft,
-  Flame,
   History,
   Info,
   Keyboard as KeyboardIcon,
@@ -65,8 +50,7 @@ import { RemoteControlModal } from "@/components/RemoteControlModal";
 
 import { api } from "@/services/api";
 import { Colors } from "@/constants/Colors";
-import { LOCAL_BUILD_INFO } from "@/constants/BuildInfo";
-import { HOT_LETTERS, HOT_SEARCH_ITEMS, HOT_TOP_ITEMS } from "@/constants/HotSearch";
+import { HOT_SEARCH_ITEMS } from "@/constants/HotSearch";
 import type { MusicTrack } from "@/constants/AudioLibrary";
 import { useCompactLayout, CompactMetrics } from "@/utils/DesignTokens";
 import { getCommonResponsiveStyles } from "@/utils/ResponsiveStyles";
@@ -74,7 +58,6 @@ import { useResponsiveLayout } from "@/hooks/useResponsiveLayout";
 import { useSafeTVEventHandler } from "@/hooks/useSafeTVEventHandler";
 import { useRemoteControlStore } from "@/stores/remoteControlStore";
 import { useSettingsStore } from "@/stores/settingsStore";
-import { DeviceUtils } from "@/utils/DeviceUtils";
 import Logger from "@/utils/Logger";
 
 import type { SearchPhase, SongPhase, SourceState, TitleGroup } from "./types";
@@ -94,9 +77,6 @@ import {
 
 const logger = Logger.withTag("SearchScreen");
 
-/** 界面版本：装到新版后可在页头版本徽章里直接看到，用于自查是否生效 */
-const SEARCH_UI_VERSION = "SEARCH-UI-R4";
-const LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ".split("");
 /** 超长关键词会拖慢采集源，前端先截断（与 LibreTV slice(0, 100) 同理） */
 const MAX_KEYWORD_LENGTH = 40;
 /** 结果分批渲染：一次 60 部，避免十几个源上百条同时挂载拖垮电视端 */
@@ -132,7 +112,7 @@ export default function SearchScreen() {
   const responsive = useResponsiveLayout();
   const commonStyles = getCommonResponsiveStyles(responsive);
   const metrics = useCompactLayout();
-  const { spacing, deviceType, deviceForm, foldState, isHarmonyOS } = responsive;
+  const { spacing, deviceType } = responsive;
   const { isWide, isTVLike } = metrics;
 
   const { showModal: showRemoteModal, lastMessage, targetPage, clearMessage } = useRemoteControlStore();
@@ -152,7 +132,6 @@ export default function SearchScreen() {
   const [history, setHistory] = useState<string[]>([]);
   /** 清空历史前的快照：显示「撤销」入口，避免误清空无法恢复 */
   const [historyUndo, setHistoryUndo] = useState<string[] | null>(null);
-  const [activeLetter, setActiveLetter] = useState<string | null>(null);
   const [inputFocused, setInputFocused] = useState(false);
   /** 历史下拉里键盘 ↑/↓ 高亮的下标，-1 表示没有高亮 */
   const [activeHistoryIndex, setActiveHistoryIndex] = useState(-1);
@@ -166,8 +145,6 @@ export default function SearchScreen() {
   const [tab, setTab] = useState<ResultTab>("all");
   /** 分批渲染：当前展示到第几部 */
   const [visibleCount, setVisibleCount] = useState(RESULT_PAGE_SIZE);
-  /** 版本徽章点开后展示构建指纹，供用户确认装到的是新版 */
-  const [versionOpen, setVersionOpen] = useState(false);
 
   const inputRef = useRef<TextInput>(null);
   /** 输入框是否处于聚焦态（用于「唤出键盘」的延迟重试判断） */
@@ -315,13 +292,11 @@ export default function SearchScreen() {
       setProgress({ done: 0, total: 0 });
       setSearchedTerm(term);
       setExpandedKey(null);
-      setActiveLetter(null);
       setClassFilter("全部");
       setSortBy("relevance");
       setTab("all");
       setVisibleCount(RESULT_PAGE_SIZE);
       setActiveHistoryIndex(-1);
-      setVersionOpen(false);
       void remember(term);
 
       // 歌曲：多曲库聚合 + 超时兜底；失败 / 超时降级为空列表，不影响影视结果
@@ -396,14 +371,12 @@ export default function SearchScreen() {
     setSongPhase("idle");
     setSearchedTerm("");
     setExpandedKey(null);
-    setActiveLetter(null);
     setClassFilter("全部");
     setSortBy("relevance");
     setTab("all");
     setVisibleCount(RESULT_PAGE_SIZE);
     setInputNotice(null);
     setActiveHistoryIndex(-1);
-    setVersionOpen(false);
     openKeyboard();
   }, [openKeyboard]);
 
@@ -432,11 +405,7 @@ export default function SearchScreen() {
   const onTVEvent = useCallback(
     (event: any) => {
       if (event?.eventType !== "back") return;
-      // 返回键分段消费：版本卡 → 展开的源 → 键盘 → 退页
-      if (versionOpen) {
-        setVersionOpen(false);
-        return;
-      }
+      // 返回键分段消费：展开的源 → 键盘 → 退页
       if (expandedKey) {
         setExpandedKey(null);
         return;
@@ -447,7 +416,7 @@ export default function SearchScreen() {
       }
       router.back();
     },
-    [expandedKey, inputFocused, releaseInputFocus, router, versionOpen],
+    [expandedKey, inputFocused, releaseInputFocus, router],
   );
   useSafeTVEventHandler(onTVEvent);
 
@@ -552,22 +521,14 @@ export default function SearchScreen() {
   );
   const remainingGroups = Math.max(0, visibleGroups.length - pagedGroups.length);
 
-  /** 匹配建议：按片名或首字母匹配热搜词条 */
-  const suggestions = useMemo(() => {
-    const q = keyword.trim();
-    if (!q) return [];
-    return HOT_SEARCH_ITEMS.filter(
-      (item) => item.title.toLowerCase().includes(q.toLowerCase()) || matchesInitials(item.title, q),
-    ).slice(0, 6);
-  }, [keyword]);
-
-  /** 榜单：按字母筛选，未选字母时展示全部 */
-  const visibleHot = useMemo(
-    () =>
-      activeLetter
-        ? HOT_SEARCH_ITEMS.filter((item) => item.initials.startsWith(activeLetter))
-        : HOT_SEARCH_ITEMS,
-    [activeLetter],
+  /** 结果网格列数：电视 / 投影按标尺列数铺满全宽，窄屏单列 */
+  const gridColumns = isTVLike ? Math.max(2, Math.min(metrics.columns, 4)) : isWide ? 3 : 1;
+  const gridCardWidth = Math.max(
+    160,
+    Math.floor(
+      (metrics.contentWidth - spacing * 2 - metrics.gapSm * Math.max(0, gridColumns - 1)) /
+        gridColumns,
+    ),
   );
 
   /** 历史下拉：按当前输入过滤（LibreTV useSearchHistory 同款） */
@@ -627,46 +588,15 @@ export default function SearchScreen() {
   /** 点「唤出键盘」按钮：任何时刻都能重新把输入法弹出来 */
   const onKeyboardPress = useCallback(() => openKeyboard(), [openKeyboard]);
 
-  const formLabel = DeviceUtils.getFormLabel(deviceForm ?? DeviceUtils.getDeviceForm());
-  const buildShort = (LOCAL_BUILD_INFO.buildId || "").slice(0, 8) || "未知";
-
-  // ── 页头：徽章 + 标题 + 副标题 + 版本徽章（对齐音乐 / 广播页范式）───
+  // ── 页头：只留搜索标题，不再显示界面版本 / 构建指纹等更新信息 ──────────
   const pageHeader = (
     <View style={dyn.pageHeader}>
       <View style={dyn.pageTitleRow}>
         <View style={dyn.badge}>
           <Search size={metrics.body + 4} color={Colors.brand.onAccent} />
         </View>
-        <View style={dyn.pageTitleText}>
-          <ThemedText style={dyn.pageTitle}>搜索</ThemedText>
-          <ThemedText style={dyn.pageSubtitle} numberOfLines={1}>
-            {`ZTV SEARCH · 影视 + 歌曲 · 多源并发${hasSongs ? ` · ${songs.length} 首歌曲` : ""}`}
-          </ThemedText>
-        </View>
+        <ThemedText style={dyn.pageTitle}>搜索</ThemedText>
       </View>
-      <View style={dyn.headerActions}>
-        <FocusablePressable
-          style={[dyn.versionChip, versionOpen && dyn.versionChipOn]}
-          onPress={() => setVersionOpen((v) => !v)}
-          accessibilityLabel="查看界面版本与构建指纹"
-        >
-          <Info size={metrics.caption + 1} color={Colors.brand.accent} />
-          <ThemedText style={dyn.versionChipText}>v2.8.1 重构版</ThemedText>
-        </FocusablePressable>
-      </View>
-    </View>
-  );
-
-  /** 版本详情卡：点页头徽章展开，用户可据此确认装到的是新版 */
-  const versionCard = versionOpen && (
-    <View style={dyn.versionCard}>
-      <View style={dyn.versionCardRow}>
-        <Check size={metrics.caption + 1} color={Colors.brand.accent} />
-        <ThemedText style={dyn.versionCardTitle}>{`界面版本 ${SEARCH_UI_VERSION}`}</ThemedText>
-      </View>
-      <ThemedText style={dyn.versionCardText}>
-        {`构建指纹 ${buildShort} · 影视 + 歌曲统一检索：输入框可随时重新聚焦 / 清空，结果按影视与歌曲分区展示。`}
-      </ThemedText>
     </View>
   );
 
@@ -888,135 +818,8 @@ export default function SearchScreen() {
     </View>
   );
 
-  // ── 左栏：探索面板 ──────────────────────────────────────────────────────
-  /**
-   * 猜你想搜 TOP5：只在「还没搜过且输入框为空」时出现。
-   * 这一刻用户最需要的是「能点什么」，而不是一片空白。
-   */
-  const topPicks = !hasResults && keyword.trim().length === 0 && (
-    <View style={dyn.panel}>
-      <View style={dyn.panelHeader}>
-        <Flame size={metrics.caption + 1} color={Colors.brand.live} />
-        <ThemedText style={dyn.panelTitle}>猜你想搜</ThemedText>
-        <ThemedText style={dyn.panelNote}>TOP5</ThemedText>
-      </View>
-      <View style={dyn.chipWrap}>
-        {HOT_TOP_ITEMS.slice(0, 5).map((item) => (
-          <FocusablePressable
-            key={item.title}
-            style={dyn.rankChip}
-            onPress={() => quickSearch(item.title)}
-            accessibilityLabel={`搜索 ${item.title}`}
-          >
-            <ThemedText style={dyn.rankChipNo}>{String(item.rank)}</ThemedText>
-            <ThemedText style={dyn.rankChipText} numberOfLines={1}>
-              {item.title}
-            </ThemedText>
-          </FocusablePressable>
-        ))}
-      </View>
-    </View>
-  );
-
-  const historyPanel = history.length > 0 && (
-    <View style={dyn.panel}>
-      <View style={dyn.panelHeader}>
-        <History size={metrics.caption + 1} color={Colors.brand.accent} />
-        <ThemedText style={dyn.panelTitle}>最近搜索</ThemedText>
-        <FocusablePressable
-          style={dyn.historyHeadBtn}
-          onPress={() => void onClearHistory()}
-          accessibilityLabel="清空搜索历史"
-        >
-          <ThemedText style={dyn.panelAction}>清空</ThemedText>
-        </FocusablePressable>
-      </View>
-      <View style={dyn.chipWrap}>
-        {history.map((item) => (
-          <FocusablePressable key={item} style={dyn.chip} onPress={() => quickSearch(item)}>
-            <ThemedText style={dyn.chipText} numberOfLines={1}>
-              {item}
-            </ThemedText>
-          </FocusablePressable>
-        ))}
-      </View>
-    </View>
-  );
-
-  const suggestionsPanel = suggestions.length > 0 && (
-    <View style={dyn.panel}>
-      <View style={dyn.panelHeader}>
-        <CornerDownLeft size={metrics.caption + 1} color={Colors.brand.accent} />
-        <ThemedText style={dyn.panelTitle}>匹配影片</ThemedText>
-      </View>
-      {suggestions.map((item) => (
-        <FocusablePressable key={item.title} style={dyn.suggestRow} onPress={() => quickSearch(item.title)}>
-          <ThemedText style={dyn.suggestText} numberOfLines={1}>
-            {item.title}
-          </ThemedText>
-          <ThemedText style={dyn.suggestInitials}>{item.initials}</ThemedText>
-        </FocusablePressable>
-      ))}
-    </View>
-  );
-
-  const letterPanel = !hasResults && (
-    <View style={dyn.panel}>
-      <View style={dyn.panelHeader}>
-        <Layers size={metrics.caption + 1} color={Colors.text.tertiary} />
-        <ThemedText style={dyn.panelTitle}>榜单索引</ThemedText>
-      </View>
-      <View style={dyn.letterWrap}>
-        <FocusablePressable
-          onPress={() => setActiveLetter(null)}
-          style={[dyn.letterChip, !activeLetter && dyn.letterChipOn]}
-        >
-          <ThemedText style={[dyn.letterText, !activeLetter && dyn.letterTextOn]}>全部</ThemedText>
-        </FocusablePressable>
-        {LETTERS.map((letter) => {
-          const available = HOT_LETTERS.includes(letter);
-          const on = activeLetter === letter;
-          return (
-            <FocusablePressable
-              key={letter}
-              disabled={!available}
-              onPress={() => setActiveLetter(on ? null : letter)}
-              style={[dyn.letterChip, on && dyn.letterChipOn, !available && dyn.letterChipOff]}
-            >
-              <ThemedText style={[dyn.letterText, on && dyn.letterTextOn]}>{letter}</ThemedText>
-            </FocusablePressable>
-          );
-        })}
-      </View>
-    </View>
-  );
-
-  const leftColumn = (
-    <ScrollView
-      style={[dyn.leftColumn, isWide && dyn.leftColumnWide]}
-      contentContainerStyle={dyn.leftColumnContent}
-      showsVerticalScrollIndicator={false}
-      keyboardShouldPersistTaps="handled"
-      nestedScrollEnabled
-    >
-      {searchRow}
-      {historyDropdown}
-      {inputNoticeRow}
-      {undoRow}
-      <View style={dyn.metaRow}>
-        <ThemedText style={dyn.metaText} numberOfLines={1}>
-          {`${formLabel}${foldState !== "single" ? ` · ${foldState}` : ""}${isHarmonyOS ? " · 鸿蒙" : ""}`}
-        </ThemedText>
-        <ThemedText style={dyn.metaHint}>{isTVLike ? "按 OK 唤出输入法" : "点击即可输入"}</ThemedText>
-      </View>
-      {topPicks}
-      {suggestionsPanel}
-      {historyPanel}
-      {letterPanel}
-    </ScrollView>
-  );
-
-  // ── 右栏：失败源告警条（LibreTV FailedSourcesBar）──────────────────────
+  // ── 搜索结果区（全宽主区域，不再有左侧探索栏）─────────────────────────
+  // ── 失败源告警条（LibreTV FailedSourcesBar）──────────────────────
   const failureBanner = failedSources.length > 0 && phase !== "loading" && (
     <View style={dyn.failBanner}>
       <View style={dyn.failBannerHead}>
@@ -1116,7 +919,7 @@ export default function SearchScreen() {
     const expanded = expandedKey === group.key;
     const year = group.year ? group.year.slice(0, 4) : "";
     return (
-      <View key={group.key} style={dyn.cardWrap}>
+      <View key={group.key} style={[dyn.cardWrap, { width: gridCardWidth }]}>
         <FocusablePressable
           style={[dyn.card, expanded && dyn.cardOn]}
           onPress={() => onCardPress(group)}
@@ -1208,7 +1011,7 @@ export default function SearchScreen() {
           />
         </View>
       ) : (
-        <View style={isWide ? dyn.cardGrid : undefined}>
+        <View style={dyn.cardGrid}>
           {pagedGroups.map((group, index) => renderCard(group, index))}
         </View>
       )}
@@ -1271,37 +1074,6 @@ export default function SearchScreen() {
     </View>
   );
 
-  /** 未搜索时的榜单（宽屏两列，免得一屏只有几行） */
-  const hotList = (
-    <FlatList
-      data={visibleHot}
-      keyExtractor={(item) => `hot-${item.title}`}
-      numColumns={isWide ? 2 : 1}
-      key={isWide ? "hot-2" : "hot-1"}
-      columnWrapperStyle={isWide ? dyn.hotRow : undefined}
-      contentContainerStyle={dyn.hotContent}
-      showsVerticalScrollIndicator={false}
-      renderItem={({ item, index }) => (
-        <FocusablePressable style={dyn.hotItem} onPress={() => quickSearch(item.title)}>
-          <ThemedText style={[dyn.hotRank, item.rank <= 3 && dyn.hotRankTop]}>
-            {String(item.rank ?? index + 1).padStart(2, "0")}
-          </ThemedText>
-          <View style={dyn.hotBody}>
-            <ThemedText style={dyn.hotName} numberOfLines={1}>
-              {item.title}
-            </ThemedText>
-            <ThemedText style={dyn.hotInitials}>{`首字母 ${item.initials}`}</ThemedText>
-          </View>
-          {!!item.tag && (
-            <View style={dyn.hotTag}>
-              <ThemedText style={dyn.hotTagText}>{item.tag}</ThemedText>
-            </View>
-          )}
-        </FocusablePressable>
-      )}
-    />
-  );
-
   const searching = phase === "loading" || songPhase === "loading";
   const showResultHeader = phase !== "idle" || searchedTerm.length > 0 || hasSongs;
   const resultMeta = useMemo(() => {
@@ -1338,11 +1110,11 @@ export default function SearchScreen() {
     summary.titles,
   ]);
 
-  const resultHeader = (
+  const resultHeader = showResultHeader && (
     <View style={dyn.resultHeader}>
       <View style={dyn.resultHeaderText}>
         <ThemedText style={dyn.resultTitle} numberOfLines={1}>
-          {showResultHeader ? `“${searchedTerm}” 的搜索结果` : "完整榜单 · 点击即搜"}
+          {`“${searchedTerm}” 的搜索结果`}
         </ThemedText>
         {!!resultMeta && (
           <ThemedText style={dyn.resultCount} numberOfLines={1}>
@@ -1355,9 +1127,9 @@ export default function SearchScreen() {
 
   /** 加载骨架屏（LibreTV ResultsSkeleton 同款思路） */
   const skeletonCards = (
-    <View style={[dyn.skeletonGrid, isWide && dyn.cardGrid]}>
+    <View style={dyn.cardGrid}>
       {Array.from({ length: 6 }).map((_, index) => (
-        <View key={`skeleton-${index}`} style={dyn.skeletonCard}>
+        <View key={`skeleton-${index}`} style={[dyn.skeletonCard, { width: gridCardWidth }]}>
           <View style={dyn.skeletonPoster} />
           <View style={dyn.skeletonBody}>
             <View style={dyn.skeletonLineWide} />
@@ -1370,8 +1142,20 @@ export default function SearchScreen() {
   );
 
   const renderResultBody = () => {
-    // 1) 未搜索：直接给榜单，不要求先打字
-    if (!showResultHeader) return hotList;
+    // 1) 未搜索：只给搜索引导，不再展示榜单 / 猜你想搜等非搜索内容
+    if (!showResultHeader) {
+      return (
+        <View style={dyn.idleWrap}>
+          <View style={dyn.placeholder}>
+            <Search size={metrics.body + 18} color={Colors.text.disabled} />
+            <ThemedText style={dyn.placeholderText}>输入片名、剧集、歌曲或歌手开始搜索</ThemedText>
+            <ThemedText style={dyn.placeholderHint}>
+              支持拼音首字母（如 QYN → 庆余年），回车或点搜索按钮即可检索影视与歌曲
+            </ThemedText>
+          </View>
+        </View>
+      );
+    }
 
     // 2) 首屏加载（影视与歌曲都没有任何结果）：骨架屏 + 进度文案
     const firstLoading = !hasResults && phase !== "error" && searching;
@@ -1478,44 +1262,28 @@ export default function SearchScreen() {
                 textStyle={dyn.retryButtonTextAlt}
               />
             </View>
-            <View style={dyn.emptySuggestWrap}>
-              {HOT_TOP_ITEMS.slice(0, 3).map((item) => (
-                <FocusablePressable
-                  key={`empty-${item.title}`}
-                  style={dyn.chip}
-                  onPress={() => quickSearch(item.title)}
-                  accessibilityLabel={`搜索 ${item.title}`}
-                >
-                  <ThemedText style={dyn.chipText} numberOfLines={1}>
-                    {item.title}
-                  </ThemedText>
-                </FocusablePressable>
-              ))}
-            </View>
           </View>
         )}
       </ScrollView>
     );
   };
 
-  const rightColumn = (
-    <View style={[dyn.rightColumn, isWide && dyn.rightColumnWide]}>
-      {resultHeader}
-      {filterBar}
-      {failureBanner}
-      {sourceBar}
-      <View style={dyn.resultPanel}>{renderResultBody()}</View>
-    </View>
-  );
-
-  // ── 页面 ────────────────────────────────────────────────────────────────
+  // ── 页面：顶部搜索栏 + 下方全宽结果主区域（单列，不再左右分栏）──────────
   const body = (
     <ThemedView style={[commonStyles.container, dyn.container]}>
       {pageHeader}
-      {versionCard}
-      <View style={[dyn.columns, isWide && dyn.columnsWide]}>
-        {leftColumn}
-        {rightColumn}
+      <View style={dyn.searchStack}>
+        {searchRow}
+        {historyDropdown}
+      </View>
+      {inputNoticeRow}
+      {undoRow}
+      <View style={dyn.resultsMain}>
+        {resultHeader}
+        {filterBar}
+        {failureBanner}
+        {sourceBar}
+        <View style={dyn.resultPanel}>{renderResultBody()}</View>
       </View>
       <RemoteControlModal />
     </ThemedView>
@@ -1591,65 +1359,29 @@ const createStyles = (m: CompactMetrics, spacing: number) =>
   StyleSheet.create({
     container: { flex: 1, paddingHorizontal: spacing, paddingTop: spacing },
 
-    // 页头（与音乐 / 广播页同一范式：徽章 + 标题 + 副标题 + 操作）
+    // 页头（只保留搜索标题，不显示版本 / 构建信息）
     pageHeader: {
       flexDirection: "row",
       alignItems: "center",
-      justifyContent: "space-between",
       marginBottom: m.gapSm,
-      marginTop: m.isTVLike ? m.gap : m.gap / 2,
+      marginTop: m.isTVLike ? m.gap / 2 : 0,
       gap: 8,
     },
-    pageTitleRow: { flexDirection: "row", alignItems: "center", gap: 8, flex: 1 },
-    pageTitleText: { flexShrink: 1 },
+    pageTitleRow: { flexDirection: "row", alignItems: "center", gap: 8 },
     badge: {
-      width: Math.max(Math.round(m.minTouchTarget * 0.8), m.headerHeight - 4),
-      height: Math.max(Math.round(m.minTouchTarget * 0.8), m.headerHeight - 4),
+      width: Math.max(Math.round(m.minTouchTarget * 0.72), m.headerHeight - 8),
+      height: Math.max(Math.round(m.minTouchTarget * 0.72), m.headerHeight - 8),
       borderRadius: m.radiusSm - 2,
       alignItems: "center",
       justifyContent: "center",
       backgroundColor: Colors.brand.accent,
     },
     pageTitle: { fontSize: m.pageTitle, fontWeight: "bold", color: Colors.text.primary },
-    pageSubtitle: { fontSize: m.caption, color: Colors.text.tertiary, marginTop: 2 },
-    headerActions: { flexDirection: "row", alignItems: "center", gap: 6 },
-    versionChip: {
-      flexDirection: "row",
-      alignItems: "center",
-      gap: 4,
-      paddingHorizontal: 9,
-      paddingVertical: 5,
-      borderRadius: 14,
-      backgroundColor: Colors.surface.overlay,
-      borderWidth: 1,
-      borderColor: Colors.surface.border,
-    },
-    versionChipOn: { borderColor: Colors.brand.accent, backgroundColor: "rgba(0,230,168,0.10)" },
-    versionChipText: { fontSize: m.caption, color: Colors.brand.accent },
 
-    // 版本详情卡：自查「装的是不是新版」
-    versionCard: {
-      paddingHorizontal: 10,
-      paddingVertical: 8,
-      marginBottom: m.gapSm,
-      borderRadius: m.radiusSm,
-      backgroundColor: Colors.surface.raised,
-      borderWidth: 1,
-      borderColor: Colors.brand.accent,
-      gap: 4,
-    },
-    versionCardRow: { flexDirection: "row", alignItems: "center", gap: 6 },
-    versionCardTitle: { fontSize: m.caption + 1, fontWeight: "600", color: Colors.text.primary },
-    versionCardText: { fontSize: m.caption, color: Colors.text.secondary },
-
-    // 分栏
-    columns: { flex: 1, flexDirection: "column", minHeight: 0, gap: m.gap },
-    columnsWide: { flexDirection: "row", gap: m.gap * 1.5 },
-    leftColumn: { flexShrink: 0, maxHeight: m.contentHeight },
-    leftColumnWide: { width: m.leftWidth, flexShrink: 0, maxHeight: m.contentHeight },
-    leftColumnContent: { flexGrow: 1, paddingBottom: spacing, gap: m.gapSm },
-    rightColumn: { flex: 1, minWidth: 0, minHeight: 0 },
-    rightColumnWide: { flex: 1, minWidth: 0 },
+    // 主布局：搜索栏在上，结果区占满下方全部可用区域（电视 / 投影仪不再被左栏挤压）
+    searchStack: { position: "relative", zIndex: 20 },
+    resultsMain: { flex: 1, minHeight: 0, width: "100%", marginTop: m.gapSm },
+    idleWrap: { flex: 1, minHeight: 0, width: "100%" },
 
     // 输入台（胶囊）
     searchRow: { flexDirection: "row", alignItems: "center", gap: m.gapSm },
@@ -1697,9 +1429,15 @@ const createStyles = (m: CompactMetrics, spacing: number) =>
       marginRight: 2,
     },
 
-    // 历史下拉
+    // 历史下拉（绝对定位浮在结果区上方，展开时不挤压结果布局）
     historyDropdown: {
-      marginTop: -m.gapSm + 4,
+      position: "absolute",
+      left: 0,
+      right: 0,
+      top: "100%",
+      marginTop: 4,
+      zIndex: 30,
+      elevation: 8,
       borderRadius: m.radiusSm,
       borderWidth: 1,
       borderColor: Colors.brand.accent,
@@ -1778,9 +1516,6 @@ const createStyles = (m: CompactMetrics, spacing: number) =>
       borderColor: Colors.surface.border,
     },
     actionButtonPrimary: { backgroundColor: Colors.brand.accent, borderColor: Colors.brand.accent },
-    metaRow: { flexDirection: "row", justifyContent: "space-between", gap: 8, paddingHorizontal: 2 },
-    metaText: { fontSize: m.caption, color: Colors.text.disabled, flexShrink: 1 },
-    metaHint: { fontSize: m.caption, color: Colors.text.tertiary },
 
     // 结果头
     resultHeader: { flexDirection: "row", alignItems: "center", gap: 8, marginBottom: 6 },
@@ -1818,69 +1553,9 @@ const createStyles = (m: CompactMetrics, spacing: number) =>
     sortChipText: { fontSize: m.caption, color: Colors.text.disabled },
     sortChipTextOn: { fontSize: m.caption, color: Colors.brand.accent, fontWeight: "600" },
 
-    // 探索面板
-    panel: {
-      backgroundColor: Colors.surface.raised,
-      borderRadius: m.radius,
-      borderWidth: 1,
-      borderColor: Colors.surface.border,
-      padding: m.cardPadding,
-      gap: 8,
-    },
     panelHeader: { flexDirection: "row", alignItems: "center", gap: 6 },
     panelTitle: { fontSize: m.body, fontWeight: "600", color: Colors.text.primary },
-    panelNote: { fontSize: m.caption, color: Colors.text.disabled, marginLeft: "auto" },
     panelAction: { fontSize: m.caption, color: Colors.brand.accent, fontWeight: "600" },
-    chipWrap: { flexDirection: "row", flexWrap: "wrap", gap: 6 },
-    chip: {
-      paddingHorizontal: 10,
-      paddingVertical: 6,
-      borderRadius: 999,
-      backgroundColor: Colors.surface.overlay,
-      borderWidth: 1,
-      borderColor: Colors.surface.border,
-      maxWidth: "100%",
-    },
-    chipText: { fontSize: m.caption, color: Colors.text.secondary },
-    rankChip: {
-      flexDirection: "row",
-      alignItems: "center",
-      gap: 6,
-      paddingHorizontal: 10,
-      paddingVertical: 6,
-      borderRadius: 999,
-      backgroundColor: Colors.surface.overlay,
-      borderWidth: 1,
-      borderColor: Colors.surface.border,
-      maxWidth: "100%",
-    },
-    rankChipNo: { fontSize: m.caption, fontWeight: "700", color: Colors.brand.rating },
-    rankChipText: { fontSize: m.caption, color: Colors.text.primary, flexShrink: 1 },
-    suggestRow: {
-      flexDirection: "row",
-      alignItems: "center",
-      justifyContent: "space-between",
-      gap: 8,
-      paddingHorizontal: 8,
-      paddingVertical: 8,
-      borderRadius: m.radiusSm,
-      backgroundColor: Colors.surface.overlay,
-    },
-    suggestText: { flex: 1, fontSize: m.body, color: Colors.text.primary },
-    suggestInitials: { fontSize: m.caption, color: Colors.text.disabled },
-    letterWrap: { flexDirection: "row", flexWrap: "wrap", gap: 4 },
-    letterChip: {
-      width: Math.max(26, Math.round(m.minTouchTarget * 0.62)),
-      height: Math.max(26, Math.round(m.minTouchTarget * 0.62)),
-      borderRadius: 6,
-      alignItems: "center",
-      justifyContent: "center",
-      backgroundColor: Colors.surface.overlay,
-    },
-    letterChipOn: { backgroundColor: Colors.brand.accent },
-    letterChipOff: { opacity: 0.35 },
-    letterText: { fontSize: m.caption, color: Colors.text.secondary },
-    letterTextOn: { color: Colors.brand.onAccent, fontWeight: "700" },
 
     // 失败源告警条
     failBanner: {
@@ -1983,9 +1658,9 @@ const createStyles = (m: CompactMetrics, spacing: number) =>
       borderColor: Colors.surface.border,
     },
 
-    // 影视卡片
+    // 影视卡片：按可用宽度铺满全宽网格
     cardGrid: { flexDirection: "row", flexWrap: "wrap", gap: m.gapSm },
-    cardWrap: { marginBottom: m.gapSm },
+    cardWrap: {},
     card: {
       flexDirection: "row",
       gap: m.gapSm,
@@ -2124,7 +1799,6 @@ const createStyles = (m: CompactMetrics, spacing: number) =>
     placeholderHint: { fontSize: m.caption, color: Colors.text.tertiary, textAlign: "center" },
     errorText: { fontSize: m.body, color: Colors.brand.live, textAlign: "center" },
     emptyActions: { flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap" },
-    emptySuggestWrap: { flexDirection: "row", flexWrap: "wrap", gap: 6, justifyContent: "center", marginTop: 4 },
     retryButton: { minWidth: 96 },
     retryButtonText: { fontSize: m.caption + 1 },
     retryButtonTextAlt: { fontSize: m.caption + 1 },
@@ -2152,32 +1826,4 @@ const createStyles = (m: CompactMetrics, spacing: number) =>
     skeletonLineWide: { height: 12, width: "72%", borderRadius: 6, backgroundColor: Colors.surface.overlay },
     skeletonLine: { height: 10, width: "48%", borderRadius: 5, backgroundColor: Colors.surface.overlay },
     skeletonLineShort: { height: 10, width: "30%", borderRadius: 5, backgroundColor: Colors.surface.overlay },
-
-    // 榜单
-    hotContent: { gap: m.gapSm, paddingBottom: spacing },
-    hotRow: { gap: m.gapSm },
-    hotItem: {
-      flex: 1,
-      flexDirection: "row",
-      alignItems: "center",
-      gap: 10,
-      paddingHorizontal: 12,
-      paddingVertical: 9,
-      borderRadius: m.radiusSm,
-      backgroundColor: Colors.surface.raised,
-      borderWidth: 1,
-      borderColor: Colors.surface.border,
-    },
-    hotRank: { fontSize: m.caption + 2, fontWeight: "800", color: Colors.text.disabled, width: 24 },
-    hotRankTop: { color: Colors.brand.live },
-    hotBody: { flex: 1, minWidth: 0, gap: 2 },
-    hotName: { fontSize: m.body, fontWeight: "600", color: Colors.text.primary },
-    hotInitials: { fontSize: m.caption, color: Colors.text.disabled },
-    hotTag: {
-      paddingHorizontal: 6,
-      paddingVertical: 2,
-      borderRadius: 6,
-      backgroundColor: "rgba(255,59,71,0.16)",
-    },
-    hotTagText: { fontSize: 10, fontWeight: "700", color: Colors.brand.live },
   });
