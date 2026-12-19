@@ -136,12 +136,19 @@ check("大屏命中 TV 形态（Web 也能拿到 10-foot 标尺）",
   m1080.isTVLike && m720.isTVLike && m4k.isTVLike);
 
 // ── 4. 静态不变式 ─────────────────────────────────────────────────────────
+check("modules/radio/RadioScreen.tsx 左栏滚动兜底",
+  has("modules/radio/RadioScreen.tsx", "contentContainerStyle={dyn.leftColumnContent}") &&
+  has("modules/radio/RadioScreen.tsx", "leftColumnContent"));
 for (const page of ["modules/music/MusicScreen.tsx", "modules/radio/RadioScreen.tsx"]) {
-  check(`${page} 左栏滚动兜底`,
-    has(page, "contentContainerStyle={dyn.leftColumnContent}") && has(page, "leftColumnContent"));
-  check(`${page} 分栏受可用高度约束`, has(page, "maxHeight: m.contentHeight"));
+  check(`${page} 受可用高度约束`, has(page, "maxHeight: m.contentHeight"));
   check(`${page} 使用最小点击区标尺`, has(page, "minTouchTarget"));
 }
+// v2.8.1 MUSIC-UI-R2：音乐页改为全宽单列，结果区自带滚动，不再有左栏
+check("音乐页全宽结果区滚动兜底",
+  has("modules/music/MusicScreen.tsx", "resultsMain") &&
+  has("modules/music/MusicScreen.tsx", "contentContainerStyle={dyn.resultsContent}") &&
+  has("modules/music/MusicScreen.tsx", "resultsContent") &&
+  !has("modules/music/MusicScreen.tsx", "leftColumnWide"));
 // v2.8.1 SEARCH-UI-R5：搜索页取消左右分栏，结果区占满可用宽度，电视 / 投影仪不再被挤压
 check("搜索页结果主区域全宽显示",
   has("modules/search/SearchScreen.tsx", "resultsMain") &&
@@ -150,7 +157,9 @@ check("搜索页结果主区域全宽显示",
   has("modules/search/SearchScreen.tsx", "minTouchTarget") &&
   has("modules/search/SearchScreen.tsx", "contentContainerStyle={dyn.resultContent}") &&
   !has("modules/search/SearchScreen.tsx", "leftColumnWide"));
-check("音乐右栏按扣除侧栏后的宽度推导", has("modules/music/MusicScreen.tsx", "metrics.contentWidth - metrics.leftWidth"));
+check("音乐全宽结果按可用内容宽度推导卡片宽",
+  has("modules/music/MusicScreen.tsx", "gridCardWidth") &&
+  has("modules/music/MusicScreen.tsx", "metrics.contentWidth"));
 check("系统字体缩放已关闭", has("components/ThemedText.tsx", "allowFontScaling={false}") &&
   has("components/ThemedText.tsx", "maxFontSizeMultiplier={1}"));
 check("TV 端 useScale 不再按宽度放大行高", !has("hooks/useScale.ts", "width / 1000"));

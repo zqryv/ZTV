@@ -50,7 +50,8 @@ interface AudioState {
   quality: QualitySetting;
 
   loadCustomSources: () => Promise<void>;
-  addCustomTrack: (title: string, artist: string, url: string) => Promise<MusicTrack>;
+  /** v2.8.1 音乐页重建：新增可选分类（genre），用于「我的音源」按分类筛选 */
+  addCustomTrack: (title: string, artist: string, url: string, genre?: string) => Promise<MusicTrack>;
   removeCustomTrack: (id: string) => Promise<void>;
   addCustomStation: (name: string, category: string, url: string) => Promise<RadioStation>;
   removeCustomStation: (id: string) => Promise<void>;
@@ -158,7 +159,7 @@ export const useAudioStore = create<AudioState>((set, get) => ({
     }
   },
 
-  addCustomTrack: async (title, artist, url) => {
+  addCustomTrack: async (title, artist, url, genre) => {
     const track: MusicTrack = {
       id: createSourceId(),
       title: title.trim() || "自定义曲目",
@@ -166,6 +167,7 @@ export const useAudioStore = create<AudioState>((set, get) => ({
       album: "我的音乐",
       url: url.trim(),
       accent: "#00E6A8",
+      genre: genre?.trim() || undefined,
       lyrics: ["—— 自定义音源，暂无歌词"],
     };
     const custom = get().tracks.filter(isCustomTrack);

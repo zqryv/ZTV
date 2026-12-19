@@ -70,8 +70,18 @@ check("标尺按栏宽推导封面且受可用高度约束",
 
 for (const page of ["modules/radio/RadioScreen.tsx", "modules/music/MusicScreen.tsx"]) {
   check(`${page} 使用统一标尺`, has(page, "useCompactLayout"));
-  check(`${page} 大屏左右分栏`, has(page, "columnsWide") && has(page, "leftColumnWide"));
 }
+check("收音机大屏左右分栏", has("modules/radio/RadioScreen.tsx", "columnsWide") &&
+  has("modules/radio/RadioScreen.tsx", "leftColumnWide"));
+// v2.8.1 MUSIC-UI-R2：音乐页改为「顶部搜索栏 + 全宽结果主区域 + 底部迷你播放条」，
+// 与搜索页 R5 一致，不再使用左右分栏 —— 旧版结果被挤到画面最右侧显示不全。
+check("音乐页全宽结果区与迷你播放器（无左右分栏）",
+  has("modules/music/MusicScreen.tsx", "resultsMain") &&
+  has("modules/music/MusicScreen.tsx", 'width: "100%"') &&
+  has("modules/music/MusicScreen.tsx", "gridCardWidth") &&
+  has("modules/music/MusicScreen.tsx", "miniPlayer") &&
+  !has("modules/music/MusicScreen.tsx", "leftColumnWide") &&
+  !has("modules/music/MusicScreen.tsx", "columnsWide"));
 check("搜索页使用统一标尺", has("modules/search/SearchScreen.tsx", "useCompactLayout"));
 // v2.8.1 SEARCH-UI-R5：搜索页改为「顶部搜索栏 + 全宽结果主区域」单列布局，
 // 不再使用左右分栏，避免电视 / 投影仪上结果区被左侧探索栏挤压显示不全。
@@ -92,7 +102,28 @@ check("搜索框走系统 / 遥控器自带键盘",
   has("modules/search/SearchScreen.tsx", "inputRef.current?.focus()") &&
   has("modules/search/SearchScreen.tsx", "onSubmitEditing"));
 check("音乐封面尺寸取自标尺", has("modules/music/MusicScreen.tsx", "const coverSize = metrics.coverSize"));
-check("右栏曲目网格与精选榜单", has("modules/music/MusicScreen.tsx", "gridColumns") && has("modules/music/MusicScreen.tsx", "精选榜单"));
+check("全宽曲目网格与精选榜单", has("modules/music/MusicScreen.tsx", "gridColumns") && has("modules/music/MusicScreen.tsx", "精选榜单"));
+// v2.8.1 MUSIC-UI-R2：音乐页搜索框与添加音源全部可输入、播放器紧凑、焦点高亮
+check("音乐页搜索框可重新聚焦（blur→focus）并支持清空",
+  has("modules/music/MusicScreen.tsx", "focusInput") &&
+  has("modules/music/MusicScreen.tsx", "openKeyboard") &&
+  has("modules/music/MusicScreen.tsx", "releaseInputFocus") &&
+  has("modules/music/MusicScreen.tsx", "KeyboardIcon"));
+check("音乐添加音源含分类字段且输入框齐全",
+  has("modules/music/MusicScreen.tsx", "newGenre") &&
+  has("modules/music/MusicScreen.tsx", "分类（如：流行 / 轻音乐，选填）") &&
+  has("modules/music/MusicScreen.tsx", "genreInputRef") &&
+  has("modules/music/MusicScreen.tsx", "addCustomTrack(newTitle, newArtist, url, newGenre)") &&
+  has("stores/audioStore.ts", "addCustomTrack: (title: string, artist: string, url: string, genre?: string)"));
+check("音乐播放器默认紧凑、按需展开",
+  has("modules/music/MusicScreen.tsx", "miniPlayer") &&
+  has("modules/music/MusicScreen.tsx", "playerSheet") &&
+  has("modules/music/MusicScreen.tsx", "Math.min(coverSize, 220)"));
+check("音乐页遥控器焦点高亮与当前播放反馈",
+  has("modules/music/MusicScreen.tsx", "focusRing") &&
+  has("modules/music/MusicScreen.tsx", "gridCardFocused") &&
+  has("modules/music/MusicScreen.tsx", "playingBadge") &&
+  hasCode("modules/music/MusicScreen.tsx", "播放中"));
 // v2.8.1 SEARCH-UI-R5：界面只保留与搜索相关的内容 —— 删除猜你想搜 / 榜单 /
 // 探索面板，并删除页头的界面版本与构建指纹信息；首屏只留搜索框与输入引导。
 check("搜索页仅显示搜索相关内容（无榜单 / 探索面板 / 版本信息）",

@@ -4,7 +4,25 @@
 
 ## ✨ ZTV 功能
 
-### 本轮优化（v2.8.1 · 搜索界面 `SEARCH-UI-R5` 重排 + 国内镜像更新提速）
+### 本轮优化（v2.8.1 · 在线音乐界面 `MUSIC-UI-R2` 重建：输入修复 + 全宽分区 + 紧凑播放器）
+
+版本号仍为 **2.8.1**，直接覆盖实现。**整页删除 `modules/music/MusicScreen.tsx` 旧实现（1771 行）后从零重写**，保留全部核心功能（搜索 / 推荐 / 榜单 / 收藏 / 最近 / 我的音源、多曲库取流、歌词、音质、音量、收藏与历史持久化），针对五处反馈逐条修复：
+
+- **搜索框可正常输入歌名**（`modules/music/MusicScreen.tsx`）
+  - 根因与搜索页相同：Android TV 上 `TextInput` 仍持有焦点时再次 `focus()` 是 no-op，软键盘不会再弹出。
+  - 新增 `focusInput()`（先 `blur()` 再 60ms 聚焦 + 220ms 兜底）、`openKeyboard()`、`releaseInputFocus()`：提交搜索 / 按返回键时先 `Keyboard.dismiss()` 并 `blur()` 释放焦点，下次按 OK 必定重新走「获得焦点 → 弹出输入法」；清空搜索框后自动唤出键盘；搜索栏右侧常驻可聚焦「键盘」按钮（`KeyboardIcon`），任何时刻都能重新调出输入法。
+  - 空关键词提交给出提示并聚焦输入框，不再发空请求。
+- **添加音乐源所有字段可输入（新增「分类」字段）**
+  - 弹窗四格：名称 / 艺术家 / 分类 / 地址，全部为 `FocusableTextInput`（整行可按 OK 激活并 `focus()`），回车依次 `focusInput()` 跳下一格（同样走 blur→focus，避免第二格以后打不出字）；打开弹窗后延时聚焦首格，兼顾慢设备。
+  - 分类 = 文本输入 + 快捷标签（流行 / 摇滚 / 电子 / 古典 / 爵士 / 轻音乐 / 民谣 / 说唱），`stores/audioStore.ts` 的 `addCustomTrack(title, artist, url, genre?)` 新增可选 `genre` 并随「我的音源」一起持久化、支持按风格筛选。
+  - 地址无效时给出提示并把焦点送回地址框。
+- **播放器瘦身**：取消原来占满左栏的大封面播放器（`hero` / `leftColumnWide`）。默认只在底部显示紧凑**迷你播放条**（缩略封面 + 歌名/歌手/进度时间 + 上一首 / 播放暂停 / 下一首 / 展开，顶部 3px 进度线）；点「展开」才打开完整播放器弹窗（`playerSheet`，封面 `Math.min(coverSize, 220)` 受控上限，进度拖动、随机 / 上一首 / 播放 / 下一首 / 循环五键、歌词、音量 25/50/75/100%、收藏、停止）。
+- **结果不再堆积在画面右侧**：与搜索页 `SEARCH-UI-R5` 一致的单列全宽布局 —— 顶部页头 + 全宽搜索栏 + 板块栏（推荐 / 搜索 / 榜单 / 收藏 / 最近）+ 可折叠筛选（音源 / 曲库 / 风格 / 榜单 / 歌单）+ `resultsMain`（`flex: 1`、`width: "100%"`、`maxHeight: contentHeight`）；曲目卡片按可用宽度自适应 2~4 列（`gridCardWidth` 由 `metrics.contentWidth` 与列数推导，手机单列），「精选榜单」作为推荐板块页脚全宽展示。
+- **遥控器焦点高亮与选中反馈**：新增统一焦点环 `focusRing()`（`focusBorderWidth` 翡翠绿粗描边 + 半透明底色 + 发光阴影 + elevation），所有按钮 / 板块 / 曲目卡片 / 迷你播放条控制 / 弹窗按钮 / 音质项 / 音量项 / 分类标签统一使用 `FocusablePressable`；卡片聚焦时轻微放大（`scale: 1.03`）；当前播放项带绿色边框 + 左上角「播放中 / 已暂停 / 解析中」角标与高亮标题；首项带 `hasTVPreferredFocus`；返回键分段消费（播放器 → 添加源 → 音质 → 输入框 → 退回）。
+- **测试与验证**：`tsc --noEmit` 0 错误；`eslint` 改动文件 0 error；Jest **27 suites / 346 tests** 全通过（新增 `modules/music/__tests__/MusicScreen.render.test.tsx` 4 条：首屏渲染 / 搜索输入提交 / 添加源四格输入并保存分类 / 点播后迷你播放条与展开播放器）；`verifyRefactor` **69/69**、`verifyModules` **47/47**、`verifyLargeScreenMatrix` **246/246**、`verifyHarmonyApp` **43/43**、`verifyAudioSources` **14/14**、`syncHarmonyVersion --check` 通过。
+- **构建指纹**：新 buildId 见 `build-info.json`（上一版 `004364c153d0a46b`）。
+
+### 上一轮优化（v2.8.1 · 搜索界面 `SEARCH-UI-R5` 重排 + 国内镜像更新提速）
 
 版本号仍为 **2.8.1**，直接覆盖实现。针对「界面混乱、电视/投影仪结果位于最右侧显示不全」与「更新速度始终很慢」重做界面布局与更新链路。
 

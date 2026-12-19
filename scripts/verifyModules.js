@@ -82,10 +82,11 @@ check("收音机三格输入统一使用 FocusableTextInput",
   has("modules/radio/RadioScreen.tsx", "FocusableTextInput") &&
   has("modules/radio/RadioScreen.tsx", "categoryInputRef.current?.focus()") &&
   has("modules/radio/RadioScreen.tsx", "urlInputRef.current?.focus()"));
-check("音乐三格输入统一使用 FocusableTextInput",
+check("音乐四格输入统一使用 FocusableTextInput 且可被遥控器激活",
   has("modules/music/MusicScreen.tsx", "FocusableTextInput") &&
-  has("modules/music/MusicScreen.tsx", "artistInputRef.current?.focus()") &&
-  has("modules/music/MusicScreen.tsx", "urlInputRef.current?.focus()"));
+  has("modules/music/MusicScreen.tsx", "focusInput(artistInputRef") &&
+  has("modules/music/MusicScreen.tsx", "focusInput(genreInputRef") &&
+  has("modules/music/MusicScreen.tsx", "focusInput(urlInputRef"));
 // 「点整行就 focus」是这个组件存在的全部理由，必须真的调用 focus()
 check("输入组件提供点按即 focus 的能力",
   has("components/FocusableTextInput.tsx", "ref.current?.focus()") &&
