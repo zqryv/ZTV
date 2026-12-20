@@ -2,6 +2,7 @@ import { create } from "zustand";
 import { AppState, AppStateStatus } from "react-native";
 import updateService from "../services/updateService";
 import { UPDATE_CONFIG, UpdateTarget } from "../constants/UpdateConfig";
+import type { DeltaDownloadStats } from "../services/updateDownloader";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import Toast from "react-native-toast-message";
 import Logger from "@/utils/Logger";
@@ -38,6 +39,8 @@ interface UpdateState {
   notifiedBuildId: string | null;
   /** 安装包体积（字节），未知为 0 */
   assetSize: number;
+  /** 最近一次增量下载统计（v2.8.1）：复用/下载字节数，用于展示节省的流量 */
+  deltaInfo: DeltaDownloadStats | null;
   /** 用户是否主动取消过本轮下载（用于区分「取消」与「失败」的文案） */
   cancelled: boolean;
   /** AsyncStorage 中的上次检查时间是否已读入，避免启动时用 0 触发一次无效检查 */
@@ -99,6 +102,7 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
   remoteBuiltAt: "",
   notifiedBuildId: null,
   assetSize: 0,
+  deltaInfo: null,
   cancelled: false,
   initialized: false,
   lastKnownVersion: "",
@@ -224,7 +228,7 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
     try {
       // 把资产体积交给下载器：分块数、进度百分比与完整性校验都依赖它
       updateService.setExpectedAssetBytes(assetSize);
-      set({ downloading: true, cancelled: false, error: null });
+      set({ downloading: true, cancelled: false, error: null, deltaInfo: null });
       /**
        * 本地文件名必须带构建指纹。同版本覆盖发布时，资产名与下载地址都不变；
        * 若文件名只含版本号，上一轮下载的旧 APK 会被当成「已完成」直接复用，
@@ -245,8 +249,23 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
           set({ downloadProgress: next });
         },
         UPDATE_CONFIG.getDownloadCandidates(remoteVersion, target),
+        // v2.8.1 增量更新上下文：版本号一致时只下载变化的分块
+        {
+          version: remoteVersion,
+          assetName: assetName || `ZTV-v${remoteVersion}.apk`,
+          target,
+          buildId: remoteBuildId || "",
+        },
       );
-      set({ downloadedPath: path, downloading: false, downloadProgress: 100, cancelled: false });
+      const deltaStats =
+        (updateService as any).getLastDeltaStats?.() ?? null;
+      set({
+        downloadedPath: path,
+        downloading: false,
+        downloadProgress: 100,
+        cancelled: false,
+        deltaInfo: deltaStats,
+      });
     } catch (error) {
       const message = error instanceof Error ? error.message : "下载失败";
       const wasCancelled = /已取消/.test(message);
@@ -257,11 +276,15 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
         return;
       }
 
-      // 失败明细里带着「每个源各因何失败」，转成一条可读的补充说明
+      // 失败明细里带着「每个源各因何失败」，相同原因合并计数，避免一长串重复文字
       const failures = updateService.getLastDownloadFailures();
-      const detail = failures.length
-        ? failures.map((f) => `${f.text1}`).join("，")
-        : "";
+      const counts = new Map<string, number>();
+      for (const failure of failures) {
+        counts.set(failure.text1, (counts.get(failure.text1) ?? 0) + 1);
+      }
+      const detail = Array.from(counts.entries())
+        .map(([label, count]) => (count > 1 ? `${label}×${count}` : label))
+        .join("，");
       set({
         downloading: false,
         // 失败时也不清零：已下分块还在磁盘上，下次点击是续传
@@ -365,6 +388,7 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
       checking: false,
       downloadProgress: 0,
       downloadedPath: null,
+      deltaInfo: null,
       error: null,
       cancelled: false,
       showUpdateModal: false,

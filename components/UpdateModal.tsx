@@ -8,6 +8,7 @@ import { Modal, View, StyleSheet, Platform, ScrollView } from "react-native";
 import { useUpdateStore } from "../stores/updateStore";
 import { Colors } from "../constants/Colors";
 import { TARGET_LABELS } from "../constants/UpdateConfig";
+import { formatDeltaBytes } from "../services/updateDelta";
 import { FocusablePressable } from "./FocusablePressable";
 import { ThemedText } from "./ThemedText";
 
@@ -32,6 +33,7 @@ export function UpdateModal() {
     currentBuildId,
     remoteBuildId,
     assetSize,
+    deltaInfo,
     cancelled,
   } = useUpdateStore();
 
@@ -99,6 +101,13 @@ export function UpdateModal() {
             {!inAppInstall ? " · 请在浏览器中下载对应安装包" : ""}
           </ThemedText>
 
+          {/* v2.8.1：版本号一致时说明将走增量更新，只下载变化的分块 */}
+          {inAppInstall && remoteVersion === currentVersion && !downloadedPath && (
+            <ThemedText style={styles.deltaText}>
+              版本号一致：优先增量更新，只下载并替换发生变化的分块（首次建立本地基包时为整包下载，之后自动复用未变分块）。
+            </ThemedText>
+          )}
+
           {!!releaseNotes && (
             <ScrollView style={styles.notesBox} nestedScrollEnabled>
               <ThemedText style={styles.notesText} numberOfLines={6}>{releaseNotes}</ThemedText>
@@ -129,12 +138,21 @@ export function UpdateModal() {
             </View>
           )}
 
+          {/* 增量下载完成后告知实际节省的流量 */}
+          {!!downloadedPath && !!deltaInfo && (
+            <ThemedText style={styles.deltaText}>
+              {deltaInfo.reusedBytes > 0
+                ? `增量更新完成：复用 ${deltaInfo.reusedChunks}/${deltaInfo.totalChunks} 个未变分块，仅下载 ${formatDeltaBytes(deltaInfo.downloadedBytes)}（安装包共 ${formatDeltaBytes(deltaInfo.totalBytes)}）。`
+                : `下载完成：共 ${formatDeltaBytes(deltaInfo.totalBytes)}。`}
+            </ThemedText>
+          )}
+
           {error && <ThemedText style={styles.errorText}>{error}</ThemedText>}
 
           {/* 失败时给出明确的下一步，而不是只显示红字 */}
           {!!error && inAppInstall && !downloading && (
             <ThemedText style={styles.hintText}>
-              已自动尝试国内加速镜像（ghproxy / ghfast / gh-proxy）并自动换源；已下载的部分会保留，可点「重试下载」继续。若仍失败，请用下方「浏览器下载」。
+              已自动尝试国内加速镜像并分块续传：换源不会清空已下载分块，失败的分块会自动换源补下。可点「重试下载」继续；若仍失败，请用下方「浏览器下载」。
             </ThemedText>
           )}
 
@@ -292,6 +310,13 @@ const styles = StyleSheet.create({
     color: "#ff4444",
     marginBottom: 8,
     textAlign: "center",
+  },
+  deltaText: {
+    fontSize: Platform.isTV ? 13 : 11,
+    color: Colors.brand.accent,
+    marginBottom: 12,
+    textAlign: "center",
+    lineHeight: Platform.isTV ? 19 : 16,
   },
   hintText: {
     fontSize: Platform.isTV ? 13 : 11,

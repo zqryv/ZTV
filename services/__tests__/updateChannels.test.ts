@@ -98,3 +98,34 @@ describe("getVersionChannelUrls", () => {
     expect(urls.some((url) => url.includes("fastly.jsdelivr.net"))).toBe(true);
   });
 });
+
+describe("增量更新清单候选（v2.8.1）", () => {
+  it("清单名由安装包名推导，位置在 Pages 的 deltas/ 目录", () => {
+    expect(UPDATE_CONFIG.getDeltaManifestName("ZTV-v2.8.1-android.apk")).toBe(
+      "ZTV-v2.8.1-android.delta.json",
+    );
+    expect(UPDATE_CONFIG.getDeltaManifestName("ZTV-v2.8.1-android-tv.apk")).toBe(
+      "ZTV-v2.8.1-android-tv.delta.json",
+    );
+  });
+
+  it("Pages deltas 置顶（国内可达、无 403/404），其后是镜像与直连兜底", () => {
+    const urls = UPDATE_CONFIG.getDeltaManifestUrls("2.8.1", "ZTV-v2.8.1-android.apk");
+    expect(urls[0]).toMatch(
+      /^https:\/\/zqryv\.github\.io\/ZTV\/deltas\/ZTV-v2\.8\.1-android\.delta\.json\?t=\d+$/,
+    );
+    expect(urls).toContain(
+      "https://gh-proxy.com/https://github.com/zqryv/ZTV/releases/download/v2.8.1/ZTV-v2.8.1-android.delta.json",
+    );
+    expect(urls[urls.length - 1]).toMatch(
+      /^https:\/\/github\.com\/zqryv\/ZTV\/releases\/download\/v2\.8\.1\/ZTV-v2\.8\.1-android\.delta\.json\?t=\d+$/,
+    );
+    // 去除时间戳后不应有重复候选
+    expect(new Set(urls.map((url) => url.split("?")[0])).size).toBe(urls.length);
+  });
+
+  it("非 APK 资产不生成清单地址", () => {
+    expect(UPDATE_CONFIG.getDeltaManifestUrls("2.8.1", "ZTV-v2.8.1-harmony-web.zip")).toEqual([]);
+    expect(UPDATE_CONFIG.getDeltaManifestUrls("2.8.1", "")).toEqual([]);
+  });
+});

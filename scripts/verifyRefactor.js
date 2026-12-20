@@ -184,14 +184,55 @@ check("下载分块续传与完整性校验",
   has("services/updateDownloader.ts", "bytes=${start}-${end}") &&
   has("services/updateDownloader.ts", "MIN_ASSET_BYTES") &&
   has("services/updateService.ts", "downloadAsset"));
-check("跨镜像续传有同源一致性校验",
-  has("services/updateDownloader.ts", "chunkFingerprint") &&
-  has("services/updateDownloader.ts", "丢弃已下分块"));
+// v2.8.1：旧实现把镜像 ETag/Last-Modified 拼进资产指纹，换源就清空全部分块从 0 重下，
+// 叠加 UI 进度单调不减，表现成「永远卡在 99%」。现在指纹只认整包总长度：
+// 只要总长不变（同一次发版的所有镜像必然是同一个包），换源后旧分块全部保留。
+check("换源不再清空已下分块（只按总长判断）",
+  hasCode("services/updateDownloader.ts", "storedSizeOf(storedRaw)") &&
+  hasCode("services/updateDownloader.ts", "writeStoredFingerprint(String(total))") &&
+  hasCode("services/updateDownloader.ts", "downloadWholeFromSources"));
+// 403/404/416/忽略 Range（回 200）/HTML 页面/超时 → 判死该源，只给失败分块换源
+check("分块级换源与死源停用",
+  hasCode("services/updateDownloader.ts", "dead.add(url)") &&
+  hasCode("services/updateDownloader.ts", ".sourceFatal") &&
+  has("services/updateDownloader.ts", "镜像忽略了 Range（返回 200）"));
 // 指纹必须落盘，否则「下到 60% 杀进程、次日重开」时会信任旧分块拼出坏包
 check("同源指纹落盘以支持跨进程校验",
   has("services/updateDownloader.ts", "fingerprint.meta") &&
   has("services/updateDownloader.ts", "writeStoredFingerprint") &&
   has("services/updateDownloader.ts", "readStoredFingerprint"));
+// v2.8.1：增量更新全链路（CI 生成 CDC 清单 → Pages/Release 分发 → 客户端差异下载 → 展示）
+check("增量更新：CDC 清单生成与分发",
+  has("scripts/deltaManifest.js", "chunkBuffer") &&
+  has("scripts/deltaManifest.js", "buildManifest") &&
+  has("scripts/writeDeltaManifests.js", "writeDeltaManifests") &&
+  has("scripts/fetchDeltaManifests.js", "deltas") &&
+  has(".github/workflows/release.yml", "writeDeltaManifests.js") &&
+  has(".github/workflows/release.yml", "pages.yml/dispatches") &&
+  has(".github/workflows/pages.yml", "fetchDeltaManifests.js"));
+check("增量更新：清单校验与差异规划",
+  has("services/updateDelta.ts", "parseDeltaManifest") &&
+  has("services/updateDelta.ts", "planDeltaUpdate") &&
+  has("services/updateDelta.ts", "reuseFrom") &&
+  has("services/updateDelta.ts", "formatDeltaBytes"));
+check("增量更新：清单候选地址（Pages 置顶 + 镜像 + 直连）",
+  has("constants/UpdateConfig.ts", "getDeltaManifestUrls") &&
+  has("constants/UpdateConfig.ts", "getDeltaManifestName") &&
+  has("constants/UpdateConfig.ts", "/deltas/"));
+check("增量更新：按分块复用 + 仅下变化块 + 失败回退整包",
+  hasCode("services/updateDownloader.ts", "downloadDeltaAsset") &&
+  hasCode("services/updateDownloader.ts", "blob.fs.slice(") &&
+  has("services/updateService.ts", "DELTA_BASE_KEY") &&
+  has("services/updateService.ts", "downloadDeltaAsset(") &&
+  has("services/updateService.ts", "loadDeltaBase") &&
+  has("services/updateService.ts", "getLastDeltaStats"));
+check("增量更新：界面展示复用比例与下载量",
+  has("components/UpdateModal.tsx", "deltaInfo") &&
+  has("components/UpdateModal.tsx", "增量更新完成") &&
+  has("stores/updateStore.ts", "deltaInfo"));
+check("增量更新：错误归类覆盖增量/分块失败",
+  has("utils/updateErrors.ts", "镜像不支持分块下载") &&
+  has("utils/updateErrors.ts", "安装包校验未通过"));
 check("下载失败按原因归类并给出可操作提示",
   has("utils/updateErrors.ts", "classifyUpdateFailure") &&
   has("utils/updateErrors.ts", "summarizeFailures") &&

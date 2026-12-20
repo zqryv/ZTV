@@ -24,7 +24,13 @@ import {
   getBuildInfoChannelUrls,
   UpdateRegion,
 } from "@/services/updateChannels";
-import { downloadAsset, findExistingAsset } from "@/services/updateDownloader";
+import {
+  downloadAsset,
+  downloadDeltaAsset,
+  findExistingAsset,
+  DeltaDownloadStats,
+} from "@/services/updateDownloader";
+import { DeltaManifest, parseDeltaManifest } from "@/services/updateDelta";
 import { HarmonyBridge } from "@/services/harmonyBridge";
 import {
   classifyUpdateFailure,
@@ -37,6 +43,28 @@ const ANDROID_MIME_TYPE = "application/vnd.android.package-archive";
 
 /** 上次成功检查的快照（离线时仍能在设置页显示「上次检查到 vX」） */
 const LAST_INFO_KEY = "ztv_update_last_info";
+
+/**
+ * 增量更新的本地基包记录（v2.8.1）。
+ *
+ * 按资产名保存「上一次下载完成的 APK 路径 + 它的分块清单」。
+ * 安装新包不会清空应用私有目录，因此升级后这份记录仍然有效，
+ * 下一次更新就能直接复用其中的未变分块。
+ */
+const DELTA_BASE_KEY = "ztv_update_delta_base_v1";
+
+interface StoredDeltaBase {
+  path: string;
+  manifest: DeltaManifest;
+}
+
+/** 调用方传给 downloadRelease 的增量上下文 */
+export interface DeltaDownloadContext {
+  version: string;
+  assetName: string;
+  target: UpdateTarget;
+  buildId?: string;
+}
 
 export interface VersionInfo {
   version: string;
@@ -111,6 +139,12 @@ class UpdateService {
   /** 最近一次下载的失败明细，供界面展示「试过哪些源、各自为什么失败」 */
   private lastDownloadFailures: UpdateFailure[] = [];
 
+  /** 最近一次增量下载的统计（仅增量路径成功时有值，供界面展示节省流量） */
+  private lastDeltaStats: DeltaDownloadStats | null = null;
+
+  /** 增量清单内存缓存：同一次下载流程只取一次清单 */
+  private deltaManifestCache: { key: string; manifest: DeltaManifest; at: number } | null = null;
+
   /** 最近一次版本检查的失败归类，供界面给出针对性建议 */
   private lastCheckFailure: UpdateFailure | null = null;
 
@@ -144,6 +178,133 @@ class UpdateService {
   /** 取回最近一次下载的失败明细 */
   getLastDownloadFailures(): UpdateFailure[] {
     return this.lastDownloadFailures;
+  }
+
+  /** 取回最近一次增量下载统计（非增量下载返回 null） */
+  getLastDeltaStats(): DeltaDownloadStats | null {
+    return this.lastDeltaStats;
+  }
+
+  /** 读取本地的增量基包记录表 */
+  private async readDeltaBases(): Promise<Record<string, StoredDeltaBase>> {
+    try {
+      const raw = await AsyncStorage.getItem(DELTA_BASE_KEY);
+      if (!raw) return {};
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === "object" ? (parsed as Record<string, StoredDeltaBase>) : {};
+    } catch {
+      return {};
+    }
+  }
+
+  private async writeDeltaBases(map: Record<string, StoredDeltaBase>): Promise<void> {
+    try {
+      await AsyncStorage.setItem(DELTA_BASE_KEY, JSON.stringify(map));
+    } catch {
+      // 存不下基包记录只影响下次能否增量，不影响本次更新
+    }
+  }
+
+  private async saveDeltaBase(assetName: string, base: StoredDeltaBase): Promise<void> {
+    const map = await this.readDeltaBases();
+    map[assetName] = base;
+    await this.writeDeltaBases(map);
+  }
+
+  private async loadDeltaBase(assetName: string): Promise<StoredDeltaBase | null> {
+    const map = await this.readDeltaBases();
+    const item = map[assetName];
+    if (!item || typeof item.path !== "string" || !item.manifest) return null;
+    return item;
+  }
+
+  /**
+   * 获取增量更新清单（v2.8.1）。
+   *
+   * 所有候选地址并发竞速、5 秒总超时，先到先得；Pages 站点排在最前，
+   * 国内可达且不会遇到 Release 资产的 403 限流 / 404。清单几 KB，
+   * 失败时返回 null，上层自动退回整包下载。
+   */
+  private async fetchDeltaManifest(
+    version: string,
+    assetName: string,
+    expect?: { buildId?: string; size?: number },
+  ): Promise<DeltaManifest | null> {
+    if (!/\.apk$/i.test(assetName)) return null;
+    const cacheKey = `${version}|${assetName}|${expect?.buildId ?? ""}|${expect?.size ?? 0}`;
+    if (
+      this.deltaManifestCache &&
+      this.deltaManifestCache.key === cacheKey &&
+      Date.now() - this.deltaManifestCache.at < 60 * 1000
+    ) {
+      return this.deltaManifestCache.manifest;
+    }
+    const urls = UPDATE_CONFIG.getDeltaManifestUrls(version, assetName);
+    if (!urls.length) return null;
+
+    const controller = new AbortController();
+    const attempt = async (url: string): Promise<DeltaManifest | null> => {
+      try {
+        const response = await fetch(url, {
+          signal: controller.signal,
+          headers: {
+            Accept: "application/json",
+            "User-Agent": "ZTV-App",
+            "Cache-Control": "no-cache",
+          },
+        });
+        if (!response.ok) return null;
+        const contentType = String(response.headers?.get?.("content-type") ?? "").toLowerCase();
+        if (contentType.includes("text/html")) return null;
+        const text = await response.text();
+        if (!text || text.trimStart().startsWith("<")) return null;
+        const raw = JSON.parse(text);
+        return parseDeltaManifest(raw, {
+          asset: assetName,
+          version,
+          buildId: expect?.buildId,
+          size: expect?.size,
+        });
+      } catch {
+        return null;
+      }
+    };
+
+    const manifest = await new Promise<DeltaManifest | null>((resolve) => {
+      let pending = urls.length;
+      let settled = false;
+      const finish = (value: DeltaManifest | null) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(value);
+      };
+      const timer = setTimeout(() => {
+        controller.abort();
+        finish(null);
+      }, 5000);
+      urls.forEach((url) => {
+        attempt(url).then((found) => {
+          if (found) {
+            controller.abort();
+            finish(found);
+            return;
+          }
+          pending -= 1;
+          if (pending === 0) finish(null);
+        });
+      });
+    });
+
+    if (manifest) {
+      this.deltaManifestCache = { key: cacheKey, manifest, at: Date.now() };
+      logger.info(
+        `[Update] 已获取增量清单 ${assetName}: ${manifest.chunkCount ?? manifest.chunks.length} 块 / ${manifest.size} 字节`
+      );
+    } else {
+      logger.warn(`[Update] 未获取到增量清单 ${assetName}，将使用整包更新`);
+    }
+    return manifest;
   }
 
   /** 统一带超时的 JSON 请求，支持外部取消（首个源成功后终止其余请求） */
@@ -595,21 +756,31 @@ class UpdateService {
       const dirUri = FileSystem.documentDirectory;
       if (!dirUri) return;
       const listing = await FileSystem.readDirectoryAsync(dirUri);
-      const downloads = listing.filter(
-        (name) => /^ZTV-v\d+/.test(name) && /\.(apk|zip|ipa|dmg|exe|deb)$/i.test(name),
+      // 增量更新的基包是下一次更新的「本地缓存」，清理旧包时必须保留
+      const bases = await this.readDeltaBases();
+      const protectedPaths = new Set(
+        Object.values(bases)
+          .map((base) => String(base?.path ?? ""))
+          .filter(Boolean),
       );
+      const downloads = listing
+        .filter((name) => /^ZTV-v\d+/.test(name) && /\.(apk|zip|ipa|dmg|exe|deb)$/i.test(name))
+        .map((name) => ({ name, uri: `${dirUri}${name}` }));
       if (downloads.length <= 3) return;
       const sorted = downloads.sort((a, b) => {
-        const numA = parseInt((a.match(/ZTV-v(\d+)/) ?? [])[1] ?? "0", 10);
-        const numB = parseInt((b.match(/ZTV-v(\d+)/) ?? [])[1] ?? "0", 10);
+        const numA = parseInt((a.name.match(/ZTV-v(\d+)/) ?? [])[1] ?? "0", 10);
+        const numB = parseInt((b.name.match(/ZTV-v(\d+)/) ?? [])[1] ?? "0", 10);
         return numB - numA;
       });
-      for (const file of sorted.slice(3)) {
+      for (const item of sorted) {
+        // 只删除超出保留数量的旧包；当前基包不在删除范围内
+        if (sorted.indexOf(item) < 3) continue;
+        if (protectedPaths.has(item.uri)) continue;
         try {
-          await FileSystem.deleteAsync(`${dirUri}${file}`, { idempotent: true });
-          logger.debug(`Deleted old download: ${file}`);
+          await FileSystem.deleteAsync(item.uri, { idempotent: true });
+          logger.debug(`Deleted old download: ${item.name}`);
         } catch (e) {
-          logger.warn(`Failed to delete ${file}`, e);
+          logger.warn(`Failed to delete ${item.name}`, e);
         }
       }
     } catch (e) {
@@ -630,8 +801,10 @@ class UpdateService {
     fileName: string,
     onProgress?: (percent: number) => void,
     candidates?: string[],
+    deltaContext?: DeltaDownloadContext,
   ): Promise<string> {
     const baseUrls = (candidates?.length ? candidates : [url]).filter(Boolean);
+    this.lastDeltaStats = null;
 
     /**
      * 鸿蒙 App 分支：Web 容器里没有 expo-file-system 与原生 blob 实现，
@@ -682,6 +855,60 @@ class UpdateService {
     // 新一轮下载：清掉上一轮的取消标记，否则点「重试下载」会立刻又退出
     this.resetDownloadSignal();
 
+    /**
+     * v2.8.1 增量更新：
+     *   1) 取新构建的分块清单（失败则整包更新）；
+     *   2) 有本地基包（上次下载的 APK + 清单）时，执行分块级差异下载；
+     *   3) 增量失败 / 没有基包 → 整包下载，成功后把新包记为下次的基包。
+     * 这样从第二次应用内更新起，版本号一致时只下载真正变化的分块。
+     */
+    let pendingBase: { assetName: string; manifest: DeltaManifest } | null = null;
+    if (deltaContext && /\.apk$/i.test(deltaContext.assetName)) {
+      try {
+        const manifest = await this.fetchDeltaManifest(deltaContext.version, deltaContext.assetName, {
+          buildId: deltaContext.buildId,
+          size: this.expectedAssetBytes,
+        });
+        if (manifest) {
+          const storedBase = await this.loadDeltaBase(deltaContext.assetName);
+          if (storedBase && storedBase.manifest && storedBase.manifest.asset === manifest.asset) {
+            try {
+              logger.info(
+                `[Update] 开始增量更新 ${deltaContext.assetName}（目标 ${manifest.chunks.length} 块 / ${manifest.size} 字节）`
+              );
+              const deltaResult = await downloadDeltaAsset({
+                urls,
+                targetUri: fileUri,
+                manifest,
+                base: { uri: storedBase.path, manifest: storedBase.manifest },
+                onProgress: (detail) => onProgress?.(detail.percent),
+                signal: this.downloadSignal,
+              });
+              this.lastDeltaStats = deltaResult.delta ?? null;
+              await this.saveDeltaBase(deltaContext.assetName, { path: fileUri, manifest });
+              // 新包已完整校验落盘，删除旧基包释放空间
+              if (storedBase.path && storedBase.path !== fileUri) {
+                await FileSystem.deleteAsync(storedBase.path, { idempotent: true }).catch(() => undefined);
+              }
+              onProgress?.(100);
+              return deltaResult.uri;
+            } catch (deltaError) {
+              const text = String(deltaError instanceof Error ? deltaError.message : deltaError);
+              if (/已取消/.test(text)) throw deltaError;
+              logger.warn(`[Update] 增量更新失败，退回整包下载：${text}`);
+              this.lastDeltaStats = null;
+              this.resetDownloadSignal();
+            }
+          }
+          pendingBase = { assetName: deltaContext.assetName, manifest };
+        }
+      } catch (error) {
+        const text = String(error instanceof Error ? error.message : error);
+        if (/已取消/.test(text)) throw error;
+        logger.warn(`[Update] 准备增量更新失败，退回整包下载：${text}`);
+      }
+    }
+
     try {
       const result = await downloadAsset({
         urls,
@@ -692,11 +919,17 @@ class UpdateService {
         },
         signal: this.downloadSignal,
       });
+      // 整包下好且体积与清单一致 → 记为基包，下次更新可走增量
+      if (pendingBase && Math.abs(result.bytes - pendingBase.manifest.size) <= 1024) {
+        await this.saveDeltaBase(pendingBase.assetName, { path: fileUri, manifest: pendingBase.manifest });
+      }
       logger.info(
         `[Update] 下载完成 ${result.bytes} 字节，共 ${urls.length} 个候选源，实际用 ${result.usedUrl.slice(0, 60)}`
       );
       return result.uri;
     } catch (error) {
+      const rawMessage = String(error instanceof Error ? error.message : error);
+      if (/已取消/.test(rawMessage)) throw error;
       const failures = ((error as any)?.failures ?? []) as UpdateFailure[];
       this.lastDownloadFailures = failures;
       const summary = summarizeFailures(

@@ -155,6 +155,20 @@ export function classifyUpdateFailure(
       "连接被限速或中断。请点击重试，应用会从已下载位置继续。"
     );
   }
+  if (/忽略.{0,8}range|不支持 range/i.test(raw)) {
+    return make(
+      "invalid-content",
+      "镜像不支持分块下载",
+      "该镜像无法按范围返回字节，已自动停用它并切换到其它镜像。若全部镜像均如此，请使用「浏览器下载」。"
+    );
+  }
+  if (/增量|分块|拼装|校验|manifest|清单/.test(raw)) {
+    return make(
+      "incomplete",
+      "安装包校验未通过",
+      "已自动退回整包下载，请点击重试继续；若仍失败，请使用「浏览器下载」。"
+    );
+  }
 
   // ── 本地存储 ────────────────────────────────────────────────────────
   if (/enospc|no space|space left|存储|write failed|eacces|permission denied/.test(lower)) {

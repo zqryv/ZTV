@@ -232,6 +232,42 @@ export const UPDATE_CONFIG = {
       : this.getReleasePageUrl(version);
   },
 
+  /**
+   * 增量更新清单文件名：ZTV-v2.8.1-android.apk -> ZTV-v2.8.1-android.delta.json
+   * 命名规则必须与 `scripts/deltaManifest.js` 的 manifestNameForAsset 一致。
+   */
+  getDeltaManifestName(assetName: string): string {
+    return `${String(assetName || "").replace(/\.apk$/i, "")}.delta.json`;
+  },
+
+  /**
+   * 增量更新清单候选地址（v2.8.1）。
+   *
+   * 顺序：
+   *  1) 自有 Pages 站点 `deltas/`：随 Pages 部署发布，国内可达，且不会出现
+   *     GitHub Release 资产的 403 限流 / 404 问题；
+   *  2) Release 资产直链 + 国内加速镜像：Pages 尚未部署新清单时的兜底；
+   *  3) GitHub 直连。
+   * 清单只有几 KB，下载失败会自动退回整包更新，不影响可用性。
+   */
+  getDeltaManifestUrls(version: string, assetName: string): string[] {
+    // 增量清单只针对 Android APK（应用内可安装的资产）
+    if (!/\.apk$/i.test(String(assetName || ""))) return [];
+    const name = this.getDeltaManifestName(assetName);
+    if (!name || name === ".delta.json") return [];
+    const stamp = Date.now();
+    const direct = `${GITHUB_RELEASE_BASE}/download/v${version}/${name}`;
+    const mirrors = DOWNLOAD_MIRROR_PREFIXES.filter((prefix) => prefix.length > 0).map(
+      (prefix) => `${prefix}${direct}`
+    );
+    const urls = [
+      `${PAGES_BASE}/deltas/${name}?t=${stamp}`,
+      ...mirrors,
+      `${direct}?t=${stamp}`,
+    ];
+    return Array.from(new Set(urls));
+  },
+
   /** 同一个安装包的多个下载地址，供下载失败时换源重试 */
   getDownloadCandidates(version: string, target: UpdateTarget): string[] {
     const direct = this.getDownloadUrl(version, target);

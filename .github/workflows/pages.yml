@@ -20,6 +20,7 @@ on:
       - 'build-info.json'
       - 'scripts/preparePages.js'
       - 'scripts/writeBuildInfo.js'
+      - 'scripts/fetchDeltaManifests.js'
       - '.github/workflows/pages.yml'
   workflow_dispatch:
 
@@ -76,6 +77,13 @@ jobs:
         env:
           CI: '1'
         run: npx expo export --platform web --output-dir web-build
+
+      - name: Fetch delta manifests from latest release
+        # 把最新 Release 上的增量清单（*.delta.json）放进站点 deltas/ 目录，
+        # 供客户端在更新前获取：版本号一致时只下载变化的分块。
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node scripts/fetchDeltaManifests.js web-build
 
       - name: Prepare Pages artifact
         run: node scripts/preparePages.js web-build

@@ -4,7 +4,25 @@
 
 ## ✨ ZTV 功能
 
-### 本轮优化（v2.8.1 · 在线音乐界面 `MUSIC-UI-R2` 重建：输入修复 + 全宽分区 + 紧凑播放器）
+### 本轮优化（v2.8.1 · 更新链路根治「卡 99%」+ 基于版本号的增量更新）
+
+版本号仍为 **2.8.1**，直接覆盖实现。针对反馈的「软件更新总是很慢，每次到 99% 卡住不动或直接报错（镜像限流 403 / 域名解析失败 / 404 / 下载失败）」与「每次都下载完整安装包」，重写下载引擎并新增增量更新全链路。
+
+- **「卡 99% / 报错」的三个根因（`services/updateDownloader.ts`）**
+  1. **换源就清空已下分块**。旧实现把镜像的 `ETag / Last-Modified / 整包长度` 一起拼成「资产指纹」落盘，不同镜像的响应头必然不同 → 一旦换源就 `unlink(chunkDir)` 丢掉全部分块从 0 重下；而弹窗进度单调不减，旧进度仍停在 99%，看起来就是「永远卡在 99%」。现在指纹**只认整包总长度**（同一版本的所有镜像必然是同一个包），换源后旧分块全部保留，只补缺的块。
+  2. **一块失败就判整源失败 + 不做死源判定 + 串行重试**。旧实现某块失败后等其他 worker 把当前请求跑到 60s 超时才换源；403/404/忽略 Range 返回 200/返回 HTML 错误页也被当成可重试错误。现在：401/403/404/410/416、返回 200（忽略 Range）、`text/html`、超时 → 直接标记该源**死亡**（`dead` 集合，本次下载不再使用），只给失败的那一块换源补下；已下分块全部保留。
+  3. **探测失败的源在主循环里又逐个串行重探**。10 个失效镜像 × 8s = 80s「0% 干等」。现在探测失败直接记入失败原因（弹窗给出可读汇总），主流程不再重试；单源探测超时 3s → 6s（`PROBE_TIMEOUT_MS`）。
+  - 拼装后强制校验：分块数必须齐全、最终文件长度与整包总长误差 ≤1KB，否则判「不完整」并清理重下，不再把坏包交给系统安装；分块目录保留供「重试下载」续传。全部源都不支持 Range 时退化为整包直下（`downloadWholeFromSources`）。
+- **基于版本号 / 构建指纹的增量更新**
+  - **CI 侧内容定义分块（CDC）**：`scripts/deltaManifest.js` 用固定种子齿轮表（xorshift32）滚动哈希切块（最小 32KB / 平均 128KB / 最大 256KB），每块记录 `{o: 偏移, l: 长度, h: sha256 前 24 位}`；`scripts/writeDeltaManifests.js` 在 `release.yml` 里为 `android` / `android-tv` APK 生成 `<安装包名>.delta.json`（70MB 的包清单约 20KB），随 Release 资产上传。切点由内容决定，因此文件中间插入 / 修改一段字节时只有附近少数分块变化，后面的块能重新对齐复用。
+  - **清单分发**：Release 完成后用 `gh api .../pages.yml/dispatches` 触发 Pages 重新部署；`pages.yml` 在构建时执行 `scripts/fetchDeltaManifests.js` 把最新 Release 上的 `*.delta.json` 拉到 `web-build/deltas/`。客户端候选顺序：自有 Pages `deltas/`（国内可达、无 403/404）→ 国内加速镜像 → GitHub 直连（`constants/UpdateConfig.ts` 的 `getDeltaManifestUrls`）。
+  - **客户端差异下载**：`services/updateDelta.ts` 严格校验清单（schema / 算法 / 资产名 / 版本 / 构建指纹 / 分块首尾相接覆盖 `[0,size)` / 分块数上限）并按「摘要 + 长度」规划复用（`planDeltaUpdate`）；`services/updateDownloader.ts` 的 `downloadDeltaAsset` 以「上次下载成功的 APK + 它的清单」（`AsyncStorage` 键 `ztv_update_delta_base_v1`，基包文件受 `cleanOldDownloads` 保护）为基包，未变分块用 `blob.fs.slice` 从本地基包截取，**只对变化分块按 Range 下载新安装包对应字节**，顺序拼装后校验总长度严格等于清单 `size`。
+  - **回退与首次**：首次更新（无基包）或基包体积不符时整包下载并在成功后保存为基包；增量任一环节失败自动退回整包 Range 下载；增量中断保留 `<target>.delta/` 临时分块，下次直接复用已落盘 `.part`（全命中时 0 网络请求）。
+  - **界面提示（`components/UpdateModal.tsx`、`stores/updateStore.ts`）**：版本号一致时提示「优先增量更新」；完成后显示「增量更新完成：复用 X/Y 个未变分块，仅下载 …（安装包共 …）」；错误文案更新为「换源不会清空已下载分块，失败的分块会自动换源补下」；`utils/updateErrors.ts` 新增「镜像不支持分块下载」「安装包校验未通过」两条归类。
+- **测试与验证**：`tsc --noEmit` 0 错误；改动文件`eslint` 0 error；Jest **29 suites / 371 tests** 全通过 —— `updateDownloader.test.ts` 16 条（含新增：跨源 ETag 不同但总长一致时保留旧分块、总长变化才丢弃、单块 403 只对该块换源、探测失败的源不再串行重试）、新增 `updateDelta.test.ts` 13 条（清单校验 / 差异规划 / 体积格式化 / 3MB 文件插入 8KB 后 CDC 清单端到端复用）、新增 `updateDeltaDownload.test.ts` 6 条（仅下变化分块 350B、403 换源、残留 `.part` 续用零请求、无基包全下、基包截断不信任、全源不可用报错）、`updateChannels.test.ts` 新增 3 条清单候选断言；`verifyRefactor` **76/76**（新增 7 条增量更新与换源不清空断言）、`verifyModules` **47/47**、`verifyLargeScreenMatrix` **246/246**、`verifyHarmonyApp` **43/43**、`verifyAudioSources` **14/14**、`syncHarmonyVersion --check` 通过。
+- **构建指纹**：新 buildId 见 `build-info.json`（`4b407bc0298d9cfc`；上一版 `564baa652d2739b8`）。
+
+### 上一轮优化（v2.8.1 · 在线音乐界面 `MUSIC-UI-R2` 重建：输入修复 + 全宽分区 + 紧凑播放器）
 
 版本号仍为 **2.8.1**，直接覆盖实现。**整页删除 `modules/music/MusicScreen.tsx` 旧实现（1771 行）后从零重写**，保留全部核心功能（搜索 / 推荐 / 榜单 / 收藏 / 最近 / 我的音源、多曲库取流、歌词、音质、音量、收藏与历史持久化），针对五处反馈逐条修复：
 
@@ -293,7 +311,10 @@
 | `scripts/verifyAudioSources.js`、`services/__tests__/*` | 音源真实可用性体检与音频生命周期 / 地区回退回归测试 |
 | `services/api.ts`、`stores/authStore.ts`、`components/PosterImage.tsx` | 请求超时、登录检查去重提速、海报代理优先加载 |
 | `constants/UpdateConfig.ts`、`services/updateService.ts`、`stores/updateStore.ts` | Releases API 优先 + 三镜像回退、按平台选包、浏览器下载兜底、版本比对修正 |
-| `components/settings/UpdateSection.tsx`、`components/UpdateModal.tsx` | 更新入口全平台可见、更新说明、平台提示与「浏览器下载」按钮 |
+| `components/settings/UpdateSection.tsx`、`components/UpdateModal.tsx` | 更新入口全平台可见、更新说明、平台提示与「浏览器下载」按钮、增量更新复用统计展示 |
+| `services/updateDownloader.ts` | Range 分块续传引擎（换源不清空分块 / 分块级换源 / 死源停用 / 完整性校验）与增量下载器 `downloadDeltaAsset` |
+| `services/updateDelta.ts` | 增量清单校验 `parseDeltaManifest`、差异规划 `planDeltaUpdate`、体积格式化 |
+| `scripts/deltaManifest.js`、`scripts/writeDeltaManifests.js`、`scripts/fetchDeltaManifests.js` | CI 侧 CDC 分块与清单生成、Pages 构建时拉取最新 Release 清单到 `deltas/` |
 | `utils/DeviceUtils.ts`、`hooks/useResponsiveLayout.ts`、`components/navigation/ResponsiveNavigation.tsx` | 鸿蒙识别、三折/二折/机顶盒形态识别、折叠态实时重排 |
 | `components/settings/DeviceInfoSection.tsx` | 设置页展示系统 / 形态 / 折叠状态 / 屏幕尺寸 / 布局列数 |
 | `components/SearchKeyboard.tsx`、`app/search.tsx`、`constants/HotSearch.ts` | ~~内置屏幕键盘~~（v2.8.0 已移除）、搜索页分栏重做、71 条热搜与 TOP10 宫格 |
@@ -349,14 +370,18 @@ yarn typecheck       # TypeScript 类型检查
 
 GitHub 在中国大陆经常连不通或只有几十 KB/s，更新失败几乎都发生在下载阶段。v2.7.0 把下载层换成 **Range 分块续传**（`services/updateDownloader.ts`，基于项目已有的 `react-native-blob-util` 原生 OkHttp / NSURLSession）：
 
-- **真断点续传**。每 1 MB 一块单独落盘，中断后重跑只补没下完的块。旧实现用的 `expo-file-system` `createDownloadResumable` 的 `resumeData` **只有 iOS 提供**，Android 恒为空 —— 也就是说以前在 Android 上从未真正续传过，每次换源都从 0 开始。
-- **换源不丢进度**。镜像 A 下到 60% 挂掉，切到镜像 B 时已完成的块直接复用，只重下失败的那一块。
-- **跨镜像一致性校验**。不同镜像可能缓存了不同时刻的同一个 release 资产，把 A 的前 30 MB 和 B 的后 40 MB 拼在一起会得到「字节数完全正确但装不上」的包。因此首块成功时把 `ETag / Last-Modified / 整包长度` 作为指纹**落盘**（`<target>.chunks/fingerprint.meta`），换源或跨进程重启后指纹不一致就丢弃分块重下。用整包长度而不是 `Content-Length`，因为探测请求只取 1 字节，`Content-Length` 恒为 1。
+- **真断点续传**。每 512 KB 一块（`CHUNK_SIZE`）单独落盘，中断后重跑只补没下完的块。旧实现用的 `expo-file-system` `createDownloadResumable` 的 `resumeData` **只有 iOS 提供**，Android 恒为空 —— 也就是说以前在 Android 上从未真正续传过，每次换源都从 0 开始。
+- **换源不丢进度**（v2.8.1 修正）。镜像 A 下到 60% 挂掉，切到镜像 B 时已完成的块直接复用，只重下失败的那一块；401/403/404/410/416、忽略 Range 返回 200、返回 HTML 错误页、超时的源会被标记为死亡，本次下载不再使用。
+- **跨镜像一致性校验**（v2.8.1 修正）。旧实现把 `ETag / Last-Modified / 整包长度` 拼成指纹，不同镜像响应头必然不同导致**每次换源都清空分块从 0 重下**（表现成「卡在 99%」）。现在指纹只认**整包长度**（`<target>.chunks/fingerprint.meta`）：同一次发版所有镜像都是同一个包、总长一致，换源保留全部旧分块；只有总长度不同（旧资产）才丢弃分块。拼装后还会校验分块齐全且最终长度与总长误差 ≤1 KB，避免「字节数对但装不上」的坏包。
 - **开下前先探源**。1 字节 Range 探测即可判断该源是否可下载（拦掉镜像限流时返回的 `200 + text/html` 错误页）、整包多大、是否支持 Range，避免用户对着 0% 干等 45 秒才发现源不通。
 - **失败可读**。`utils/updateErrors.ts` 把异常归类为网络不可达 / TLS 握手失败 / HTTP 状态异常 / 内容无效 / 连接停滞 / 文件不完整 / 存储不足 / 平台不支持，弹窗给出一句话结论加具体建议，而不是抛出 `TypeError: Network request failed`。
 - **可取消且保留进度**。下载中可点「取消下载」，已下载的分块保留，回来重试接着下。
 - 下载镜像顺序按实测吞吐排列（`constants/UpdateConfig.ts`、`services/updateChannels.ts`）：`ghproxy.net` → `gh-proxy.com` → 直连 `github.com`，每档都可跳过。
 - **v2.8.0 补充**：上述镜像在部分网络下会完全连不通，属正常现象——下载器会逐个跳过并保留已下分块，不会因为一个源不通就整体失败。若所有加速镜像都不可用，请用「浏览器下载」获取安装包。
+
+### 增量更新（v2.8.1）
+
+版本号固定为 2.8.1 时，每次发版只有构建指纹（`buildId`）变化。为解决「每次更新都重新下载 70MB 完整安装包」，新增基于清单的内容定义分块增量更新：CI 为每个 APK 生成 `<安装包名>.delta.json`（CDC 分块偏移 + 长度 + 摘要），随 Release 上传并经 GitHub Pages `deltas/` 分发；客户端保留上次下载成功的 APK 作为基包，逐块比对摘要，未变分块本地 `slice` 复用，只对变化分块按 Range 下载新包对应字节，拼装后校验总长度再安装；首次无基包或任一环节失败自动回退整包下载。实测 4MB 文件中间插入 8KB 后 35 个分块仅需重下 1 块（约 160KB）。详见上方「本轮优化」。
 
 ## ⚠️ 免责声明
 

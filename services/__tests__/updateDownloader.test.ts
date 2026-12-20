@@ -5,9 +5,11 @@
  * 行为：
  *   1) 中断后重跑只补没下完的块（真正的断点续传）；
  *   2) 换源时保留已完成块 —— 这是旧实现（Android 无 resumeData）做不到的；
- *   3) 跨源版本不一致时丢弃分块，避免拼出「字节数正确但装不上」的坏包；
- *   4) 镜像返回 HTML 时判定为无效内容并换源；
- *   5) 拼装完成的文件字节数与期望一致、顺序正确。
+ *   3) 换源时不再因为 ETag / Last-Modified 差异清空分块（v2.8.1 修复：这正是
+ *      「更新卡在 99%」的根因），只在资产总长度变化时丢弃旧分块；
+ *   4) 单个分块失败时只对该块换源，已下好的分块全部保留；
+ *   5) 镜像返回 HTML / 忽略 Range / 403 时判定为无效内容并换源；
+ *   6) 拼装完成的文件字节数与期望一致、顺序正确。
  *
  * 这些用例不访问网络，纯逻辑验证，可以在 CI 里稳定跑。
  */
@@ -100,12 +102,14 @@ interface FakeBlobOptions {
   /** 每个 URL 的行为 */
   behavior: Record<string, SourceMode>;
   etagByUrl?: Record<string, string>;
+  /** 指定 URL 对某些 Range 直接返回 403（模拟镜像限流 / 区间被拒），用于测分块级换源 */
+  fatalRangeByUrl?: Record<string, Array<{ start: number; end: number }>>;
   fs: MemFS;
 }
 
 /** 构造一个假的 blob-util，行为可控，并记录每个源实际被要求下载了多少字节 */
 function makeFakeBlob(opts: FakeBlobOptions) {
-  const { totalBytes, behavior, etagByUrl = {}, fs } = opts;
+  const { totalBytes, behavior, etagByUrl = {}, fatalRangeByUrl = {}, fs } = opts;
 
   /** 每个源被实际传输（非探测）的字节数，用于验证「续传没有从 0 重来」 */
   const bytesServed = new Map<string, number>();
@@ -137,6 +141,23 @@ function makeFakeBlob(opts: FakeBlobOptions) {
 
     if (mode === "always-fail") {
       return Promise.reject(new Error("Connection reset"));
+    }
+
+    const fatalRanges = fatalRangeByUrl[url] ?? [];
+    if (isRange && !isProbe && fatalRanges.some((r) => r.start === start && r.end === end)) {
+      return Promise.resolve({
+        info: () => ({
+          status: 403,
+          headers: { "content-type": "text/plain" },
+        }),
+        path: () => {
+          tmpCounter += 1;
+          const p = `/tmp/raw_${tmpCounter}`;
+          fs.files.set(p, []);
+          return p;
+        },
+        flush: () => undefined,
+      });
     }
 
     if (mode === "fail-second-block" && isRange && !isProbe && !failedOnce.has(url)) {
@@ -404,17 +425,25 @@ describe("分块续传下载", () => {
     expect(result.bytes).toBe(TEST_TOTAL);
   });
 
-  it("跨源 ETag 不一致时丢弃旧分块，避免拼出损坏包", async () => {
-    // 模拟「上次运行留下的分块 + 当时落盘的指纹」：
-    // 分块内容全为 7（旧版本），指纹记录的是旧 ETag。
+  it("跨源 ETag 不同但资产总长一致时保留旧分块，不再从 0 重下（v2.8.1 修复）", async () => {
+    /**
+     * 旧实现把 ETag / Last-Modified 当资产指纹：不同镜像透传的头天然不同，
+     * 换源就会清空已下分块、从 0 重来，界面进度却停在 99% —— 用户看到的就是
+     * 「每次更新都卡在 99%」。现在只按总长度判断版本，换源继续续传。
+     */
     const chunkDir = `${TARGET_PATH}.chunks`;
     fs.dirs.add(chunkDir);
     for (let i = 0; i < 5; i += 1) {
-      fs.files.set(`${chunkDir}/${String(i).padStart(6, "0")}.part`, new Array(TEST_CHUNK).fill(7));
+      const start = i * TEST_CHUNK;
+      fs.files.set(
+        `${chunkDir}/${String(i).padStart(6, "0")}.part`,
+        Array.from({ length: TEST_CHUNK }, (_, k) => (start + k) % 251)
+      );
     }
+    // 旧版本落盘的指纹格式（etag|size），尾部长度与当前资产一致
     fs.texts.set(`${chunkDir}/fingerprint.meta`, "etag-OLD|10000");
 
-    const { blob } = makeFakeBlob({
+    const { blob, bytesServed } = makeFakeBlob({
       totalBytes: TEST_TOTAL,
       behavior: { "u://b": "ok" },
       etagByUrl: { "u://a": "etag-OLD", "u://b": "etag-NEW" },
@@ -422,7 +451,6 @@ describe("分块续传下载", () => {
     });
     const { downloadAsset } = loadDownloader(blob);
 
-    // 当前可用源是 u://b，它的 ETag 与落盘记录不一致 → 必须丢弃旧分块重下
     const result = await downloadAsset({
       urls: ["u://b"],
       targetUri: TARGET,
@@ -432,11 +460,42 @@ describe("分块续传下载", () => {
 
     expect(result.usedUrl).toBe("u://b");
     expect(result.bytes).toBe(TEST_TOTAL);
-    // 旧分块（内容全为 7）必须被丢弃，最终文件是干净的新版本
+    // 关键断言：ETag 不同也不清空，只补后 5 块
+    expect(bytesServed.get("u://b")).toBe(TEST_TOTAL - 5 * TEST_CHUNK);
     expect(fs.files.get(TARGET_PATH)).toEqual(
       Array.from({ length: TEST_TOTAL }, (_, i) => i % 251)
     );
-    // 下载成功后整个分块目录（含指纹文件）会被清理，不留垃圾
+    expect(fs.texts.has(`${chunkDir}/fingerprint.meta`)).toBe(false);
+  });
+
+  it("落盘分块来自不同总长的旧资产时丢弃，避免拼出跨版本坏包", async () => {
+    const chunkDir = `${TARGET_PATH}.chunks`;
+    fs.dirs.add(chunkDir);
+    for (let i = 0; i < 5; i += 1) {
+      fs.files.set(`${chunkDir}/${String(i).padStart(6, "0")}.part`, new Array(TEST_CHUNK).fill(7));
+    }
+    // 旧记录的总长是 20000，与当前资产 10000 不一致 → 必须丢弃
+    fs.texts.set(`${chunkDir}/fingerprint.meta`, "etag-OLD|20000");
+
+    const { blob } = makeFakeBlob({
+      totalBytes: TEST_TOTAL,
+      behavior: { "u://b": "ok" },
+      etagByUrl: { "u://a": "etag-OLD", "u://b": "etag-NEW" },
+      fs,
+    });
+    const { downloadAsset } = loadDownloader(blob);
+
+    const result = await downloadAsset({
+      urls: ["u://b"],
+      targetUri: TARGET,
+      expectedBytes: TEST_TOTAL,
+      chunkSize: TEST_CHUNK,
+    });
+
+    expect(result.bytes).toBe(TEST_TOTAL);
+    expect(fs.files.get(TARGET_PATH)).toEqual(
+      Array.from({ length: TEST_TOTAL }, (_, i) => i % 251)
+    );
     expect(fs.texts.has(`${chunkDir}/fingerprint.meta`)).toBe(false);
   });
 
@@ -560,6 +619,58 @@ describe("分块续传下载", () => {
     expect(fs.files.get(TARGET_PATH)).toEqual(
       Array.from({ length: TEST_TOTAL }, (_, i) => i % 251)
     );
+  });
+
+  it("单个分块在某源被拒（403）时只对该块换源，已下分块全部保留", async () => {
+    /**
+     * 弱网下镜像经常对某个区间限流。旧实现一块失败就判整源失败并重新遍历，
+     * 换源还可能清空分块。现在应立刻停用坏源，只补缺的块，总下载量不重复。
+     */
+    const { blob, bytesServed } = makeFakeBlob({
+      totalBytes: TEST_TOTAL,
+      behavior: { "u://a": "ok", "u://b": "ok" },
+      // 第 3 块（偏移 2000-2999）在源 A 上被 403 拒绝
+      fatalRangeByUrl: { "u://a": [{ start: 2000, end: 2999 }] },
+      fs,
+    });
+    const { downloadAsset } = loadDownloader(blob);
+
+    const result = await downloadAsset({
+      urls: ["u://a", "u://b"],
+      targetUri: TARGET,
+      expectedBytes: TEST_TOTAL,
+      chunkSize: TEST_CHUNK,
+    });
+
+    // 不会因为一个块失败就整包重下：两个源合计传输恰好等于总长
+    const servedA = bytesServed.get("u://a") ?? 0;
+    const servedB = bytesServed.get("u://b") ?? 0;
+    expect(servedA + servedB).toBe(TEST_TOTAL);
+    expect(servedB).toBeGreaterThan(0);
+    expect(fs.files.get(TARGET_PATH)).toEqual(
+      Array.from({ length: TEST_TOTAL }, (_, i) => i % 251)
+    );
+    expect(["u://a", "u://b"]).toContain(result.usedUrl);
+  });
+
+  it("探测阶段就失败的源不会在主流程里再被串行重试（避免 0% 长时间干等）", async () => {
+    const { blob, requestCount } = makeFakeBlob({
+      totalBytes: TEST_TOTAL,
+      behavior: { "u://dead": "always-fail", "u://ok": "ok" },
+      fs,
+    });
+    const { downloadAsset } = loadDownloader(blob);
+
+    const result = await downloadAsset({
+      urls: ["u://dead", "u://ok"],
+      targetUri: TARGET,
+      expectedBytes: TEST_TOTAL,
+      chunkSize: TEST_CHUNK,
+    });
+
+    expect(result.usedUrl).toBe("u://ok");
+    // 死源只在并发探测阶段被请求 1 次，不再被反复串行探测
+    expect(requestCount.get("u://dead")).toBe(1);
   });
 
   it("进度回调不会因为换源 / 重试而倒退", async () => {
