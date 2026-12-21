@@ -4,7 +4,27 @@
 
 ## ✨ ZTV 功能
 
-### 本轮优化（v2.8.1 · 更新链路根治「卡 99%」+ 基于版本号的增量更新）
+### 本轮优化（v2.8.1 · 搜索框直选最近搜索 + 输入停顿自动搜索 + 在线音乐比例与按键响应修复）
+
+版本号仍为 **2.8.1**，直接覆盖实现。针对反馈的「搜索框不能直接选最近搜索」「输入后还要退出输入模式再点搜索」「在线音乐界面比例不对、选择键响应滞后」逐条修复：
+
+- **搜索框可直接选择最近搜索（`modules/search/SearchScreen.tsx`）**
+  - 根因：历史下拉显隐绑在 `inputFocused` 上，焦点从 `TextInput` 移向历史行时输入框先触发 `onBlur` → 下拉整体卸载，遥控器根本选不到；且只有聚焦输入框才出现，必须手动输入才能看到。
+  - 现在下拉显隐改由独立状态 `historyOpen` 控制：输入框失焦后延迟 300ms 再收起（`scheduleHistoryClose`），焦点 / 按压移入历史行（`onHistoryItemFocusChange`）会取消收起并保持展开，OK 确认后 `quickSearch()` 直接搜索；输入框为空、未聚焦时首屏也会常驻「最近搜索」面板（`recentPanel`，`最近搜索 xxx` 按钮 + 清空），遥控器从搜索框向下即可直接选中最近搜过的名称。
+- **输入停顿自动触发搜索，不退出输入模式**
+  - `onChangeText` 接入 800ms 防抖（`SEARCH_DEBOUNCE_MS`）：连续输入只保留最后一次定时器，停顿后通过 `runSearchRef` 调用 `runSearch(next, { auto: true })`；自动搜索保持输入框焦点与软键盘（不调用 `releaseInputFocus`），结果直接在下方刷新，并收起历史下拉让出结果区。
+  - 自动搜索记录历史时用 `rememberAuto` 替换上一轮自动记住的前缀词（依次自动搜「庆」「庆余」「庆余年」只留「庆余年」）；手动提交 / 点历史 / 扫码回填 / 清空 / 卸载都会清理待触发定时器，避免重复搜索或卸载后写回。
+  - 回车与搜索按钮仍然保留；输入引导文案更新为「输入停顿后自动搜索，也可直接选择最近搜索」。
+- **在线音乐界面比例修复（`modules/music/MusicScreen.tsx`）**
+  - 专辑封面 `gridCover` 由 `aspectRatio: 1.7` 改为 **1:1 正方形**，榜单封面 `playlistCover` 由 `1.5` 改为 **1:1**，不再把封面拉成扁长条；网格列数改为按内容宽度以约 240 宽为基准自适应铺满（电视最多 6 列，宽屏最多 4 列，手机单列），卡片宽度均分可用宽度（1920 电视下约 6 列 × 280 宽），配合方形封面整体比例协调。
+- **选择键响应滞后根治（三处叠加问题）**
+  1. `utils/DesignTokens.ts`：`useCompactLayout()` 此前每次渲染返回全新标尺对象，`MusicScreen` 的 `dyn = useMemo(createStyles, [metrics, ...])` 在播放进度每次回推时重建整张样式表；现用 `useMemo` 缓存标尺（依赖设备类型 / 间距 / 机顶盒 / 旧电视 / 宽高 / 原生 TV）。
+  2. `hooks/useSafeTVEventHandler.ts`：旧实现每次渲染新建箭头函数重新订阅 TV 事件，播放中高频重渲染会让原生 / Web 监听反复解绑重绑，导致按键偶发丢失或延迟；现改为稳定包装 `stableHandler = useCallback((event) => ref.current(event), [])`，只订阅一次。
+  3. `modules/music/MusicScreen.tsx`：播放状态回推 `applyPlayback` 对「仅进度前进」按 500ms 节流（播放 / 暂停 / 缓冲 / 时长 / 错误立即生效）；`renderTrack` / `keyExtractor` 改用 `useCallback` 且依赖不含 `positionMs`，进度刷新时 `FlatList` 可跳过单元格重渲染，整页只更新迷你播放条与进度。
+- **测试与验证**：`tsc --noEmit` 0 错误；改动文件 `eslint` 0 error；Jest **29 suites / 376 tests** 全通过（搜索页新增 4 条：首屏最近搜索直接点选、焦点移入历史行不卸载并可确认搜索、输入停顿自动搜索且不退出输入模式、连续输入只触发最后一次且历史不堆积；音乐页新增 1 条：封面与榜单保持 1:1 方形）；`verifyRefactor` **80/80**（新增 4 条本轮断言）、`verifyModules` **47/47**、`verifyLargeScreenMatrix` **246/246**、`verifyHarmonyApp` **43/43**、`verifyAudioSources` **14/14**、`syncHarmonyVersion --check` 通过。
+- **构建指纹**：新 buildId 见 `build-info.json`（`1ee80463e638f49c`；上一版 `4b407bc0298d9cfc`）。
+
+### 上一轮优化（v2.8.1 · 更新链路根治「卡 99%」+ 基于版本号的增量更新）
 
 版本号仍为 **2.8.1**，直接覆盖实现。针对反馈的「软件更新总是很慢，每次到 99% 卡住不动或直接报错（镜像限流 403 / 域名解析失败 / 404 / 下载失败）」与「每次都下载完整安装包」，重写下载引擎并新增增量更新全链路。
 

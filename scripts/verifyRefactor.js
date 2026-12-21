@@ -382,6 +382,27 @@ check("国内/海外双通道更新",
   has("constants/UpdateConfig.ts", "OVERSEAS_VERSION_MIRRORS") &&
   has("services/updateChannels.ts", "getUpdateRegion"));
 
+// v2.8.1 第十一轮：搜索框可直接选最近搜索 / 输入停顿自动搜索 / 音乐界面比例与按键响应
+check("搜索历史可直接选择（焦点移入不卸载、首屏常驻最近搜索）",
+  has("modules/search/SearchScreen.tsx", "historyOpen") &&
+  has("modules/search/SearchScreen.tsx", "onHistoryItemFocusChange") &&
+  has("modules/search/SearchScreen.tsx", "最近搜索面板") &&
+  has("modules/search/SearchScreen.tsx", "scheduleHistoryClose"));
+check("搜索框输入停顿自动触发搜索且不退出输入模式",
+  has("modules/search/SearchScreen.tsx", "SEARCH_DEBOUNCE_MS") &&
+  has("modules/search/SearchScreen.tsx", "runSearchRef") &&
+  has("modules/search/SearchScreen.tsx", "{ auto: true }") &&
+  has("modules/search/SearchScreen.tsx", "keepFocus"));
+check("在线音乐封面保持 1:1 方形比例",
+  has("modules/music/MusicScreen.tsx", "aspectRatio: 1,") &&
+  !has("modules/music/MusicScreen.tsx", "aspectRatio: 1.7") &&
+  !has("modules/music/MusicScreen.tsx", "aspectRatio: 1.5"));
+check("在线音乐选择键响应优化（标尺缓存 / TV 监听稳定 / 进度节流 / 列表记忆化）",
+  has("utils/DesignTokens.ts", "useMemo(") &&
+  has("hooks/useSafeTVEventHandler.ts", "stableHandler") &&
+  has("modules/music/MusicScreen.tsx", "lastPlaybackRef") &&
+  has("modules/music/MusicScreen.tsx", "const renderTrack = useCallback"));
+
 const passed = results.filter(Boolean).length;
 console.log(`\nRESULT ${passed}/${results.length}`);
 process.exit(passed === results.length ? 0 : 1);

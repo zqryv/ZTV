@@ -809,4 +809,128 @@ describe("搜索界面（SEARCH-UI-R5）", () => {
     expect(textOf(tree)).toContain("部分源未返回结果");
     expect(textOf(tree)).toContain("⏱ 源B 超时");
   });
+
+  it("首屏直接展示最近搜索，不聚焦输入框也能用遥控器点选并搜索", async () => {
+    mockSearchAllSources.mockResolvedValue({
+      groups: [group({ title: "繁花", key: "繁花|2023", year: "2023" })],
+      sources: [],
+      done: 1,
+      total: 1,
+      fallback: false,
+    });
+
+    const tree = await renderScreen();
+    expect(findByLabel(tree, "最近搜索面板")).toBeTruthy();
+    const recent = findByLabel(tree, "最近搜索 繁花");
+    expect(recent).toBeTruthy();
+
+    await act(async () => {
+      recent.props.onPress();
+    });
+    await act(async () => {});
+    expect(mockSearchAllSources).toHaveBeenCalledWith(
+      "繁花",
+      expect.objectContaining({ signal: expect.anything() }),
+    );
+  });
+
+  it("焦点从输入框移入历史行时下拉不卸载，确认后直接用该历史词搜索", async () => {
+    const tree = await renderScreen();
+    await act(async () => {
+      findByLabel(tree, "搜索关键词").props.onFocus();
+    });
+    expect(findByLabel(tree, "搜索历史下拉")).toBeTruthy();
+
+    // 遥控器向下移动焦点：输入框先失焦，随后历史行获得焦点
+    await act(async () => {
+      findByLabel(tree, "搜索关键词").props.onBlur();
+    });
+    const row = findByLabel(tree, "搜索历史 繁花");
+    await act(async () => {
+      row.props.onFocus?.();
+    });
+
+    expect(findByLabel(tree, "搜索历史下拉")).toBeTruthy();
+    await act(async () => {
+      findByLabel(tree, "搜索历史 繁花").props.onPress();
+    });
+    await act(async () => {});
+    expect(mockSearchAllSources).toHaveBeenCalledWith(
+      "繁花",
+      expect.objectContaining({ signal: expect.anything() }),
+    );
+  });
+
+  it("输入停顿后自动触发搜索：无需退出输入模式或再点搜索按钮", async () => {
+    mockSearchAllSources.mockResolvedValue({
+      groups: [group()],
+      sources: [],
+      done: 1,
+      total: 1,
+      fallback: false,
+    });
+
+    const tree = await renderScreen();
+    await act(async () => {
+      findByLabel(tree, "搜索关键词").props.onFocus();
+    });
+    await act(async () => {
+      findByLabel(tree, "搜索关键词").props.onChangeText("庆余年");
+    });
+
+    // 防抖未到时不发请求
+    expect(mockSearchAllSources).not.toHaveBeenCalled();
+
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 900));
+    });
+    await act(async () => {});
+
+    expect(mockSearchAllSources).toHaveBeenCalledWith(
+      "庆余年",
+      expect.objectContaining({ signal: expect.anything() }),
+    );
+    expect(findByLabel(tree, "搜索关键词").props.value).toBe("庆余年");
+    expect(textOf(tree)).toContain("搜索结果");
+    // 自动搜索后收起历史下拉，把结果区域让出来；输入框仍在（未退出输入模式）
+    expect(findByLabel(tree, "搜索历史下拉")).toBeFalsy();
+  });
+
+  it("连续输入只触发最后一次自动搜索，历史不堆积半截关键词", async () => {
+    mockSearchAllSources.mockResolvedValue({
+      groups: [group()],
+      sources: [],
+      done: 1,
+      total: 1,
+      fallback: false,
+    });
+
+    const tree = await renderScreen();
+    const input = findByLabel(tree, "搜索关键词");
+    await act(async () => {
+      input.props.onFocus();
+    });
+    await act(async () => {
+      findByLabel(tree, "搜索关键词").props.onChangeText("庆");
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    });
+    await act(async () => {
+      findByLabel(tree, "搜索关键词").props.onChangeText("庆余");
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    });
+    await act(async () => {
+      findByLabel(tree, "搜索关键词").props.onChangeText("庆余年");
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 900));
+    });
+    await act(async () => {});
+
+    const terms = mockSearchAllSources.mock.calls.map((args) => args[0]);
+    expect(terms).toEqual(["庆余年"]);
+  });
 });

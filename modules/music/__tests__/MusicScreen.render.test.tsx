@@ -473,4 +473,28 @@ describe("MusicScreen（MUSIC-UI-R2）", () => {
     expect(findByLabel(tree, "上一首")).toBeTruthy();
     expect(findByLabel(tree, "下一首")).toBeTruthy();
   });
+
+  it("专辑封面与榜单封面保持 1:1 方形比例，不再被拉成扁长条", async () => {
+    const tree = await renderScreen();
+    const ratios: number[] = [];
+    const walk = (node: any) => {
+      if (!node || typeof node !== "object") return;
+      if (Array.isArray(node)) {
+        node.forEach(walk);
+        return;
+      }
+      const style = node.props?.style;
+      const list = Array.isArray(style) ? style : [style];
+      for (const item of list) {
+        if (item && typeof item === "object" && typeof item.aspectRatio === "number") {
+          ratios.push(item.aspectRatio);
+        }
+      }
+      if (Array.isArray(node.children)) node.children.forEach(walk);
+    };
+    walk(tree.toJSON());
+
+    expect(ratios.length).toBeGreaterThan(0);
+    expect(ratios.every((ratio) => ratio === 1)).toBe(true);
+  });
 });

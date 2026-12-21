@@ -11,7 +11,7 @@
  * 双重消费（旧版 music / radio 的全局 handler 会与 onPress 叠加，导致
  * 「按钮无法选中或操作」）。方向键与上下移动交由焦点系统统一处理。
  */
-import { useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import { Platform } from "react-native";
 import * as ReactNative from "react-native";
 
@@ -162,15 +162,18 @@ const attachWebBridge = (): void => {
 export const useSafeTVEventHandler = (handler: TVEventHandler): void => {
   const ref = useRef(handler);
   ref.current = handler;
-  resolvedHook((event: any) => ref.current(event));
+  // 用稳定的包装函数订阅：旧实现在每次渲染时传入新的箭头函数，
+  // 原生 useTVEventHandler 会反复解绑 / 重绑监听；音乐页播放中每隔数百毫秒
+  // 刷新一次进度，导致遥控器按键（尤其 OK 选择键）偶发丢失或明显延迟。
+  const stableHandler = useCallback((event: any) => ref.current(event), []);
+  resolvedHook(stableHandler);
 
   useEffect(() => {
     if (Platform.OS !== "web") return;
-    const wrapped: TVEventHandler = (event) => ref.current(event);
-    webHandlers.add(wrapped);
+    webHandlers.add(stableHandler);
     attachWebBridge();
     return () => {
-      webHandlers.delete(wrapped);
+      webHandlers.delete(stableHandler);
     };
-  }, []);
+  }, [stableHandler]);
 };

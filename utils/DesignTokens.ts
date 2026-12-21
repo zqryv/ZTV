@@ -12,14 +12,10 @@
  *
  * 这是纯展示层工具，不改变任何数据接口与业务逻辑。
  */
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Dimensions, Platform, useWindowDimensions } from "react-native";
 import { useResponsiveLayout } from "@/hooks/useResponsiveLayout";
-import {
-  getCompactMetrics,
-  type CompactMetrics,
-  type ViewportOptions,
-} from "@/utils/LargeScreen";
+import { getCompactMetrics, type CompactMetrics } from "@/utils/LargeScreen";
 
 export {
   getCompactMetrics,
@@ -78,19 +74,24 @@ export const useCompactLayout = (): CompactMetrics => {
   const width = viewport.width || windowDimensions?.width || config.screenWidth;
   const height = viewport.height || windowDimensions?.height || config.screenHeight;
   const nativeTV = config.deviceType === "tv" || !!config.isSetTopBox;
-  const options: ViewportOptions = {
-    chromeWidth: nativeTV ? 0 : width >= 900 ? 200 : 0,
-    chromeHeight: nativeTV ? 72 : width >= 900 ? 116 : 96,
-    // 低配电视（联想 40E31Y 等）收紧字号与间距，换滚动流畅度
-    legacyCompact: config.isLegacyTv === true,
-  };
-
-  return getCompactMetrics(
-    config.deviceType,
-    width,
-    height,
-    config.spacing,
-    config.isSetTopBox,
-    options,
+  // 缓存标尺对象：此前每次渲染都返回新对象，页面里 `useMemo(..., [metrics])`
+  // 的样式表因此每帧重建，播放进度刷新时整页样式与列表跟着重算，遥控器按键明显滞后。
+  return useMemo(
+    () =>
+      getCompactMetrics(config.deviceType, width, height, config.spacing, config.isSetTopBox, {
+        chromeWidth: nativeTV ? 0 : width >= 900 ? 200 : 0,
+        chromeHeight: nativeTV ? 72 : width >= 900 ? 116 : 96,
+        // 低配电视（联想 40E31Y 等）收紧字号与间距，换滚动流畅度
+        legacyCompact: config.isLegacyTv === true,
+      }),
+    [
+      config.deviceType,
+      config.spacing,
+      config.isSetTopBox,
+      config.isLegacyTv,
+      width,
+      height,
+      nativeTV,
+    ],
   );
 };

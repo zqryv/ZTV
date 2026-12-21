@@ -79,6 +79,8 @@ const logger = Logger.withTag("SearchScreen");
 
 /** 超长关键词会拖慢采集源，前端先截断（与 LibreTV slice(0, 100) 同理） */
 const MAX_KEYWORD_LENGTH = 40;
+/** 输入停顿后自动触发搜索的防抖时长（毫秒）：打完一个词稍停即出结果，无需退出输入或点按钮 */
+const SEARCH_DEBOUNCE_MS = 800;
 /** 结果分批渲染：一次 60 部，避免十几个源上百条同时挂载拖垮电视端 */
 const RESULT_PAGE_SIZE = 60;
 
@@ -133,6 +135,8 @@ export default function SearchScreen() {
   /** 清空历史前的快照：显示「撤销」入口，避免误清空无法恢复 */
   const [historyUndo, setHistoryUndo] = useState<string[] | null>(null);
   const [inputFocused, setInputFocused] = useState(false);
+  /** 历史下拉是否展开：独立于输入框焦点，焦点移入历史列表时不会因输入框失焦而卸载 */
+  const [historyOpen, setHistoryOpen] = useState(false);
   /** 历史下拉里键盘 ↑/↓ 高亮的下标，-1 表示没有高亮 */
   const [activeHistoryIndex, setActiveHistoryIndex] = useState(-1);
   /** 空关键词提交 / 输入受限时的即时提示（对齐 LibreTV 的「请输入搜索内容」） */
@@ -152,6 +156,18 @@ export default function SearchScreen() {
   /** 在途检索的取消器：影视与歌曲各自独立，换关键词 / 离开页面都要 abort */
   const abortRef = useRef<AbortController | null>(null);
   const songAbortRef = useRef<AbortController | null>(null);
+  /** 自动搜索防抖定时器：连续输入时只触发最后一次；卸载 / 清空 / 手动提交都要清掉 */
+  const autoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  /** 本轮连续输入中自动记住的历史词：后续自动搜索命中前缀时替换它，避免历史里塞满半截词 */
+  const autoRememberRef = useRef<string | null>(null);
+  /** 始终指向最新一次渲染的 runSearch，供防抖回调拿到最新关键词与状态 */
+  const runSearchRef = useRef<
+    ((raw?: string, options?: { keepFocus?: boolean; auto?: boolean }) => void) | null
+  >(null);
+  /** 输入框失焦后延迟收起历史的定时器：焦点移入历史行时会被取消 */
+  const historyCloseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  /** 当前焦点 / 按压是否落在历史面板内（是则输入框失焦不收起下拉） */
+  const historyInsideRef = useRef(false);
 
   const dyn = useMemo(() => createStyles(metrics, spacing), [metrics, spacing]);
 
@@ -196,8 +212,28 @@ export default function SearchScreen() {
   }, []);
 
   const remember = useCallback(async (term: string) => {
+    autoRememberRef.current = null;
     setHistory((prev) => {
       const next = pushHistory(prev, term);
+      void saveHistory(next);
+      return next;
+    });
+    setHistoryUndo(null);
+  }, []);
+
+  /**
+   * 自动搜索专用的历史记录：连续输入时用最终词替换掉上一轮自动记住的前缀词，
+   * 例如依次自动搜过「庆」「庆余」「庆余年」，历史里只保留「庆余年」。
+   */
+  const rememberAuto = useCallback((term: string) => {
+    setHistory((prev) => {
+      const prevAuto = autoRememberRef.current;
+      const base =
+        prevAuto && prevAuto !== term && (term.startsWith(prevAuto) || prevAuto.startsWith(term))
+          ? removeHistory(prev, prevAuto)
+          : prev;
+      autoRememberRef.current = term;
+      const next = pushHistory(base, term);
       void saveHistory(next);
       return next;
     });
@@ -209,6 +245,7 @@ export default function SearchScreen() {
     setHistoryUndo(history);
     setHistory([]);
     setActiveHistoryIndex(-1);
+    autoRememberRef.current = null;
     await clearHistory();
   }, [history]);
 
@@ -228,11 +265,37 @@ export default function SearchScreen() {
     setActiveHistoryIndex(-1);
   }, []);
 
-  /** 卸载时取消在途请求，避免结果写回已卸载组件 */
+  /** 取消「延迟收起历史下拉」的定时器（焦点回到输入框或移入历史行时调用） */
+  const cancelHistoryClose = useCallback(() => {
+    if (historyCloseTimerRef.current) {
+      clearTimeout(historyCloseTimerRef.current);
+      historyCloseTimerRef.current = null;
+    }
+  }, []);
+
+  /** 离开输入框 / 历史面板后稍作延迟再收起下拉，给焦点在二者之间切换留出时间 */
+  const scheduleHistoryClose = useCallback(() => {
+    cancelHistoryClose();
+    historyCloseTimerRef.current = setTimeout(() => {
+      historyCloseTimerRef.current = null;
+      if (historyInsideRef.current) return;
+      setHistoryOpen(false);
+    }, 300);
+  }, [cancelHistoryClose]);
+
+  /** 卸载时取消在途请求与防抖定时器，避免结果写回已卸载组件 */
   useEffect(
     () => () => {
       abortRef.current?.abort();
       songAbortRef.current?.abort();
+      if (autoTimerRef.current) {
+        clearTimeout(autoTimerRef.current);
+        autoTimerRef.current = null;
+      }
+      if (historyCloseTimerRef.current) {
+        clearTimeout(historyCloseTimerRef.current);
+        historyCloseTimerRef.current = null;
+      }
     },
     [],
   );
@@ -246,8 +309,11 @@ export default function SearchScreen() {
       /* ignore */
     }
     inputFocusedRef.current = false;
+    historyInsideRef.current = false;
+    cancelHistoryClose();
     setInputFocused(false);
-  }, []);
+    setHistoryOpen(false);
+  }, [cancelHistoryClose]);
 
   /**
    * 执行搜索：影视与歌曲**并发**，任何一方先回来都先渲染。
@@ -256,7 +322,14 @@ export default function SearchScreen() {
    * 会把新结果覆盖掉，这是必须防住的乱序问题（OrionTV / LibreTV 同样处理）。
    */
   const runSearch = useCallback(
-    async (raw?: string) => {
+    async (raw?: string, options?: { keepFocus?: boolean; auto?: boolean }) => {
+      // 任何一次显式 / 自动搜索都先取消尚未触发的防抖，避免同一输入搜两遍
+      if (autoTimerRef.current) {
+        clearTimeout(autoTimerRef.current);
+        autoTimerRef.current = null;
+      }
+      const auto = options?.auto === true;
+      const keepFocus = auto || options?.keepFocus === true;
       let term = (typeof raw === "string" ? raw : keyword).trim().slice(0, MAX_KEYWORD_LENGTH);
       if (!term) {
         releaseInputFocus();
@@ -274,7 +347,14 @@ export default function SearchScreen() {
           setKeyword(term);
         }
       }
-      releaseInputFocus();
+      // 自动搜索（输入停顿触发）不退出输入模式：键盘保持打开，结果直接在下方刷新
+      if (!keepFocus) releaseInputFocus();
+      // 自动触发搜索说明用户正在连续输入，收起历史下拉把结果区域让出来
+      else if (auto) {
+        historyInsideRef.current = false;
+        cancelHistoryClose();
+        setHistoryOpen(false);
+      }
 
       abortRef.current?.abort();
       songAbortRef.current?.abort();
@@ -297,7 +377,8 @@ export default function SearchScreen() {
       setTab("all");
       setVisibleCount(RESULT_PAGE_SIZE);
       setActiveHistoryIndex(-1);
-      void remember(term);
+      if (auto) rememberAuto(term);
+      else void remember(term);
 
       // 歌曲：多曲库聚合 + 超时兜底；失败 / 超时降级为空列表，不影响影视结果
       const songsTask = searchSongHits(term, { signal: songController.signal })
@@ -339,19 +420,23 @@ export default function SearchScreen() {
       }
       await songsTask;
     },
-    [keyword, openKeyboard, releaseInputFocus, remember],
+    [cancelHistoryClose, keyword, openKeyboard, releaseInputFocus, remember, rememberAuto],
   );
+  runSearchRef.current = runSearch;
 
   const onSearchPress = useCallback(() => void runSearch(), [runSearch]);
 
   /** 点热搜 / 历史 / 建议：填词并立即搜 */
   const quickSearch = useCallback(
     (title: string) => {
+      historyInsideRef.current = false;
+      cancelHistoryClose();
+      setHistoryOpen(false);
       setKeyword(title);
       setInputNotice(null);
       void runSearch(title);
     },
-    [runSearch],
+    [cancelHistoryClose, runSearch],
   );
 
   /**
@@ -361,6 +446,14 @@ export default function SearchScreen() {
   const clearKeyword = useCallback(() => {
     abortRef.current?.abort();
     songAbortRef.current?.abort();
+    if (autoTimerRef.current) {
+      clearTimeout(autoTimerRef.current);
+      autoTimerRef.current = null;
+    }
+    autoRememberRef.current = null;
+    historyInsideRef.current = false;
+    cancelHistoryClose();
+    setHistoryOpen(false);
     setKeyword("");
     setGroups([]);
     setSongs([]);
@@ -378,7 +471,7 @@ export default function SearchScreen() {
     setInputNotice(null);
     setActiveHistoryIndex(-1);
     openKeyboard();
-  }, [openKeyboard]);
+  }, [cancelHistoryClose, openKeyboard]);
 
   /** 只补失败 / 超时的源，不动已看到的结果 */
   const onRetryFailed = useCallback(async () => {
@@ -414,9 +507,16 @@ export default function SearchScreen() {
         releaseInputFocus();
         return;
       }
+      // 焦点落在历史列表 / 下拉仍展开时，返回键先收起历史，不直接退出页面
+      if (historyOpen || historyInsideRef.current) {
+        historyInsideRef.current = false;
+        cancelHistoryClose();
+        setHistoryOpen(false);
+        return;
+      }
       router.back();
     },
-    [expandedKey, inputFocused, releaseInputFocus, router],
+    [cancelHistoryClose, expandedKey, historyOpen, inputFocused, releaseInputFocus, router],
   );
   useSafeTVEventHandler(onTVEvent);
 
@@ -533,14 +633,36 @@ export default function SearchScreen() {
 
   /** 历史下拉：按当前输入过滤（LibreTV useSearchHistory 同款） */
   const historyMatches = useMemo(() => filterHistory(history, keyword), [history, keyword]);
-  const historyDropdownVisible =
-    inputFocused && shouldShowHistoryDropdown(historyMatches, keyword);
+  /** 显隐只由 historyOpen 控制：输入框失焦后焦点可继续移入历史列表并直接选择 */
+  const historyDropdownVisible = historyOpen && shouldShowHistoryDropdown(historyMatches, keyword);
 
-  const onChangeText = useCallback((text: string) => {
-    setKeyword(text.slice(0, MAX_KEYWORD_LENGTH));
-    setInputNotice(null);
-    setActiveHistoryIndex(-1);
-  }, []);
+  /**
+   * 输入变化：更新关键词并做 800ms 防抖，停顿后自动触发搜索（不退出输入模式）。
+   * 连续输入时只保留最后一个定时器；清空输入则取消待触发的搜索。
+   */
+  const onChangeText = useCallback(
+    (text: string) => {
+      const next = text.slice(0, MAX_KEYWORD_LENGTH);
+      setKeyword(next);
+      setInputNotice(null);
+      setActiveHistoryIndex(-1);
+      if (autoTimerRef.current) {
+        clearTimeout(autoTimerRef.current);
+        autoTimerRef.current = null;
+      }
+      if (next.trim()) {
+        cancelHistoryClose();
+        setHistoryOpen(true);
+        autoTimerRef.current = setTimeout(() => {
+          autoTimerRef.current = null;
+          runSearchRef.current?.(next, { auto: true });
+        }, SEARCH_DEBOUNCE_MS);
+      } else {
+        autoRememberRef.current = null;
+      }
+    },
+    [cancelHistoryClose],
+  );
 
   /**
    * 输入框内键盘导航（桌面 / Web / 外接键盘）：
@@ -577,13 +699,35 @@ export default function SearchScreen() {
 
   const onInputFocus = useCallback(() => {
     inputFocusedRef.current = true;
+    cancelHistoryClose();
     setInputFocused(true);
-  }, []);
+    setHistoryOpen(true);
+  }, [cancelHistoryClose]);
 
   const onInputBlur = useCallback(() => {
     inputFocusedRef.current = false;
     setInputFocused(false);
-  }, []);
+    // 焦点可能正移向历史列表：延迟收起，若历史行拿到焦点会取消这次收起
+    if (historyInsideRef.current) {
+      cancelHistoryClose();
+    } else {
+      scheduleHistoryClose();
+    }
+  }, [cancelHistoryClose, scheduleHistoryClose]);
+
+  /** 历史行获得 / 失去焦点：获得时保持下拉展开，离开后延迟收起 */
+  const onHistoryItemFocusChange = useCallback(
+    (focused: boolean) => {
+      historyInsideRef.current = focused;
+      if (focused) {
+        cancelHistoryClose();
+        setHistoryOpen(true);
+      } else {
+        scheduleHistoryClose();
+      }
+    },
+    [cancelHistoryClose, scheduleHistoryClose],
+  );
 
   /** 点「唤出键盘」按钮：任何时刻都能重新把输入法弹出来 */
   const onKeyboardPress = useCallback(() => openKeyboard(), [openKeyboard]);
@@ -677,6 +821,8 @@ export default function SearchScreen() {
         <FocusablePressable
           style={dyn.historyHeadBtn}
           onPress={() => void onClearHistory()}
+          onPressIn={() => cancelHistoryClose()}
+          onFocusedChange={onHistoryItemFocusChange}
           accessibilityLabel="清空搜索历史"
         >
           <ThemedText style={dyn.panelAction}>清空</ThemedText>
@@ -690,6 +836,8 @@ export default function SearchScreen() {
           <FocusablePressable
             style={dyn.historyRowMain}
             onPress={() => quickSearch(item)}
+            onPressIn={() => cancelHistoryClose()}
+            onFocusedChange={onHistoryItemFocusChange}
             accessibilityLabel={`搜索历史 ${item}`}
           >
             <History size={metrics.caption + 1} color={Colors.text.tertiary} />
@@ -700,12 +848,49 @@ export default function SearchScreen() {
           <FocusablePressable
             style={dyn.historyRowDel}
             onPress={() => void onRemoveHistory(item)}
+            onPressIn={() => cancelHistoryClose()}
+            onFocusedChange={onHistoryItemFocusChange}
             accessibilityLabel={`删除历史 ${item}`}
           >
             <X size={metrics.caption + 1} color={Colors.text.disabled} />
           </FocusablePressable>
         </View>
       ))}
+    </View>
+  );
+
+  /** 未搜索时首屏直接展示最近搜索：不聚焦输入框、不手动输入也能用遥控器直接选 */
+  const recentPanel = history.length > 0 && (
+    <View style={dyn.recentPanel} accessibilityLabel="最近搜索面板">
+      <View style={dyn.recentHead}>
+        <History size={metrics.caption + 2} color={Colors.brand.accent} />
+        <ThemedText style={dyn.panelTitle}>最近搜索</ThemedText>
+        <ThemedText style={dyn.sectionNote} numberOfLines={1}>
+          按确认键直接搜索
+        </ThemedText>
+        <FocusablePressable
+          style={dyn.historyHeadBtn}
+          onPress={() => void onClearHistory()}
+          accessibilityLabel="清空最近搜索"
+        >
+          <ThemedText style={dyn.panelAction}>清空</ThemedText>
+        </FocusablePressable>
+      </View>
+      <View style={dyn.recentChips}>
+        {history.map((item) => (
+          <FocusablePressable
+            key={`recent-${item}`}
+            style={dyn.recentChip}
+            onPress={() => quickSearch(item)}
+            accessibilityLabel={`最近搜索 ${item}`}
+          >
+            <History size={metrics.caption} color={Colors.text.tertiary} />
+            <ThemedText style={dyn.recentChipText} numberOfLines={1}>
+              {item}
+            </ThemedText>
+          </FocusablePressable>
+        ))}
+      </View>
     </View>
   );
 
@@ -1146,11 +1331,12 @@ export default function SearchScreen() {
     if (!showResultHeader) {
       return (
         <View style={dyn.idleWrap}>
+          {recentPanel}
           <View style={dyn.placeholder}>
             <Search size={metrics.body + 18} color={Colors.text.disabled} />
             <ThemedText style={dyn.placeholderText}>输入片名、剧集、歌曲或歌手开始搜索</ThemedText>
             <ThemedText style={dyn.placeholderHint}>
-              支持拼音首字母（如 QYN → 庆余年），回车或点搜索按钮即可检索影视与歌曲
+              支持拼音首字母（如 QYN → 庆余年），输入停顿后自动搜索，也可直接选择最近搜索
             </ThemedText>
           </View>
         </View>
@@ -1478,6 +1664,33 @@ const createStyles = (m: CompactMetrics, spacing: number) =>
       justifyContent: "center",
       borderRadius: m.radiusSm - 2,
     },
+
+    // 首屏最近搜索面板（非下拉，常驻在输入引导上方，遥控器可直接移入选择）
+    recentPanel: {
+      borderRadius: m.radius,
+      borderWidth: 1,
+      borderColor: Colors.surface.border,
+      backgroundColor: Colors.surface.raised,
+      paddingHorizontal: 10,
+      paddingVertical: 8,
+      gap: 8,
+    },
+    recentHead: { flexDirection: "row", alignItems: "center", gap: 6 },
+    recentChips: { flexDirection: "row", flexWrap: "wrap", gap: 6 },
+    recentChip: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 6,
+      maxWidth: "46%",
+      paddingHorizontal: 10,
+      paddingVertical: 6,
+      minHeight: Math.max(36, Math.round(m.minTouchTarget * 0.8)),
+      borderRadius: 999,
+      borderWidth: 1,
+      borderColor: Colors.surface.border,
+      backgroundColor: Colors.surface.overlay,
+    },
+    recentChipText: { fontSize: m.caption + 1, color: Colors.text.primary, flexShrink: 1 },
 
     // 输入提示 / 清空撤销
     noticeRow: {

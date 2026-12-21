@@ -152,10 +152,19 @@ export default function MusicScreen() {
   const routeArtist = typeof routeParams.artist === "string" ? routeParams.artist.trim() : "";
 
   /**
-   * 全宽结果区列数：电视 / 投影按标尺列数铺满全宽（2~4 列），宽屏 3 列，
-   * 手机单列。卡片宽度按可用内容宽度推导，避免旧版结果被挤在画面右侧。
+   * 全宽结果区列数：按「单张卡片约 240~280 宽」自适应铺满内容宽度（电视最多 6 列），
+   * 宽屏 2~4 列，手机单列；卡片宽度由可用宽度均分，配合 1:1 方形封面比例保持协调，
+   * 避免旧版 4 列固定宽 + 1.7 扁平封面把专辑图拉成扁长条。
    */
-  const gridColumns = isTVLike ? Math.max(2, Math.min(metrics.columns, 4)) : isWide ? 3 : 1;
+  const gridColumns = isWide
+    ? Math.max(
+        2,
+        Math.min(
+          Math.floor((metrics.contentWidth + metrics.gapSm) / (240 + metrics.gapSm)),
+          isTVLike ? 6 : 4,
+        ),
+      )
+    : 1;
   const gridCardWidth = Math.max(
     150,
     Math.floor((metrics.contentWidth - metrics.gapSm * Math.max(0, gridColumns - 1)) / gridColumns),
@@ -273,16 +282,39 @@ export default function MusicScreen() {
     void loadCustomSources();
   }, [loadCustomSources]);
 
+  /** 最近一次真正写入 state 的播放状态：用于节流高频进度回调 */
+  const lastPlaybackRef = useRef<AudioPlaybackState>(INITIAL_AUDIO_STATE);
+
+  /**
+   * 播放状态回推：播放 / 暂停 / 缓冲 / 时长等状态变化立即生效，
+   * 仅进度（positionMs）前进时按 500ms 节流 —— 系统状态回调频率很高，
+   * 若每次都 setState 会整页重渲染，遥控器方向 / OK 键随之出现明显延迟。
+   */
+  const applyPlayback = useCallback((next: AudioPlaybackState) => {
+    const prev = lastPlaybackRef.current;
+    const statusSame =
+      prev.isPlaying === next.isPlaying &&
+      prev.isLoading === next.isLoading &&
+      prev.durationMs === next.durationMs &&
+      prev.didFinish === next.didFinish &&
+      prev.error === next.error;
+    const delta = next.positionMs - prev.positionMs;
+    if (statusSame && next.isPlaying && delta >= 0 && delta < 500) return;
+    lastPlaybackRef.current = next;
+    setPlayback(next);
+  }, []);
+
   /** 失焦立即停止并释放播放器（Stack 中离开页面不会卸载组件） */
   useFocusEffect(
     useCallback(() => {
-      audioPlayer.setListener(setPlayback);
+      audioPlayer.setListener(applyPlayback);
       return () => {
         audioPlayer.setListener(null);
         void audioPlayer.stop();
+        lastPlaybackRef.current = INITIAL_AUDIO_STATE;
         setPlayback(INITIAL_AUDIO_STATE);
       };
-    }, []),
+    }, [applyPlayback]),
   );
 
   /** 统一加载音源（曲库检索 / 榜单 / 电台） */
@@ -647,12 +679,15 @@ export default function MusicScreen() {
     Toast.show({ type: "success", text1: "已添加，正在播放" });
   };
 
-  const handleDelete = (track: MusicTrack) => {
-    Alert.alert("删除曲目", `确定从「我的音乐」移除「${track.title}」吗？`, [
-      { text: "取消", style: "cancel" },
-      { text: "删除", style: "destructive", onPress: () => removeCustomTrack(track.id) },
-    ]);
-  };
+  const handleDelete = useCallback(
+    (track: MusicTrack) => {
+      Alert.alert("删除曲目", `确定从「我的音乐」移除「${track.title}」吗？`, [
+        { text: "取消", style: "cancel" },
+        { text: "删除", style: "destructive", onPress: () => removeCustomTrack(track.id) },
+      ]);
+    },
+    [removeCustomTrack],
+  );
 
   const handleFavorite = async (track: MusicTrack) => {
     const added = await toggleFavorite(track);
@@ -693,13 +728,18 @@ export default function MusicScreen() {
     lyricsRef.current?.scrollTo({ y: Math.max(0, activeLyricIndex * 22 - 60), animated: true });
   }, [activeLyricIndex, lyricsVisible]);
 
-  const renderTrack = ({ item, index }: { item: MusicTrack; index: number }) => {
-    const isCurrent = item.id === currentTrackId;
-    const isResolving = resolvingId === item.id;
-    const isCustom = !item.provider && !item.isLive && !item.id.startsWith("channel-");
-    const meta = [item.artist, item.album, item.source].filter(Boolean).join(" · ");
-    const isGrid = gridColumns > 1;
-    const isFav = favorites.some((f) => f.id === item.id);
+  /**
+   * 曲目行渲染：依赖里不含播放进度（positionMs），进度刷新时 renderItem 引用不变，
+   * FlatList 可跳过单元格重渲染；只有当前曲目 / 解析态 / 播放态 / 收藏变化时才更新。
+   */
+  const renderTrack = useCallback(
+    ({ item, index }: { item: MusicTrack; index: number }) => {
+      const isCurrent = item.id === currentTrackId;
+      const isResolving = resolvingId === item.id;
+      const isCustom = !item.provider && !item.isLive && !item.id.startsWith("channel-");
+      const meta = [item.artist, item.album, item.source].filter(Boolean).join(" · ");
+      const isGrid = gridColumns > 1;
+      const isFav = favorites.some((f) => f.id === item.id);
 
     const coverInner = item.cover ? (
       <Image source={{ uri: item.cover }} style={isGrid ? dyn.gridCover : dyn.trackCover} resizeMode="cover" />
@@ -796,7 +836,21 @@ export default function MusicScreen() {
         )}
       </FocusablePressable>
     );
-  };
+    },
+    [
+      dyn,
+      favorites,
+      gridColumns,
+      isTVLike,
+      metrics.body,
+      currentTrackId,
+      resolvingId,
+      playback.isLoading,
+      playback.isPlaying,
+      startTrack,
+      handleDelete,
+    ],
+  );
 
   const emptyText = loading
     ? "正在加载在线曲库…"
@@ -1125,12 +1179,14 @@ export default function MusicScreen() {
     </View>
   ) : null;
 
+  const keyExtractor = useCallback((item: MusicTrack) => item.id, []);
+
   const trackGrid = (
     <FlatList
       key={`music-grid-${gridColumns}`}
       data={displayTracks}
       renderItem={renderTrack}
-      keyExtractor={(item) => item.id}
+      keyExtractor={keyExtractor}
       numColumns={gridColumns}
       columnWrapperStyle={gridColumns > 1 ? dyn.gridRow : undefined}
       showsVerticalScrollIndicator={false}
@@ -1800,7 +1856,8 @@ const createStyles = (m: CompactMetrics, spacing: number, gridCardWidth: number)
     gridCoverWrap: { borderRadius: m.radiusSm, overflow: "hidden", position: "relative" },
     gridCover: {
       width: "100%",
-      aspectRatio: 1.7,
+      // 专辑封面按 1:1 正方形展示，旧值 1.7 会把封面拉成扁长条
+      aspectRatio: 1,
       alignItems: "center",
       justifyContent: "center",
     },
@@ -1872,7 +1929,8 @@ const createStyles = (m: CompactMetrics, spacing: number, gridCardWidth: number)
     playlistCardFocused: { ...focusRing(m), transform: [{ scale: 1.03 }] },
     playlistCover: {
       width: "100%",
-      aspectRatio: 1.5,
+      // 榜单封面同样保持 1:1 正方形，与专辑卡片比例统一
+      aspectRatio: 1,
       borderRadius: m.radiusSm,
       alignItems: "center",
       justifyContent: "center",
