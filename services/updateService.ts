@@ -28,9 +28,20 @@ import {
   downloadAsset,
   downloadDeltaAsset,
   findExistingAsset,
+  cleanupPartial,
   DeltaDownloadStats,
+  DownloadProgressDetail,
 } from "@/services/updateDownloader";
 import { DeltaManifest, parseDeltaManifest } from "@/services/updateDelta";
+import {
+  parseUpdateManifest,
+  pickManifestAsset,
+  UpdateManifest,
+} from "@/services/updateManifest";
+import {
+  loadDiagnostics,
+  recordDiagnostic,
+} from "@/services/updateDiagnostics";
 import { HarmonyBridge } from "@/services/harmonyBridge";
 import {
   classifyUpdateFailure,
@@ -53,9 +64,33 @@ const LAST_INFO_KEY = "ztv_update_last_info";
  */
 const DELTA_BASE_KEY = "ztv_update_delta_base_v1";
 
+/**
+ * 回滚记录（v2.8.1 更新引擎 v3）：保存「上一个已验证可用」的安装包，
+ * 新包安装失败时可以直接重装回上一版本（版本号与 versionCode 不变，
+ * 系统允许同版本覆盖安装）。
+ */
+const ROLLBACK_KEY = "ztv_update_rollback_v1";
+
+/** 统一清单的 ETag 条件请求缓存（命中 304 时省掉重复传输） */
+const MANIFEST_CACHE_KEY = "ztv_update_manifest_cache_v2";
+
 interface StoredDeltaBase {
   path: string;
   manifest: DeltaManifest;
+}
+
+interface StoredRollback {
+  assetName: string;
+  path: string;
+  sha256: string;
+  savedAt: number;
+}
+
+interface ManifestCacheEntry {
+  url: string;
+  etag: string;
+  body: unknown;
+  at: number;
 }
 
 /** 调用方传给 downloadRelease 的增量上下文 */
@@ -74,13 +109,17 @@ export interface VersionInfo {
   releaseNotes: string;
   target: UpdateTarget;
   inAppInstall: boolean;
-  source: "github-api" | "package-json";
+  source: "github-api" | "package-json" | "manifest";
   /** 远端构建指纹：版本号不变但源码/数据有改动时靠它识别更新 */
   buildId: string;
   /** 远端构建时间（仅用于展示，不参与判定） */
   builtAt: string;
-  /** 安装包体积（字节，来自 Release 资产元数据；未知时为 0） */
+  /** 安装包体积（字节，来自清单 / Release 资产元数据；未知时为 0） */
   assetSize: number;
+  /** 安装包 SHA-256（来自统一清单；旧链路为 undefined） */
+  assetSha256?: string;
+  /** 增量清单引用（来自统一清单；没有时由客户端另行获取） */
+  delta?: { name: string; size: number; sha256: string };
   /** 该结果来自哪个端点（用于识别权威的 Pages version.json，便于尽早结束竞速） */
   origin?: string;
 }
@@ -133,6 +172,16 @@ class UpdateService {
    */
   private expectedAssetBytes = 0;
 
+  /** 本次下载期望的安装包 SHA-256（来自统一清单；空串表示不做哈希校验） */
+  private expectedAssetSha256 = "";
+
+  /** 统一清单 ETag 缓存（内存 + AsyncStorage） */
+  private manifestCache: ManifestCacheEntry | null = null;
+  private manifestCacheLoaded = false;
+
+  /** 回滚记录（上一版已验证可用的安装包） */
+  private rollback: StoredRollback | null = null;
+
   /** 中止标记：用户在下载过程中关闭弹窗 / 退出页面时置为 aborted */
   private downloadSignal: { aborted: boolean } = { aborted: false };
 
@@ -156,6 +205,256 @@ class UpdateService {
   /** 由 store 在开始下载前调用，注入资产体积 */
   setExpectedAssetBytes(bytes: number): void {
     this.expectedAssetBytes = Number.isFinite(bytes) && bytes > 0 ? bytes : 0;
+  }
+
+  /** 由 store 在开始下载前调用，注入资产 SHA-256（空串表示跳过哈希校验） */
+  setExpectedAssetSha256(sha256: string): void {
+    const value = String(sha256 ?? "").trim().toLowerCase();
+    this.expectedAssetSha256 = /^[0-9a-f]{64}$/.test(value) ? value : "";
+  }
+
+  /** 当前期望的 SHA-256（安装前二次校验用） */
+  getExpectedAssetSha256(): string {
+    return this.expectedAssetSha256;
+  }
+
+  // ── 回滚记录 ───────────────────────────────────────────────────────────
+
+  private async loadRollback(): Promise<StoredRollback | null> {
+    if (this.rollback) return this.rollback;
+    try {
+      const raw = await AsyncStorage.getItem(ROLLBACK_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as StoredRollback;
+      if (!parsed || typeof parsed.path !== "string" || !parsed.path) return null;
+      this.rollback = parsed;
+      return parsed;
+    } catch {
+      return null;
+    }
+  }
+
+  private async saveRollback(record: StoredRollback): Promise<void> {
+    this.rollback = record;
+    try {
+      await AsyncStorage.setItem(ROLLBACK_KEY, JSON.stringify(record));
+    } catch {
+      // 存储失败只影响回滚能力，不影响更新
+    }
+  }
+
+  /** 是否保存有可回滚的上一版本安装包 */
+  async getRollbackInfo(): Promise<StoredRollback | null> {
+    const record = await this.loadRollback();
+    if (!record) return null;
+    try {
+      const info = await FileSystem.getInfoAsync(record.path);
+      if (!info.exists) return null;
+      return record;
+    } catch {
+      return null;
+    }
+  }
+
+  /** 重新安装上一版本（新包安装失败时的回滚路径） */
+  async installRollback(): Promise<void> {
+    const record = await this.loadRollback();
+    if (!record) throw new Error("没有可回滚的上一版本安装包");
+    const info = await FileSystem.getInfoAsync(record.path);
+    if (!info.exists) throw new Error("上一版本安装包已不存在，无法回滚");
+    recordDiagnostic("install", `回滚安装上一版本：${record.assetName || record.path.split("/").pop()}`);
+    await this.installApk(record.path, record.sha256 || undefined);
+  }
+
+  // ── 统一清单 ───────────────────────────────────────────────────────────
+
+  private async loadManifestCache(): Promise<void> {
+    if (this.manifestCacheLoaded) return;
+    this.manifestCacheLoaded = true;
+    try {
+      const raw = await AsyncStorage.getItem(MANIFEST_CACHE_KEY);
+      if (!raw) return;
+      const parsed = JSON.parse(raw) as ManifestCacheEntry;
+      if (parsed && typeof parsed.url === "string" && typeof parsed.etag === "string" && parsed.body) {
+        this.manifestCache = parsed;
+      }
+    } catch {
+      // 缓存损坏时按无缓存处理
+    }
+  }
+
+  private async saveManifestCache(entry: ManifestCacheEntry): Promise<void> {
+    this.manifestCache = entry;
+    try {
+      await AsyncStorage.setItem(MANIFEST_CACHE_KEY, JSON.stringify(entry));
+    } catch {
+      // ignore
+    }
+  }
+
+  /**
+   * 拉取单个清单候选（支持 ETag 条件请求）。
+   * 返回原始 JSON 对象；304 时返回缓存内容；任何异常返回 null。
+   */
+  private async fetchManifestCandidate(url: string, timeoutMs: number): Promise<unknown | null> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const base = url.split("?")[0];
+      const cached = this.manifestCache;
+      const canRevalidate = !!cached && cached.url === base && !!cached.etag;
+      const headers: Record<string, string> = {
+        Accept: "application/json",
+        "User-Agent": "ZTV-App",
+        "Cache-Control": "no-cache",
+      };
+      if (canRevalidate) headers["If-None-Match"] = cached!.etag;
+
+      const response = await fetch(url, { signal: controller.signal, headers });
+      if (response.status === 304 && cached) {
+        return cached.body;
+      }
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const contentType = String(response.headers?.get?.("content-type") ?? "").toLowerCase();
+      if (contentType.includes("text/html")) {
+        throw new Error("镜像返回 HTML 而非 JSON（invalid content）");
+      }
+      const text = await response.text();
+      if (!text || text.trimStart().startsWith("<")) {
+        throw new Error("清单响应不是 JSON（可能是镜像错误页）");
+      }
+      const parsed = JSON.parse(text);
+      const etag = String(response.headers?.get?.("etag") ?? "").trim();
+      if (etag) {
+        void this.saveManifestCache({ url: base, etag, body: parsed, at: Date.now() });
+      }
+      return parsed;
+    } catch (error) {
+      logger.debug(`清单候选失败 ${url.slice(0, 60)}: ${String(error)}`);
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /**
+   * 拉取统一更新清单（v2.8.1 更新引擎 v3）。
+   *
+   * 旧实现把 20 个版本端点全部同时发出、各自等 3.5 秒超时；国内网络下
+   * 其中大部分镜像已失效，既慢又容易把电视盒子的连接打满。这里改成
+   * **主源优先 + 延迟对冲**：
+   *   - 第 0 层：自有 Pages 的 update-manifest.json（国内可达、支持 ETag）；
+   *   - 900ms 未返回 → 第 1 层：Release 资产直链 + 两个常用镜像；
+   *   - 2000ms 未返回 → 第 2 层：其余镜像全部并发；
+   *   - 任一层返回合法清单且版本不低于本机即采用，总超时 5 秒。
+   * 正常情况下只发 1 个请求、几百毫秒内完成检查。
+   */
+  private async fetchUpdateManifest(urls: string[], timeoutMs: number): Promise<UpdateManifest | null> {
+    if (!urls.length) return null;
+    await this.loadManifestCache();
+    const current = this.getCurrentVersion();
+
+    return new Promise<UpdateManifest | null>((resolve) => {
+      let settled = false;
+      let pending = 0;
+      const controllers = new Set<AbortController>();
+      const timers: Array<ReturnType<typeof setTimeout>> = [];
+
+      const finish = (manifest: UpdateManifest | null) => {
+        if (settled) return;
+        settled = true;
+        for (const t of timers) clearTimeout(t);
+        for (const c of controllers) {
+          try {
+            c.abort();
+          } catch {
+            // ignore
+          }
+        }
+        resolve(manifest);
+      };
+
+      const launch = (url: string) => {
+        if (settled) return;
+        pending += 1;
+        const controller = new AbortController();
+        controllers.add(controller);
+        this.fetchManifestCandidate(url, timeoutMs)
+          .then((raw) => {
+            const manifest = raw ? parseUpdateManifest(raw) : null;
+            if (manifest && this.compareVersions(manifest.version, current) >= 0) {
+              finish(manifest);
+              return;
+            }
+            if (raw && manifest) {
+              recordDiagnostic(
+                "manifest",
+                `忽略旧清单 v${manifest.version}（本机 v${current}）：${url.split("?")[0].slice(0, 48)}`,
+                "warn"
+              );
+            }
+            pending -= 1;
+            if (pending === 0) finish(null);
+          })
+          .catch(() => {
+            pending -= 1;
+            if (pending === 0) finish(null);
+          });
+      };
+
+      // 总超时：兜底避免任何情况下一直转圈
+      timers.push(setTimeout(() => finish(null), timeoutMs + 600));
+      launch(urls[0]);
+      // 900ms 后对冲：直链 + 前两个镜像
+      timers.push(
+        setTimeout(() => {
+          if (!settled) urls.slice(1, 4).forEach(launch);
+        }, 900)
+      );
+      // 2000ms 后仍未返回：其余镜像全部并发
+      timers.push(
+        setTimeout(() => {
+          if (!settled) urls.slice(4).forEach(launch);
+        }, 2000)
+      );
+    });
+  }
+
+  /** 统一清单 → VersionInfo；清单不可用返回 null，由旧链路兜底 */
+  private async checkViaManifest(): Promise<VersionInfo | null> {
+    const target = this.detectTarget();
+    const urls = UPDATE_CONFIG.getUpdateManifestUrls();
+    const manifest = await this.fetchUpdateManifest(urls, 5000);
+    if (!manifest) return null;
+
+    const asset = pickManifestAsset(manifest, target);
+    const assetName = asset?.name ?? UPDATE_CONFIG.getAssetName(target, manifest.version);
+    const downloadUrl = asset
+      ? `https://github.com/zqryv/ZTV/releases/download/v${manifest.version}/${asset.name}`
+      : UPDATE_CONFIG.getDownloadUrl(manifest.version, target);
+    const info: VersionInfo = {
+      version: manifest.version,
+      downloadUrl,
+      releasePageUrl: UPDATE_CONFIG.getReleasePageUrl(manifest.version),
+      assetName,
+      releaseNotes: "",
+      target,
+      inAppInstall: !!asset && IN_APP_INSTALL_TARGETS.includes(target),
+      source: "manifest",
+      buildId: manifest.buildId,
+      builtAt: manifest.builtAt,
+      assetSize: asset?.size ?? 0,
+      assetSha256: asset?.sha256,
+      delta: asset?.delta
+        ? { name: asset.delta.name, size: asset.delta.size, sha256: asset.delta.sha256 }
+        : undefined,
+      origin: "manifest",
+    };
+    recordDiagnostic(
+      "manifest",
+      `清单命中 v${info.version} · 构建 ${info.buildId.slice(0, 8)} · ${assetName || "无安装包"}${asset ? ` · ${(asset.size / 1048576).toFixed(1)}MB` : ""}`
+    );
+    return info;
   }
 
   /**
@@ -474,31 +773,38 @@ class UpdateService {
   }
 
   /**
-   * 带退避重试的版本检查（v2.8.1，参考 OrionTV updateService 的 3 次重试 + 指数退避）。
+   * 带退避重试的版本检查（v2.8.1 更新引擎 v3）。
    *
-   * 单轮 `raceVersionInfo` 已并发竞速全部端点，但它只给每个端点一次机会：
-   * 国内网络下首轮常因 DNS 冷启动、TLS 握手被重置、镜像瞬时 429/HTML 拦截页
-   * 而「全灭」，隔一两秒再试往往就能通。因此整轮失败后按
-   * 1.5s → 3s 退避重试，最多 `CHECK_RETRY_ATTEMPTS` 轮；重试期间仍走
-   * `inFlight` 去重，不会并发重复检查。最后一次失败沿用归类后的
-   * 用户可读提示（`lastCheckFailure`），不再二次归类丢失细节。
+   * 第一优先：统一清单 `update-manifest.json` —— 一次请求同时拿到版本号、
+   * 构建指纹、安装包体积 / SHA-256 / 增量清单；共 2 轮，间隔 700ms。
+   * 清单不可用（尚未发布 / 全部端点被阻断）时回退旧版并发竞速链路，
+   * 但只跑一轮，避免离线状态下把检查拖成十几秒。
    */
   private async checkWithRetry(): Promise<VersionInfo> {
-    const attempts = Math.max(1, Number(UPDATE_CONFIG.CHECK_RETRY_ATTEMPTS) || 1);
+    void loadDiagnostics();
     let lastError: unknown = null;
-    for (let attempt = 1; attempt <= attempts; attempt += 1) {
+
+    for (let attempt = 1; attempt <= 2; attempt += 1) {
       try {
-        return await this.raceVersionInfo();
+        const info = await this.checkViaManifest();
+        if (info) return info;
+        recordDiagnostic("manifest", `第 ${attempt}/2 轮未取到有效统一清单`, "warn");
       } catch (error) {
         lastError = error;
-        if (attempt >= attempts) break;
-        const delay = UPDATE_CONFIG.CHECK_RETRY_BASE_DELAY_MS * attempt;
-        logger.warn(`版本检查第 ${attempt}/${attempts} 轮失败，${delay}ms 后重试`, error);
-        await new Promise((resolve) => setTimeout(resolve, delay));
+        logger.warn(`统一清单检查第 ${attempt}/2 轮失败`, error);
       }
+      if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 700));
+    }
+
+    recordDiagnostic("check", "统一清单不可用，回退旧版版本检查链路", "warn");
+    try {
+      return await this.raceVersionInfo();
+    } catch (error) {
+      lastError = error;
     }
     const failure = this.lastCheckFailure ?? classifyUpdateFailure(lastError, "check");
     this.lastCheckFailure = failure;
+    recordDiagnostic("check", `检查更新失败：${failure.text1}（${failure.raw.slice(0, 80)}）`, "error");
     throw new Error(failure.text1);
   }
 
@@ -756,12 +1062,11 @@ class UpdateService {
       const dirUri = FileSystem.documentDirectory;
       if (!dirUri) return;
       const listing = await FileSystem.readDirectoryAsync(dirUri);
-      // 增量更新的基包是下一次更新的「本地缓存」，清理旧包时必须保留
+      // 增量更新的基包与回滚包是下次更新 / 回滚的「本地缓存」，清理旧包时必须保留
       const bases = await this.readDeltaBases();
+      const rollback = await this.loadRollback();
       const protectedPaths = new Set(
-        Object.values(bases)
-          .map((base) => String(base?.path ?? ""))
-          .filter(Boolean),
+        [...Object.values(bases).map((base) => String(base?.path ?? "")), rollback?.path ?? ""].filter(Boolean),
       );
       const downloads = listing
         .filter((name) => /^ZTV-v\d+/.test(name) && /\.(apk|zip|ipa|dmg|exe|deb)$/i.test(name))
@@ -788,18 +1093,36 @@ class UpdateService {
     }
   }
 
+  /** 校验本地已有文件的 SHA-256；平台没有哈希能力时返回 true（不阻塞） */
+  private async fileMatchesSha256(fileUri: string, sha256: string): Promise<boolean> {
+    const expected = String(sha256 ?? "").trim().toLowerCase();
+    if (!expected) return true;
+    try {
+      const mod = require("react-native-blob-util");
+      const blob = mod?.default ?? mod;
+      if (!blob?.fs || typeof blob.fs.hash !== "function") return true;
+      const path = fileUri.startsWith("file://") ? fileUri.slice("file://".length) : fileUri;
+      const actual = String(await blob.fs.hash(path, "sha256")).trim().toLowerCase();
+      return actual === expected;
+    } catch {
+      return false;
+    }
+  }
+
   /**
-   * 通用下载：多源换线 + Range 分块续传 + 完整性校验（v2.7.0 重构）。
+   * 通用下载：多源并发聚合 + Range 分块续传 + SHA-256 校验 + 原子落盘。
    *
-   * 与旧实现的区别：旧实现依赖 `expo-file-system` 的 `resumeData`，而该字段
-   * 只有 iOS 提供 —— Android 上从未真正续传过，换源必然从 0 重来。
-   * 现在交给 `updateDownloader` 的 Range 分块引擎：每块独立落盘，
-   * 换源后只补没下完的块，国内弱网下可用性提升最明显。
+   * v3 改动：
+   *  - 候选源新增「Pages 托管安装包」（`/ZTV/downloads/...`），与 Release
+   *    直链、国内镜像一起交给下载引擎按实测吞吐调度；
+   *  - 注入清单里的 SHA-256，下载完成后强制校验；复用的本地旧包也先校验；
+   *  - 校验失败时清理残留并换一组源重试一次，仍失败则把旧基包保留为回滚包；
+   *  - 成功时把上一版安装包登记为回滚候选（不立即删除），安装失败可回退。
    */
   async downloadRelease(
     url: string,
     fileName: string,
-    onProgress?: (percent: number) => void,
+    onProgress?: (percent: number, detail?: DownloadProgressDetail) => void,
     candidates?: string[],
     deltaContext?: DeltaDownloadContext,
   ): Promise<string> {
@@ -808,9 +1131,7 @@ class UpdateService {
 
     /**
      * 鸿蒙 App 分支：Web 容器里没有 expo-file-system 与原生 blob 实现，
-     * 旧代码走到下面 `FileSystem.documentDirectory` 为 null 时会直接抛
-     * 「当前平台不支持应用内下载」——这就是鸿蒙用户只能手动去网页下载的原因。
-     * 现在改由 ArkTS 原生桥用系统 Kit 下载，失败再退回原有路径。
+     * 改由 ArkTS 原生桥用系统 Kit 下载，失败再退回原有路径。
      */
     if (HarmonyBridge.isAvailable()) {
       const safeName = fileName.replace(/[^a-zA-Z0-9._-]/g, "_");
@@ -826,7 +1147,6 @@ class UpdateService {
           logger.warn(`[Update] 鸿蒙原生下载失败，换下一源`, error);
         }
       }
-      // 全部候选都失败：继续走下面的通用实现，让原有的错误归类与提示生效
       logger.warn("[Update] 鸿蒙原生下载全部失败，回退通用下载路径");
     }
 
@@ -840,27 +1160,55 @@ class UpdateService {
     // 按当前网络通道重排：国内优先加速代理，海外优先 GitHub 直连
     const directUrl = baseUrls.find((item) => item.includes("/releases/download/")) ?? url;
     const regionUrls = await getReleaseAssetUrls(directUrl).catch(() => [] as string[]);
-    const urls = Array.from(new Set([...regionUrls, ...baseUrls]));
+    // Pages 托管安装包（清单里有构建指纹时）：自有 CDN、支持 Range、无 302 跳转
+    const pagesUrl =
+      deltaContext?.assetName && deltaContext?.buildId
+        ? UPDATE_CONFIG.getPagesAssetUrl(deltaContext.assetName, deltaContext.buildId)
+        : "";
+    const urls = Array.from(new Set([pagesUrl, ...regionUrls, ...baseUrls].filter(Boolean)));
 
-    // 已完整下载过的安装包直接复用，避免重复消耗流量。
-    // 必须带上期望体积：Release 同版本覆盖后，旧包体积往往只差几百 KB，
-    // 只按「大于下限」判断会把旧包当成新包，用户装完看不到任何改动。
+    recordDiagnostic(
+      "download",
+      `准备下载 ${safeName}：${urls.length} 个候选源，期望 ${this.expectedAssetBytes || "未知"} 字节${this.expectedAssetSha256 ? "，启用 SHA-256 校验" : ""}`
+    );
+
+    // 已完整下载过的安装包直接复用（避免重复消耗流量），但有 SHA-256 时必须先验哈希
     const existingBytes = await findExistingAsset(fileUri, undefined, this.expectedAssetBytes);
     if (existingBytes > 0) {
-      onProgress?.(100);
-      return fileUri;
+      if (await this.fileMatchesSha256(fileUri, this.expectedAssetSha256)) {
+        recordDiagnostic("download", `复用已下载且校验通过的安装包（${existingBytes} 字节）`);
+        onProgress?.(100);
+        return fileUri;
+      }
+      logger.warn("[Update] 本地已有安装包 SHA-256 不匹配，删除后重新下载");
+      recordDiagnostic("verify", "本地已有安装包 SHA-256 不匹配，已删除并重新下载", "warn");
+      await cleanupPartial(fileUri);
     }
 
     this.lastDownloadFailures = [];
     // 新一轮下载：清掉上一轮的取消标记，否则点「重试下载」会立刻又退出
     this.resetDownloadSignal();
 
+    const previousBase = deltaContext ? await this.loadDeltaBase(deltaContext.assetName) : null;
+    const rememberRollback = async (): Promise<void> => {
+      if (!previousBase || previousBase.path === fileUri) return;
+      try {
+        const info = await FileSystem.getInfoAsync(previousBase.path);
+        if (!info.exists) return;
+        await this.saveRollback({
+          assetName: deltaContext?.assetName ?? "",
+          path: previousBase.path,
+          sha256: previousBase.manifest.sha256 ?? "",
+          savedAt: Date.now(),
+        });
+      } catch {
+        // 回滚记录失败不影响本次更新
+      }
+    };
+
     /**
-     * v2.8.1 增量更新：
-     *   1) 取新构建的分块清单（失败则整包更新）；
-     *   2) 有本地基包（上次下载的 APK + 清单）时，执行分块级差异下载；
-     *   3) 增量失败 / 没有基包 → 整包下载，成功后把新包记为下次的基包。
-     * 这样从第二次应用内更新起，版本号一致时只下载真正变化的分块。
+     * 增量更新：取新构建的分块清单；有本地基包时执行分块级差异下载；
+     * 失败（含哈希校验失败）自动退回整包下载，成功后把新包记为下次基包。
      */
     let pendingBase: { assetName: string; manifest: DeltaManifest } | null = null;
     if (deltaContext && /\.apk$/i.test(deltaContext.assetName)) {
@@ -876,27 +1224,31 @@ class UpdateService {
               logger.info(
                 `[Update] 开始增量更新 ${deltaContext.assetName}（目标 ${manifest.chunks.length} 块 / ${manifest.size} 字节）`
               );
+              recordDiagnostic(
+                "download",
+                `增量更新：${manifest.chunks.length} 块 / ${manifest.size} 字节，基包 ${storedBase.manifest.size} 字节`
+              );
               const deltaResult = await downloadDeltaAsset({
                 urls,
                 targetUri: fileUri,
                 manifest,
                 base: { uri: storedBase.path, manifest: storedBase.manifest },
-                onProgress: (detail) => onProgress?.(detail.percent),
+                onProgress: (detail) => onProgress?.(detail.percent, detail),
                 signal: this.downloadSignal,
               });
               this.lastDeltaStats = deltaResult.delta ?? null;
+              await rememberRollback();
               await this.saveDeltaBase(deltaContext.assetName, { path: fileUri, manifest });
-              // 新包已完整校验落盘，删除旧基包释放空间
-              if (storedBase.path && storedBase.path !== fileUri) {
-                await FileSystem.deleteAsync(storedBase.path, { idempotent: true }).catch(() => undefined);
-              }
               onProgress?.(100);
               return deltaResult.uri;
             } catch (deltaError) {
               const text = String(deltaError instanceof Error ? deltaError.message : deltaError);
               if (/已取消/.test(text)) throw deltaError;
               logger.warn(`[Update] 增量更新失败，退回整包下载：${text}`);
+              recordDiagnostic("download", `增量更新失败，退回整包下载：${text.slice(0, 100)}`, "warn");
               this.lastDeltaStats = null;
+              // 校验失败说明增量分块不可信，清掉残留避免整包下载后又污染下次增量
+              if ((deltaError as any)?.verifyFailed) await cleanupPartial(fileUri);
               this.resetDownloadSignal();
             }
           }
@@ -909,41 +1261,58 @@ class UpdateService {
       }
     }
 
-    try {
-      const result = await downloadAsset({
-        urls,
-        targetUri: fileUri,
-        expectedBytes: this.expectedAssetBytes,
-        onProgress: (detail) => {
-          onProgress?.(detail.percent);
-        },
-        signal: this.downloadSignal,
-      });
-      // 整包下好且体积与清单一致 → 记为基包，下次更新可走增量
-      if (pendingBase && Math.abs(result.bytes - pendingBase.manifest.size) <= 1024) {
-        await this.saveDeltaBase(pendingBase.assetName, { path: fileUri, manifest: pendingBase.manifest });
+    const expectedSha256 = this.expectedAssetSha256 || pendingBase?.manifest.sha256 || "";
+    let attemptUrls = urls;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        const result = await downloadAsset({
+          urls: attemptUrls,
+          targetUri: fileUri,
+          expectedBytes: this.expectedAssetBytes,
+          expectedSha256,
+          onProgress: (detail) => {
+            onProgress?.(detail.percent, detail);
+          },
+          signal: this.downloadSignal,
+        });
+        // 整包下好且体积与清单一致 → 记为基包，下次更新可走增量
+        if (pendingBase && Math.abs(result.bytes - pendingBase.manifest.size) <= 1024) {
+          await rememberRollback();
+          await this.saveDeltaBase(pendingBase.assetName, { path: fileUri, manifest: pendingBase.manifest });
+        }
+        logger.info(
+          `[Update] 下载完成 ${result.bytes} 字节，共 ${urls.length} 个候选源，实际用 ${result.usedUrl.slice(0, 60)}`
+        );
+        return result.uri;
+      } catch (error) {
+        const rawMessage = String(error instanceof Error ? error.message : error);
+        if (/已取消/.test(rawMessage)) throw error;
+        // 哈希校验失败：清掉残留、轮换候选源顺序再试一次（可能是某个镜像返回了坏数据）
+        if ((error as any)?.verifyFailed && attempt === 0) {
+          logger.warn("[Update] 安装包校验未通过，清理残留并换源重试一次");
+          recordDiagnostic("verify", "安装包校验未通过，清理残留并换源重试一次", "warn");
+          await cleanupPartial(fileUri);
+          this.resetDownloadSignal();
+          attemptUrls = [...urls.slice(1), ...urls.slice(0, 1)];
+          continue;
+        }
+        const failures = ((error as any)?.failures ?? []) as UpdateFailure[];
+        this.lastDownloadFailures = failures;
+        const summary = summarizeFailures(
+          failures.length ? failures : [classifyUpdateFailure(error, "download")],
+        );
+        logger.error(`[Update] 下载失败：${summary.text1} / ${summary.text2}`);
+        recordDiagnostic("download", `下载失败：${summary.text1}（${summary.text2}）`, "error");
+        Toast.show({
+          type: "error",
+          text1: summary.text1,
+          text2: summary.text2,
+          visibilityTime: 6000,
+        });
+        throw new Error(summary.text1);
       }
-      logger.info(
-        `[Update] 下载完成 ${result.bytes} 字节，共 ${urls.length} 个候选源，实际用 ${result.usedUrl.slice(0, 60)}`
-      );
-      return result.uri;
-    } catch (error) {
-      const rawMessage = String(error instanceof Error ? error.message : error);
-      if (/已取消/.test(rawMessage)) throw error;
-      const failures = ((error as any)?.failures ?? []) as UpdateFailure[];
-      this.lastDownloadFailures = failures;
-      const summary = summarizeFailures(
-        failures.length ? failures : [classifyUpdateFailure(error, "download")],
-      );
-      logger.error(`[Update] 下载失败：${summary.text1} / ${summary.text2}`);
-      Toast.show({
-        type: "error",
-        text1: summary.text1,
-        text2: summary.text2,
-        visibilityTime: 6000,
-      });
-      throw new Error(summary.text1);
     }
+    throw new Error("下载失败");
   }
 
   /** 兼容旧调用方 */
@@ -955,12 +1324,9 @@ class UpdateService {
   }
 
   /** 安装 APK（仅 Android / 兼容 Android 的鸿蒙系统） */
-  async installApk(fileUri: string): Promise<void> {
+  async installApk(fileUri: string, expectedSha256?: string): Promise<void> {
     /**
      * 鸿蒙 App 分支：鸿蒙 NEXT 禁止应用静默安装，平台只允许「交给系统打开」。
-     * 旧实现在这里因 Platform.OS !== "android" 直接抛错，用户下载完成后
-     * 什么也不会发生——看起来就像更新失败。现在改为调起系统安装界面，
-     * 失败时明确提示去文件管理器手动安装，而不是静默无响应。
      */
     if (HarmonyBridge.isAvailable()) {
       const opened = await HarmonyBridge.openFile(fileUri, ANDROID_MIME_TYPE);
@@ -985,10 +1351,25 @@ class UpdateService {
     const exists = await FileSystem.getInfoAsync(fileUri);
     if (!exists.exists) throw new Error(`安装文件不存在：${fileUri}`);
 
+    // 安装前二次校验：防止文件在下载后被截断 / 篡改（清单提供 SHA-256 时强制校验）
+    const sha = String(expectedSha256 ?? this.expectedAssetSha256 ?? "").trim().toLowerCase();
+    const size = Number((exists as any)?.size ?? 0);
+    if (size < 64 * 1024) {
+      throw new Error("安装包校验未通过（文件体积过小）");
+    }
+    if (sha) {
+      const matched = await this.fileMatchesSha256(fileUri, sha);
+      if (!matched) {
+        recordDiagnostic("verify", "安装前校验失败：SHA-256 不匹配，已阻止安装", "error");
+        throw new Error("安装包校验未通过（SHA-256 不匹配），请重新下载");
+      }
+    }
+
     if (Platform.OS !== "android") {
       throw new Error("当前系统不支持直接安装 APK，请使用浏览器下载");
     }
 
+    recordDiagnostic("install", `调起系统安装：${fileUri.split("/").pop() ?? fileUri}${sha ? "（已校验 SHA-256）" : ""}`);
     const contentUri = await FileSystem.getContentUriAsync(fileUri);
     try {
       await IntentLauncher.startActivityAsync("android.intent.action.VIEW", {
@@ -1011,6 +1392,7 @@ class UpdateService {
           text2: "请在设置中允许安装未知来源应用",
         });
       }
+      recordDiagnostic("install", `系统安装调用失败：${message.slice(0, 100)}`, "error");
       throw error;
     }
   }

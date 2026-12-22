@@ -21,6 +21,7 @@ on:
       - 'scripts/preparePages.js'
       - 'scripts/writeBuildInfo.js'
       - 'scripts/fetchDeltaManifests.js'
+      - 'scripts/fetchUpdateArtifacts.js'
       - '.github/workflows/pages.yml'
   workflow_dispatch:
 
@@ -84,6 +85,14 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: node scripts/fetchDeltaManifests.js web-build
+
+      - name: Fetch update manifest and host APKs
+        # v2.8.1 更新引擎 v3：把最新 Release 的 update-manifest.json 发布到站点
+        # 根目录，并将 Android 安装包按清单 SHA-256 校验后镜像到 downloads/。
+        # 客户端因此可以优先走 Pages（国内可达、支持 Range）完成检查与下载。
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node scripts/fetchUpdateArtifacts.js web-build
 
       - name: Prepare Pages artifact
         run: node scripts/preparePages.js web-build

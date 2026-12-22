@@ -210,10 +210,11 @@ check("安装包多镜像换源（含多家国内加速渠道）",
   updateConfig.includes("ghproxy.cc") &&
   channels.includes("github.moeyy.xyz") &&
   channels.includes("ghproxy.cc"));
-check("下载并发分块与镜像测速排序",
+check("下载并发分块与镜像健康排序",
   has("services/updateDownloader.ts", "DOWNLOAD_CONCURRENCY") &&
-  has("services/updateDownloader.ts", "rankUrlsByLatency") &&
-  has("services/updateDownloader.ts", "Promise.allSettled"));
+  has("services/updateDownloader.ts", "createSourcePool") &&
+  has("services/updateDownloader.ts", "getSourceHealthSnapshot") &&
+  has("services/updateSources.ts", "sourceScore"));
 check("版本检查候选按基础地址去重",
   has("services/updateChannels.ts", "dedupeUrlsByBase") &&
   has("services/updateService.ts", "dedupeUrlsByBase"));

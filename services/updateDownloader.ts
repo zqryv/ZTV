@@ -1,116 +1,118 @@
 /**
- * 安装包下载引擎（v2.8.1 增量更新 + 弱网稳定性加固）。
+ * 安装包下载引擎（v2.8.1 更新引擎 v3）。
  *
- * 为什么重写这一层
- * ----------------
- * 旧实现用 `expo-file-system` 的 `createDownloadResumable`：
- *  - 它的 `resumeData` 只有 iOS 提供，Android 恒为空 —— 也就是**Android 上从未
- *    真正续传过**，每次换源都从 0 开始；
- *  - 超时只能整体 abort，无法「保留已下载字节」；
- *  - 无法在下载前用 Range 探测源是否可用，只能靠失败后重试来发现死源。
+ * 为什么再次重写
+ * --------------
+ * v2.8.1 前半段已经修掉了「换源清空分块」「卡在 99%」两个硬伤，但线上仍然
+ * 存在「更新很慢 / 经常失败 / 失败后界面像卡死」的体验问题，根因在调度：
  *
- * v2.7.0 引入 `react-native-blob-util` 的 Range 分块续传，但线上仍暴露两个
- * 导致「更新很慢 / 卡在 99% / 报 403、404」的根因，v2.8.1 一并修复：
+ *  1) **按延迟选源，不按吞吐**：旧实现开下前并发探测全部候选源（含已失效
+ *     镜像），只按 1 字节探测的响应时间排序，然后把全部 4 路并发压在最先
+ *     响应的源上。一个「握手快但限速 10KB/s」的镜像会独占带宽，直到单块
+ *     超时（512KB 块约 85 秒）才被停用 —— 用户看到的就是「一直很慢 / 卡住」。
+ *  2) **探测本身有代价**：`Promise.all` 要等最慢的死源超时（6 秒）才开下；
+ *     对「忽略 Range、返回 200 整包」的镜像，探测请求会直接开始下载整个
+ *     70MB 安装包，白耗带宽并和真实下载抢连接。
+ *  3) **不会聚合多源带宽**：镜像普遍按单连接 / 单 IP 限速，只用「当前首选
+ *     源」时，其它可用镜像的带宽完全闲置。
+ *  4) **慢源超时过长、没有熔断记忆**：最低可用速度按 12KB/s 计算，70MB 要
+ *     下 100 分钟；坏源不会跨次记忆，下次更新又要重新踩一遍。
+ *  5) **校验只有长度**：清单里明明带 SHA-256 却从未校验；拼装直接写目标
+ *     文件，中途失败会留下坏包，也没有「先写临时文件 → 校验 → 原子替换」。
+ *  6) **失败回退会无限挂起**：原生环境分块引擎失败后会退回 expo 的单文件
+ *     下载，而 `downloadAsync()` 没有超时，弱网下可无限等待；且只校验
+ *     体积下限，截断包也会被当成成功。
  *
- *  1) **换源清空已下分块**：旧代码把镜像返回的 ETag / Last-Modified 当指纹，
- *     不同镜像（代理回源时间、是否透传 ETag 都不同）几乎必然不一致，于是
- *     好不容易下到 99% 的镜像一抖，换下一个源就把全部分块删掉、从 0 重下；
- *     而界面进度是单调的，用户看到的就是「永远卡在 99%」。现在只用**资产
- *     总长度**（外加调用方给的资产指纹）判断是否同一版本，换源不再清空分块。
- *  2) **分块失败整源放弃**：旧实现一块失败就判整源失败，再从头遍历下一个源，
- *     换源期间其它 worker 还要等当前请求超时（最长 60~240 秒）。现在改为
- *     **分块级换源**：某一块在源 A 失败立刻换源 B 只补这一块，已下好的块
- *     全部保留；403 / 404 / 忽略 Range / HTML 拦截 / 超时直接判源不可用，
- *     不再在同一死源上空等重试。
- *  3) **探测失败源串行重试**：旧代码对探测失败的源在主循环里逐个再试 8 秒，
- *     10 个失效镜像就是 80 秒「0% 干等」。现在探针结果直接带入主流程，
- *     失败原因立刻计入错误明细，不再串行等待。
- *
- * 增量更新（v2.8.1）
+ * 新引擎（v3）的做法
  * ------------------
- * 版本号长期固定为 2.8.1，每次发版只是构建指纹变化。新增 `downloadDeltaAsset`：
- * 依据 CI 发布的内容定义分块清单，把「上次下载的 APK」当基包，摘要相同的分块
- * 直接从本地 `slice` 复用，只对变化的分块按 Range 下载新安装包对应字节，
- * 拼装后校验总长度。失败时由上层退回整包下载，不影响可用性。
+ *  - **取消探测阶段**：直接按「持久化的源健康档案（EWMA 吞吐 + 冷却）」选源
+ *    开下，第一块就是探测；健康档案由 `updateSources` 跨会话记住每个源的
+ *    实测速度与失败状态。
+ *  - **多源并发聚合**：N 个 worker 从共享队列取分块，按「实测吞吐 × 失败
+ *    惩罚」动态选源，并限制单源在途连接数；快的源自动多干活，慢的源自动
+ *    少干活，多个镜像的带宽可以叠加。
+ *  - **快速失败与冷却**：单块超时按「块大小 ÷ 实测速度」动态推算（8~45 秒），
+ *    超时立即冷却该源并把这一块交给别的源；403/404/HTML/忽略 Range 判死；
+ *    连续抖动才冷却，首次抖动给一次就地重试。
+ *  - **强校验与原子落盘**：先拼到 `.assembling` 临时文件，校验总长度与
+ *    SHA-256（`blob.fs.hash`）后再原子替换目标文件；校验失败抛
+ *    `verifyFailed`，目标路径不会被污染。
+ *  - **可取消**：失败时取消其它在途请求，不再等它们跑完当前分块。
+ *  - **断点续传保持**：已完成分块跳过；资产指纹只认整包总长度，换源不清空。
  *
- * 每块 512KB 是在「请求次数」和「单次失败损失」之间的折中：70MB 约 140 次请求，
- * 单次失败最多损失 512KB，而更大分块会让弱网下损失变大。
- *
- * Web / 测试环境（`react-native-blob-util` 为空实现）自动退回 `expo-file-system`，
- * 保证行为不退化。
+ * 增量更新（`downloadDeltaAsset`）复用同一套源调度与校验/原子落盘逻辑，
+ * 只下载变化分块、本地 `slice` 复用未变分块；任何失败由上层退回整包下载。
  */
 import * as FileSystem from "expo-file-system";
 import Logger from "@/utils/Logger";
 import { classifyUpdateFailure, UpdateFailure } from "@/utils/updateErrors";
+import { DeltaManifest, planDeltaUpdate } from "@/services/updateDelta";
 import {
-  DeltaManifest,
-  planDeltaUpdate,
-} from "@/services/updateDelta";
+  DEFAULT_SPEED_BPS,
+  ensureSourceHealthLoaded,
+  getSourceHealthSnapshot,
+  hostOfUrl,
+  nextHealthOnFailure,
+  nextHealthOnSuccess,
+  noteSourceFailure,
+  noteSourceSuccess,
+  sourceScore,
+} from "@/services/updateSources";
+import { recordDiagnostic } from "@/services/updateDiagnostics";
 
 const logger = Logger.withTag("UpdateDownloader");
 
 /**
- * 分块大小。写成可配置是为了让测试用小值，避免真的去下 1MB。
+ * 分块大小 256KB（v3 从 512KB 减半）。
  *
- * 为什么从 1MB 降到 512KB：单块超时是「一个死连接最多卡多久」的上限。
- * 国内镜像常见 10~80KB/s，1MB 一块在 12KB/s 时要 85 秒，用户会先以为
- * 「卡住了」；512KB 把最坏等待砍半，代价只是请求数从 70 次变 140 次
- * ——相对 67MB 的传输量完全可忽略。
+ * 多源并发调度下，分块越小：调度粒度越细、慢源超时的尾部损失越小、
+ * 失败重传代价越低；70MB 约 280 次请求，相对传输量可忽略。
  */
-export const CHUNK_SIZE = 512 * 1024;
+export const CHUNK_SIZE = 256 * 1024;
+
+/** 单块超时的下限（毫秒）；真正生效的超时按块大小与实测速度动态推算 */
+export const CHUNK_TIMEOUT_MS = 12000;
+
+/** 单块超时上限（毫秒）：再慢也不会让用户等超过这个时间 */
+const CHUNK_TIMEOUT_MAX_MS = 45000;
+
+/** 低于该速度的源不再值得等待，超时按此速度估算，尽快换源 */
+const MIN_EFFECTIVE_SPEED_BPS = 48 * 1024;
 
 /**
- * 单块的最短超时。真正生效的超时按「块大小 ÷ 最低可用速度」推算，
- * 见 `chunkTimeoutFor`。死连接靠这个上限兜住，慢速镜像则不会被误杀。
- */
-export const CHUNK_TIMEOUT_MS = 60000;
-
-/** 视为「仍可用」的最低速度：低于它说明这个源事实上已经不通 */
-const ASSUMED_MIN_SPEED_BYTES_PER_SEC = 12 * 1024;
-
-/** 同一块在同一个源上的重试次数（弱网下 TCP reset 极常见，就地重试最省事） */
-const CHUNK_RETRIES = 2;
-
-/**
- * 同一源并发下载的分块数。
+ * 并发下载的分块数（v3 从 4 提到 6）。
  *
- * 国内加速镜像常按「单连接」限速，串行 512KB 一块一块下，即使镜像本身
- * 有几百 KB/s 的带宽，也容易被单连接限速拖成十几分钟。开 4 路并行后
- * 单源吞吐可提升数倍，同时每路仍是独立的 Range 请求，失败重试与续传
- * 逻辑不变。
+ * 配合「单源在途上限」，6 路 worker 会分散到 3~6 个可用镜像上，
+ * 在单连接限速的镜像上也能把多个镜像的带宽叠加起来。
  */
-export const DOWNLOAD_CONCURRENCY = 4;
-
-/**
- * 开下前并发探测候选源的最长等待。
- *
- * v2.8.1 从 3s 提到 6s：国内镜像首次 TLS 握手 + 回源 GitHub 常常超过 3s，
- * 3s 会把「慢但能用」的源误判为死源；由于全部候选是**并发**探测，最长
- * 总等待仍然是 6s，不会串行累加。
- */
-const PROBE_TIMEOUT_MS = 6000;
+export const DOWNLOAD_CONCURRENCY = 6;
 
 /** 整包最大合法体积：超过它基本可以判定下的是错误内容 */
 export const MAX_ASSET_BYTES = 2 * 1024 * 1024 * 1024;
 
-/**
- * 按块大小推算单块超时。
- *
- * 旧实现用固定 45 秒：1MB 的块在 7KB/s 的镜像上需要 143 秒，于是**每一块都超时**、
- * 换源、再超时 —— 这就是「能检测到更新，但更新频繁中断」的真实原因。
- * 现在让超时与块大小、最低可用速度挂钩，慢源也能一块一块啃完。
- */
-const chunkTimeoutFor = (chunkBytes: number): number => {
-  const expected = (chunkBytes / ASSUMED_MIN_SPEED_BYTES_PER_SEC) * 1000;
-  return Math.max(CHUNK_TIMEOUT_MS, Math.min(240000, Math.round(expected * 2)));
-};
-
-/** 极简延时，用于分块重试退避（测试里也能正常工作） */
-const delay = (ms: number): Promise<void> =>
-  new Promise((resolve) => setTimeout(resolve, ms));
-
 /** 整包最小合法体积：小于它一定是镜像错误页或 HTML 拦截页 */
 export const MIN_ASSET_BYTES = 64 * 1024;
+
+/** 普通网络抖动在同一源上的首次重试退避（毫秒） */
+const TRANSIENT_RETRY_DELAY_MS = 350;
+
+/** 等待可用下载槽位的轮询间隔（毫秒），仅在所有源都在途满额时使用 */
+const SLOT_WAIT_MS = 120;
+
+/** 极简延时，用于重试退避（测试里也能正常工作） */
+const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * 按块大小与源实测速度推算单块超时。
+ *
+ * 旧实现固定按 12KB/s 估算（512KB 块 → 85 秒），一个限速源能把用户晾 85 秒；
+ * 现在以「实测速度（未知时用中性估计）」为基准，下限 12 秒、上限 45 秒。
+ */
+const chunkTimeoutFor = (chunkBytes: number, speedBps = 0): number => {
+  const speed = Math.max(speedBps > 0 ? speedBps : DEFAULT_SPEED_BPS, MIN_EFFECTIVE_SPEED_BPS);
+  const expected = (chunkBytes / speed) * 1000;
+  return Math.max(CHUNK_TIMEOUT_MS, Math.min(CHUNK_TIMEOUT_MAX_MS, Math.round(expected * 2.5 + 4000)));
+};
 
 export interface DownloadProgressDetail {
   /** 0~100 */
@@ -119,6 +121,10 @@ export interface DownloadProgressDetail {
   totalBytes: number;
   /** 当前正在使用的源（镜像域名 / 本地缓存），用于在界面上显示「正在用 X 下载」 */
   sourceHost: string;
+  /** 本次下载的实时吞吐（字节/秒），仅网络下载阶段有值 */
+  speedBps?: number;
+  /** 预计剩余秒数（未知为 0） */
+  etaSeconds?: number;
 }
 
 export interface DownloadOptions {
@@ -128,16 +134,18 @@ export interface DownloadOptions {
   targetUri: string;
   /** 进度回调 */
   onProgress?: (detail: DownloadProgressDetail) => void;
-  /** 期望总字节数（从 Release 资产元数据拿；为 0 时靠 Content-Range 探测） */
+  /** 期望总字节数（从清单 / Release 资产元数据拿；为 0 时退回整包下载） */
   expectedBytes?: number;
+  /** 期望整包 SHA-256（小写十六进制）；提供且平台支持时强制校验 */
+  expectedSha256?: string;
   /** 中止信号 */
   signal?: { aborted: boolean };
-  /**
-   * 分块大小，默认 CHUNK_SIZE。
-   * 暴露此参数是为了让测试能用小分块覆盖多块 / 续传路径，
-   * 生产调用方不需要传。
-   */
+  /** 分块大小，默认 CHUNK_SIZE（测试用小值覆盖） */
   chunkSize?: number;
+  /** 单块超时覆盖（毫秒），仅测试用 */
+  chunkTimeoutMs?: number;
+  /** 并发 worker 数覆盖，仅测试/调试用 */
+  concurrency?: number;
 }
 
 export interface DeltaDownloadStats {
@@ -171,6 +179,8 @@ export interface DeltaDownloadOptions {
   onProgress?: (detail: DownloadProgressDetail) => void;
   signal?: { aborted: boolean };
   concurrency?: number;
+  /** 单块超时覆盖（毫秒），仅测试用 */
+  chunkTimeoutMs?: number;
 }
 
 /** 判断 blob-util 在当前平台是否真正可用 */
@@ -197,26 +207,13 @@ function toFileUri(path: string): string {
 }
 
 function hostOf(url: string): string {
-  try {
-    return new URL(url).host;
-  } catch {
-    const m = url.match(/^[a-z]+:\/\/([^/]+)/i);
-    return m ? m[1] : url.slice(0, 30);
-  }
+  return hostOfUrl(url);
 }
 
-/** 从 Content-Range 形如 `bytes 0-1048575/70635117` 里取总长度 */
-function parseTotalFromContentRange(value: string): number {
-  const m = String(value ?? "").match(/\/(\d+)\s*$/);
-  return m ? parseInt(m[1], 10) : 0;
-}
-
-/** 从 Content-Length 取值 */
-function parseContentLength(headers: any): number {
-  if (!headers) return 0;
-  const raw = headers["content-length"] ?? headers["Content-Length"];
-  const n = parseInt(String(raw ?? "0"), 10);
-  return Number.isFinite(n) && n > 0 ? n : 0;
+/** 从 Content-Range 取区间起点，用于发现镜像返回了错误的区间 */
+function parseStartFromContentRange(value: string): number {
+  const m = String(value ?? "").match(/bytes\s+(\d+)-/i);
+  return m ? parseInt(m[1], 10) : -1;
 }
 
 /** 取响应头（大小写不敏感） */
@@ -229,7 +226,7 @@ function headerOf(headers: any, name: string): string {
   return "";
 }
 
-/** 静默清理探测请求产生的临时文件，任何异常都不应影响主流程 */
+/** 静默清理请求产生的临时文件，任何异常都不应影响主流程 */
 function flushQuietly(res: any): void {
   try {
     res?.flush?.();
@@ -238,302 +235,19 @@ function flushQuietly(res: any): void {
   }
 }
 
-/** 网络超时类错误：继续在同一源重试只会再等一个完整超时，直接换源 */
+/** 网络超时类错误：直接冷却该源并换源，不再原地等第二个完整超时 */
 function isTimeoutError(error: unknown): boolean {
+  if ((error as any)?.timedOut) return true;
   const text = String((error as any)?.message ?? error ?? "").toLowerCase();
   return /timeout|timed out|etimedout|超时/.test(text);
 }
 
 /** 标记「这个源不可再用」的错误（403/404/忽略 Range/HTML 拦截/区间越界） */
-function sourceFatalError(message: string): Error {
+function sourceFatalError(message: string, ignoreRange = false): Error {
   const err = new Error(message);
   (err as any).sourceFatal = true;
+  if (ignoreRange) (err as any).ignoreRange = true;
   return err;
-}
-
-interface ProbeInfo {
-  total: number;
-  rangeSupported: boolean;
-  headers: any;
-}
-
-interface RankedSource {
-  url: string;
-  index: number;
-  ms: number;
-  probe: ProbeInfo | null;
-  probeError: string;
-}
-
-/**
- * 用 Range 请求探测前 1 字节，确认：
- *   1) 源确实可下载（不是 HTML 错误页、不是 403/404）；
- *   2) 拿到整包总长度；
- *   3) 是否支持 Range（支持才能续传 / 增量下载）。
- *
- * 探测只下 1 字节，代价极小，但能在真正开下前排除掉死源，
- * 避免用户对着 0% 干等才发现这个源根本不通。
- */
-async function probeSource(
-  blob: any,
-  url: string,
-  signal?: { aborted: boolean },
-  timeoutMs = 12000
-): Promise<ProbeInfo> {
-  if (signal?.aborted) throw new Error("已取消");
-
-  const res = await blob
-    .config({
-      timeout: timeoutMs,
-    })
-    .fetch("GET", url, { Range: "bytes=0-0" });
-
-  const info: any = res.info();
-  const status = Number(info?.status ?? 0);
-  const headers = info?.headers ?? {};
-
-  if (status === 416) {
-    // 已经下完了（Range 超出范围），按总长度返回
-    flushQuietly(res);
-    return {
-      total: parseTotalFromContentRange(headerOf(headers, "content-range")),
-      rangeSupported: true,
-      headers,
-    };
-  }
-  if (status === 403 || status === 404 || status === 401 || status === 410) {
-    flushQuietly(res);
-    throw sourceFatalError(`HTTP ${status}`);
-  }
-  if (status < 200 || status >= 300) {
-    flushQuietly(res);
-    throw new Error(`HTTP ${status}`);
-  }
-
-  const contentType = headerOf(headers, "content-type").toLowerCase();
-  // 镜像限流 / 需登录时常常 200 + text/html，必须拦掉，否则会存下一个网页
-  if (contentType.includes("text/html")) {
-    flushQuietly(res);
-    throw new Error("镜像返回 HTML，不是安装包（invalid content）");
-  }
-
-  const rangeHeader = headerOf(headers, "content-range");
-  const total = parseTotalFromContentRange(rangeHeader) || parseContentLength(headers);
-  // 返回 206 说明支持 Range；返回 200 且无 content-range 则只能整包下
-  const rangeSupported = status === 206 && total > 0;
-
-  if (!rangeSupported) {
-    // 不支持 Range 的源只能整包下，换源就等于从 0 重来 —— 在国内网络下
-    // 基本等于不可用。先记一条日志，后面的整包兜底仍会尝试。
-    logger.info(`[Download] ${hostOf(url)} 不支持 Range（status=${status}），续传能力将退化`);
-  }
-
-  flushQuietly(res);
-  return { total, rangeSupported, headers };
-}
-
-/**
- * 开下前并发探测所有候选源，按响应延迟排序。
- *
- * 国内可用镜像会随时间变化，固定顺序经常让用户卡在某个「能连但很慢 / 已失效」
- * 的源上等超时。这里对全部候选同时发 1 字节 Range 探测（每个都有 6s 上限），
- * 成功的按延迟从快到慢排；探测失败的记录**具体失败原因**（403 / 404 / DNS /
- * HTML 拦截），全部源都失败时直接汇总给用户，不再逐个串行重试 8 秒。
- */
-async function rankUrlsByLatency(
-  blob: any,
-  urls: string[],
-  signal?: { aborted: boolean }
-): Promise<RankedSource[]> {
-  const probed = await Promise.all(
-    urls.map(async (url, index) => {
-      const startedAt = Date.now();
-      try {
-        const probe = await probeSource(blob, url, signal, PROBE_TIMEOUT_MS);
-        return {
-          url,
-          index,
-          ms: Date.now() - startedAt,
-          probe,
-          probeError: "",
-        };
-      } catch (error) {
-        return {
-          url,
-          index,
-          ms: Number.MAX_SAFE_INTEGER,
-          probe: null,
-          probeError: String((error as any)?.message ?? error ?? "探测失败"),
-        };
-      }
-    })
-  );
-  return probed.sort((a, b) => a.ms - b.ms || a.index - b.index);
-}
-
-/**
- * 分块级换源抓取器（v2.8.1 核心修复）。
- *
- * - 每个分块失败时，立刻按「当前最快源 → 其它可用源」的顺序换源重试该块；
- * - 403 / 404 / 416 / 忽略 Range / HTML 拦截 / 超时：该源立即标记为不可用，
- *   后续分块不再尝试它，避免每个块都在死源上空等；
- * - 普通网络抖动（连接重置等）允许在同源就地重试，尽量不切换；
- * - 已下载成功的分块永远保留（由调用方管理），不因换源而清空。
- */
-interface RangeFetcher {
-  fetchChunk(
-    start: number,
-    end: number,
-    destPath: string,
-    expectedChunk: number,
-    label: string
-  ): Promise<string>;
-  getFailures(): UpdateFailure[];
-  getUsedUrl(): string;
-  addFailure(error: unknown, url?: string): void;
-}
-
-function createRangeFetcher(
-  blob: any,
-  sourceUrls: string[],
-  signal?: { aborted: boolean }
-): RangeFetcher {
-  const dead = new Set<string>();
-  const failureByUrl = new Map<string, UpdateFailure>();
-  let preferred = sourceUrls[0] ?? "";
-  let usedUrl = "";
-  let lastError: unknown = null;
-
-  const aliveInOrder = (): string[] => {
-    const list = sourceUrls.filter((url) => !dead.has(url));
-    const idx = list.indexOf(preferred);
-    if (idx > 0) list.unshift(list.splice(idx, 1)[0]);
-    return list;
-  };
-
-  const fetchFromOne = async (
-    url: string,
-    start: number,
-    end: number,
-    destPath: string,
-    expectedChunk: number,
-    label: string
-  ): Promise<void> => {
-    let lastErr: unknown = null;
-    for (let attempt = 0; attempt <= CHUNK_RETRIES; attempt += 1) {
-      if (signal?.aborted) throw new Error("已取消");
-      if (attempt > 0) {
-        // 退避：1s、3s，给镜像一点恢复时间，也避免被限流
-        await delay(attempt === 1 ? 1000 : 3000);
-      }
-
-      try {
-        const res = await blob
-          .config({ timeout: chunkTimeoutFor(expectedChunk) })
-          .fetch("GET", url, { Range: `bytes=${start}-${end}` });
-
-        const info: any = res.info();
-        const status = Number(info?.status ?? 0);
-
-        if (status === 416) {
-          flushQuietly(res);
-          throw sourceFatalError("HTTP 416（请求区间越界）");
-        }
-        if (status === 403 || status === 404 || status === 401 || status === 410) {
-          flushQuietly(res);
-          throw sourceFatalError(`HTTP ${status}（${label}）`);
-        }
-        if (status === 200) {
-          // 200 说明镜像忽略了 Range，返回的是整个文件。
-          // 此时不能当成这一块保存，否则拼接结果必然错位。
-          flushQuietly(res);
-          throw sourceFatalError("镜像忽略了 Range（返回 200）");
-        }
-        if (status !== 206) {
-          flushQuietly(res);
-          throw new Error(`HTTP ${status}（${label}）`);
-        }
-
-        const contentType = headerOf(info?.headers ?? {}, "content-type").toLowerCase();
-        if (contentType.includes("text/html")) {
-          flushQuietly(res);
-          throw sourceFatalError("镜像返回 HTML，不是安装包（invalid content）");
-        }
-
-        // 把这一块保存到目标位置。
-        // 注意：blob-util 的 cp 在目标已存在时会直接失败（不覆盖），
-        // 因此先确保该路径不存在，避免"上一轮残留"导致每块都失败。
-        const tmpPath = res.path();
-        await blob.fs.unlink(destPath).catch(() => undefined);
-        await blob.fs.cp(tmpPath, destPath);
-        flushQuietly(res);
-
-        const st = await blob.fs.stat(destPath);
-        const size = Number(st?.size ?? 0);
-        if (size !== expectedChunk) {
-          await blob.fs.unlink(destPath).catch(() => undefined);
-          throw new Error(
-            `分块内容不完整（${label}，期望 ${expectedChunk} 实得 ${size}）`
-          );
-        }
-        return;
-      } catch (chunkError) {
-        lastErr = chunkError;
-        await blob.fs.unlink(destPath).catch(() => undefined);
-        if (signal?.aborted) throw new Error("已取消");
-        if ((chunkError as any)?.sourceFatal) throw chunkError;
-        logger.warn(`[Download] ${label} 第 ${attempt + 1} 次尝试失败：${String(chunkError)}`);
-        // 超时不再原地重试：那等于把用户再晾 60~240 秒，直接换源更快
-        if (isTimeoutError(chunkError)) throw chunkError;
-      }
-    }
-    throw lastErr ?? new Error(`${label} 下载失败`);
-  };
-
-  return {
-    async fetchChunk(start, end, destPath, expectedChunk, label) {
-      const candidates = aliveInOrder();
-      if (candidates.length === 0) throw lastError ?? new Error("没有可用的下载源");
-      let chunkErr: unknown = null;
-      for (const url of candidates) {
-        if (signal?.aborted) throw new Error("已取消");
-        try {
-          await fetchFromOne(url, start, end, destPath, expectedChunk, label);
-          preferred = url;
-          usedUrl = url;
-          return url;
-        } catch (err) {
-          chunkErr = err;
-          lastError = err;
-          const text = String((err as any)?.message ?? err ?? "");
-          if (/已取消/.test(text)) throw err;
-          const fatal =
-            !!(err as any)?.sourceFatal ||
-            isTimeoutError(err) ||
-            /HTTP (403|404|401|410|416)/.test(text);
-          if (fatal) dead.add(url);
-          if (!failureByUrl.has(url)) {
-            failureByUrl.set(url, classifyUpdateFailure(err, "download"));
-          }
-          logger.warn(
-            `[Download] 源 ${hostOf(url)} ${label} 失败${fatal ? "（该源已停用）" : "（换源重试）"}：${text}`
-          );
-        }
-      }
-      // 所有源都试过仍失败，把错误向上抛；调用方决定是否整轮失败
-      throw chunkErr ?? new Error(`${label} 下载失败`);
-    },
-    getFailures() {
-      return Array.from(failureByUrl.values());
-    },
-    getUsedUrl() {
-      return usedUrl;
-    },
-    addFailure(error, url) {
-      const key = url ?? `__probe_${failureByUrl.size}`;
-      if (!failureByUrl.has(key)) failureByUrl.set(key, classifyUpdateFailure(error, "download"));
-    },
-  };
 }
 
 function buildFailureError(failures: UpdateFailure[], fallback = "下载失败"): Error {
@@ -546,42 +260,472 @@ function buildFailureError(failures: UpdateFailure[], fallback = "下载失败")
   return err;
 }
 
+/** 校验文件 SHA-256；平台不支持（无 hash 能力）时返回空串表示跳过 */
+async function computeSha256(blob: any, path: string): Promise<string> {
+  if (!blob?.fs || typeof blob.fs.hash !== "function") return "";
+  try {
+    const out = await blob.fs.hash(path, "sha256");
+    return String(out ?? "").trim().toLowerCase();
+  } catch (error) {
+    logger.warn(`[Download] 计算 SHA-256 失败：${String(error)}`);
+    return "";
+  }
+}
+
+/**
+ * 校验落盘文件的 SHA-256。不匹配时抛 `verifyFailed` 错误，
+ * 调用方据此丢弃文件、退回其它下载路径或提示用户重试。
+ */
+async function verifyFileSha256(blob: any, path: string, expectedSha256: string): Promise<void> {
+  const expected = String(expectedSha256 ?? "").trim().toLowerCase();
+  if (!expected) return;
+  const actual = await computeSha256(blob, path);
+  if (!actual) {
+    // 平台没有哈希能力（例如测试桩）：退化为长度校验，不阻塞下载
+    return;
+  }
+  if (actual !== expected) {
+    const err = new Error(`安装包校验未通过（SHA-256 不匹配：期望 ${expected.slice(0, 12)}… 实得 ${actual.slice(0, 12)}…）`);
+    (err as any).verifyFailed = true;
+    throw err;
+  }
+}
+
+/**
+ * 原子落盘：把校验通过的临时文件替换为目标文件。
+ * 目标文件在此之前不会被改写，校验失败时旧文件保持原样。
+ */
+async function replaceFileAtomically(blob: any, tempPath: string, targetPath: string): Promise<void> {
+  if (await blob.fs.exists(targetPath)) {
+    await blob.fs.unlink(targetPath).catch(() => undefined);
+  }
+  if (typeof blob.fs.mv === "function") {
+    try {
+      await blob.fs.mv(tempPath, targetPath);
+      return;
+    } catch {
+      // 某些文件系统不支持 rename，退回复制
+    }
+  }
+  await blob.fs.cp(tempPath, targetPath);
+  await blob.fs.unlink(tempPath).catch(() => undefined);
+}
+
+/** 拼接分块到临时文件并做长度 + SHA-256 校验，随后原子替换目标文件 */
+async function assembleAndVerify(
+  blob: any,
+  options: {
+    parts: string[];
+    targetPath: string;
+    total: number;
+    minBytes: number;
+    expectedSha256?: string;
+    strictSize: boolean;
+  }
+): Promise<number> {
+  const { parts, targetPath, total, minBytes, expectedSha256, strictSize } = options;
+  const assemblingPath = `${targetPath}.assembling`;
+  if (await blob.fs.exists(assemblingPath)) {
+    await blob.fs.unlink(assemblingPath).catch(() => undefined);
+  }
+  try {
+    for (const part of parts) {
+      await blob.fs.appendFile(assemblingPath, part, "uri");
+    }
+    const st = await blob.fs.stat(assemblingPath);
+    const size = Number(st?.size ?? 0);
+    if (strictSize) {
+      if (size !== total) {
+        throw new Error(`增量拼装校验失败（期望 ${total} 实得 ${size}）`);
+      }
+    } else {
+      if (size < minBytes) throw new Error("下载文件不完整（体积过小）");
+      if (total && Math.abs(size - total) > 1024) {
+        throw new Error(`下载文件不完整（期望 ${total} 实得 ${size}）`);
+      }
+    }
+    if (expectedSha256) {
+      try {
+        await verifyFileSha256(blob, assemblingPath, expectedSha256);
+      } catch (error) {
+        await blob.fs.unlink(assemblingPath).catch(() => undefined);
+        throw error;
+      }
+    }
+    await replaceFileAtomically(blob, assemblingPath, targetPath);
+    return size;
+  } catch (error) {
+    await blob.fs.unlink(assemblingPath).catch(() => undefined);
+    throw error;
+  }
+}
+
+// ── 源调度池 ────────────────────────────────────────────────────────────────
+
+interface PoolSource {
+  url: string;
+  host: string;
+  index: number;
+  inFlight: number;
+  speedBps: number;
+  failStreak: number;
+  cooldownUntil: number;
+  dead: boolean;
+}
+
+interface SourcePool {
+  fetchRange(
+    start: number,
+    end: number,
+    destPath: string,
+    expectedLen: number,
+    label: string
+  ): Promise<{ url: string; host: string }>;
+  getFailures(): UpdateFailure[];
+  getUsedUrl(): string;
+  lastHost(): string;
+  isAborted(): boolean;
+  abort(): void;
+  activeCount(): number;
+}
+
+interface SourcePoolOptions {
+  blob: any;
+  urls: string[];
+  signal?: { aborted: boolean };
+  concurrency: number;
+  timeoutFor: (bytes: number, speedBps: number) => number;
+}
+
+/**
+ * 多源并发调度池（v3 核心）。
+ *
+ * 每个 `fetchRange` 调用占一个在途槽位：按健康分选源 → 发 Range 请求 →
+ * 校验状态码与分块长度 → 用实测耗时更新该源吞吐。失败时按错误类型
+ * 冷却源并自动换下一个源重试同一块，直到成功或没有可用源。
+ */
+function createSourcePool(options: SourcePoolOptions): SourcePool {
+  const { blob, signal, concurrency, timeoutFor } = options;
+  const now = Date.now();
+  const health = getSourceHealthSnapshot();
+
+  const sources: PoolSource[] = Array.from(new Set(options.urls)).map((url, index) => {
+    const h = health[hostOf(url)];
+    return {
+      url,
+      host: hostOf(url),
+      index,
+      inFlight: 0,
+      speedBps: h?.speedBps ?? 0,
+      failStreak: h?.failStreak ?? 0,
+      cooldownUntil: h && h.cooldownUntil > now ? h.cooldownUntil : 0,
+      dead: false,
+    };
+  });
+
+  // 持久化的冷却若让所有源都不可用（例如上次全部失败），本次重试应重新给机会
+  if (sources.length > 0 && sources.every((s) => s.cooldownUntil > now)) {
+    for (const s of sources) s.cooldownUntil = 0;
+  }
+
+  const dead = new Set<string>();
+  const failureByUrl = new Map<string, UpdateFailure>();
+  const activeRequests = new Set<any>();
+  const waiters: Array<() => void> = [];
+  let aborted = false;
+  let usedUrl = "";
+  let lastHostValue = sources[0]?.host ?? "";
+
+  const wakeAll = (): void => {
+    const list = waiters.splice(0);
+    for (const fn of list) fn();
+  };
+
+  const waitForSlot = (): Promise<void> =>
+    new Promise((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        resolve();
+      };
+      waiters.push(finish);
+      setTimeout(finish, SLOT_WAIT_MS);
+    });
+
+  const inFlightTotal = (): number => sources.reduce((sum, s) => sum + s.inFlight, 0);
+
+  const acquire = async (): Promise<PoolSource | null> => {
+    for (;;) {
+      if (aborted || signal?.aborted) return null;
+      const t = Date.now();
+      for (const s of sources) {
+        if (s.cooldownUntil > 0 && s.cooldownUntil <= t) s.cooldownUntil = 0;
+      }
+      const alive = sources.filter((s) => !s.dead && s.cooldownUntil === 0);
+      if (alive.length === 0) {
+        if (inFlightTotal() === 0) return null;
+        await waitForSlot();
+        continue;
+      }
+      // 单源在途上限：至少 2 路；可用源不足 3 个时放宽，保证并发不浪费
+      const cap =
+        alive.length <= 1 ? concurrency : Math.max(2, Math.ceil(concurrency / Math.min(alive.length, 3)));
+      const eligible = alive.filter((s) => s.inFlight < cap);
+      if (eligible.length > 0) {
+        eligible.sort((a, b) => {
+          const sa = sourceScore(
+            { speedBps: a.speedBps, failStreak: a.failStreak, cooldownUntil: 0, lastOkAt: 0 },
+            t
+          );
+          const sb = sourceScore(
+            { speedBps: b.speedBps, failStreak: b.failStreak, cooldownUntil: 0, lastOkAt: 0 },
+            t
+          );
+          if (sb !== sa) return sb - sa;
+          return a.index - b.index;
+        });
+        const chosen = eligible[0];
+        chosen.inFlight += 1;
+        return chosen;
+      }
+      await waitForSlot();
+    }
+  };
+
+  const release = (s: PoolSource): void => {
+    s.inFlight = Math.max(0, s.inFlight - 1);
+    wakeAll();
+  };
+
+  const fetchOnce = async (
+    src: PoolSource,
+    start: number,
+    end: number,
+    destPath: string,
+    expectedLen: number,
+    label: string
+  ): Promise<void> => {
+    const timeout = timeoutFor(expectedLen, src.speedBps);
+    const req = blob.config({ timeout }).fetch("GET", src.url, { Range: `bytes=${start}-${end}` });
+    activeRequests.add(req);
+
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let res: any;
+    try {
+      const guard = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          try {
+            req?.cancel?.();
+          } catch {
+            // ignore
+          }
+          const err = new Error(`下载超时（${Math.max(1, Math.round(timeout / 1000))} 秒无响应）`);
+          (err as any).timedOut = true;
+          reject(err);
+        }, timeout + 250);
+      });
+      res = await Promise.race([req, guard]);
+    } finally {
+      if (timer) clearTimeout(timer);
+      activeRequests.delete(req);
+    }
+
+    const info: any = res.info();
+    const status = Number(info?.status ?? 0);
+    const headers = info?.headers ?? {};
+
+    if (status === 416) {
+      flushQuietly(res);
+      throw sourceFatalError("HTTP 416（请求区间越界）");
+    }
+    if (status === 403 || status === 404 || status === 401 || status === 410) {
+      flushQuietly(res);
+      throw sourceFatalError(`HTTP ${status}（${label}）`);
+    }
+    const contentType = headerOf(headers, "content-type").toLowerCase();
+    if (contentType.includes("text/html")) {
+      flushQuietly(res);
+      throw sourceFatalError("镜像返回 HTML，不是安装包（invalid content）");
+    }
+    if (status === 200) {
+      // 200 说明镜像忽略了 Range，返回的是整个文件；当成这一块保存必然错位
+      flushQuietly(res);
+      throw sourceFatalError("镜像忽略了 Range（返回 200）", true);
+    }
+    if (status !== 206) {
+      flushQuietly(res);
+      throw new Error(`HTTP ${status}（${label}）`);
+    }
+    const rangeStart = parseStartFromContentRange(headerOf(headers, "content-range"));
+    if (rangeStart >= 0 && rangeStart !== start) {
+      flushQuietly(res);
+      throw sourceFatalError(`镜像返回了错误的区间（期望 ${start} 实得 ${rangeStart}）`);
+    }
+
+    // 把这一块保存到目标位置。blob-util 的 cp 在目标已存在时会失败，先清理残留。
+    const tmpPath = res.path();
+    await blob.fs.unlink(destPath).catch(() => undefined);
+    await blob.fs.cp(tmpPath, destPath);
+    flushQuietly(res);
+
+    const st = await blob.fs.stat(destPath);
+    const size = Number(st?.size ?? 0);
+    if (size !== expectedLen) {
+      await blob.fs.unlink(destPath).catch(() => undefined);
+      throw new Error(`分块内容不完整（${label}，期望 ${expectedLen} 实得 ${size}）`);
+    }
+  };
+
+  const recordFailure = (src: PoolSource, err: unknown, label: string): "fatal" | "timeout" | "transient" => {
+    const msg = String((err as any)?.message ?? err ?? "");
+    const fatal = !!(err as any)?.sourceFatal || /HTTP (401|403|404|410|416)/.test(msg);
+    const timeout = !fatal && isTimeoutError(err);
+    const kind: "fatal" | "timeout" | "transient" = fatal ? "fatal" : timeout ? "timeout" : "transient";
+    noteSourceFailure(src.url, kind, msg);
+    const h = getSourceHealthSnapshot()[src.host];
+    if (h) {
+      src.speedBps = h.speedBps;
+      src.failStreak = h.failStreak;
+      src.cooldownUntil = h.cooldownUntil;
+    } else {
+      const next = nextHealthOnFailure(
+        { speedBps: src.speedBps, failStreak: src.failStreak, cooldownUntil: src.cooldownUntil, lastOkAt: 0 },
+        { kind, message: msg }
+      );
+      src.speedBps = next.speedBps;
+      src.failStreak = next.failStreak;
+      src.cooldownUntil = next.cooldownUntil;
+    }
+    if (kind === "fatal") {
+      src.dead = true;
+      dead.add(src.url);
+    }
+    if (!failureByUrl.has(src.url)) {
+      failureByUrl.set(src.url, classifyUpdateFailure(err, "download"));
+    }
+    const reason = fatal ? "已停用该源" : timeout ? "超时，冷却该源" : "暂时失败";
+    logger.warn(`[Download] 源 ${src.host} ${label} 失败（${reason}）：${msg}`);
+    recordDiagnostic("source", `${src.host} ${label} 失败（${reason}）：${msg.slice(0, 80)}`, "warn");
+    return kind;
+  };
+
+  const fetchRange: SourcePool["fetchRange"] = async (start, end, destPath, expectedLen, label) => {
+    let attempts = 0;
+    const maxAttempts = Math.max(3, Math.min(sources.length * 2 + 1, 10));
+    let lastErr: unknown = null;
+
+    while (attempts < maxAttempts) {
+      if (aborted || signal?.aborted) throw new Error("已取消");
+      const src = await acquire();
+      if (!src) {
+        // 没有可用源：优先把「每个源各因何失败」汇总抛出，供上层归类提示
+        if (failureByUrl.size > 0) throw buildFailureError(Array.from(failureByUrl.values()));
+        if (lastErr) throw lastErr;
+        throw buildFailureError([], "没有可用的下载源");
+      }
+      attempts += 1;
+      const startedAt = Date.now();
+      let released = false;
+      const releaseOnce = (): void => {
+        if (released) return;
+        released = true;
+        release(src);
+      };
+      try {
+        await fetchOnce(src, start, end, destPath, expectedLen, label);
+        const ms = Math.max(1, Date.now() - startedAt);
+        noteSourceSuccess(src.url, expectedLen, ms);
+        const h = getSourceHealthSnapshot()[src.host];
+        if (h) {
+          src.speedBps = h.speedBps;
+          src.failStreak = 0;
+          src.cooldownUntil = 0;
+        } else {
+          const next = nextHealthOnSuccess(
+            { speedBps: src.speedBps, failStreak: src.failStreak, cooldownUntil: 0, lastOkAt: 0 },
+            { bytes: expectedLen, ms }
+          );
+          src.speedBps = next.speedBps;
+          src.failStreak = 0;
+          src.cooldownUntil = 0;
+        }
+        usedUrl = src.url;
+        lastHostValue = src.host;
+        return { url: src.url, host: src.host };
+      } catch (err) {
+        lastErr = err;
+        const msg = String((err as any)?.message ?? err ?? "");
+        if (aborted || signal?.aborted || /已取消/.test(msg)) throw new Error("已取消");
+        const kind = recordFailure(src, err, label);
+        // 普通抖动：该源首次失败时给一次就地重试（退避 350ms 后回到调度循环）
+        if (kind === "transient" && src.failStreak <= 1 && attempts < maxAttempts) {
+          releaseOnce();
+          await delay(TRANSIENT_RETRY_DELAY_MS);
+          continue;
+        }
+      } finally {
+        releaseOnce();
+      }
+    }
+    throw lastErr ?? buildFailureError(Array.from(failureByUrl.values()));
+  };
+
+  return {
+    fetchRange,
+    getFailures: () => Array.from(failureByUrl.values()),
+    getUsedUrl: () => usedUrl,
+    lastHost: () => lastHostValue,
+    isAborted: () => aborted || !!signal?.aborted,
+    abort: () => {
+      aborted = true;
+      for (const req of Array.from(activeRequests)) {
+        try {
+          req?.cancel?.();
+        } catch {
+          // ignore
+        }
+      }
+      activeRequests.clear();
+      wakeAll();
+    },
+    activeCount: () => inFlightTotal(),
+  };
+}
+
+// ── 整包分块下载 ────────────────────────────────────────────────────────────
+
 /**
  * Range 分块续传下载（Android / iOS 原生）。
  *
  * 设计要点：
  *   - 已完成的分块直接跳过，因此换源、重试、App 被杀后重启都能接着下；
- *   - 换源不清空分块：只按整包长度判断是否同一资产，镜像 ETag 差异不再触发重下；
- *   - 分块级换源：失败的那一块换下一个源继续，其它已成功的块不受影响；
- *   - 全部完成后按顺序拼接并校验总长度。
+ *   - 换源不清空分块：只按整包长度判断是否同一资产；
+ *   - 多源并发聚合：由 `createSourcePool` 按实测吞吐调度；
+ *   - 拼装先写 `.assembling`，校验长度与 SHA-256 后原子替换目标文件。
  */
 async function downloadWithRange(
   blob: any,
   options: DownloadOptions
 ): Promise<DownloadResult> {
-  const { urls, onProgress, expectedBytes = 0, signal } = options;
+  const { urls, onProgress, expectedBytes = 0, expectedSha256 = "", signal } = options;
   const CHUNK = options.chunkSize && options.chunkSize > 0 ? options.chunkSize : CHUNK_SIZE;
+  const concurrency = Math.max(1, Math.min(options.concurrency ?? DOWNLOAD_CONCURRENCY, 12));
+  const timeoutFor = (bytes: number, speedBps: number): number =>
+    options.chunkTimeoutMs && options.chunkTimeoutMs > 0
+      ? options.chunkTimeoutMs
+      : chunkTimeoutFor(bytes, speedBps);
   const targetPath = toFsPath(options.targetUri);
   const chunkDir = `${targetPath}.chunks`;
-  /**
-   * 体积校验阈值。生产环境固定 64KB（小于它一定是错误页）；
-   * 测试用 `chunkSize` 把整包缩到几千字节时，阈值必须一起缩小，
-   * 否则「下完了」也会被判成不完整。
-   */
   const minBytesFor = (totalBytes: number): number =>
     Math.min(MIN_ASSET_BYTES, totalBytes > 0 ? totalBytes : MIN_ASSET_BYTES, options.chunkSize ?? MIN_ASSET_BYTES);
 
-  // 准备分块目录
   const hasDir = await blob.fs.exists(chunkDir);
-  if (!hasDir) {
-    await blob.fs.mkdir(chunkDir);
-  }
-  // 目标文件只会在最后拼接阶段写入；残留的半成品直接清掉，避免与分块重复计数
+  if (!hasDir) await blob.fs.mkdir(chunkDir);
   if (await blob.fs.exists(targetPath)) {
     await blob.fs.unlink(targetPath).catch(() => undefined);
   }
 
-  /** 已完成的总字节数 = 所有 .part 分块大小之和 */
   const measureDone = async (): Promise<number> => {
     let done = 0;
     const chunks: string[] = (await blob.fs.ls(chunkDir)) || [];
@@ -594,16 +738,14 @@ async function downloadWithRange(
   };
 
   let total = expectedBytes > 0 ? expectedBytes : 0;
-  const failures: UpdateFailure[] = [];
+  if (!total) {
+    // 没有期望体积（旧链路 / 清单缺字段）：退回整包下载，不再盲探
+    return downloadWholeFromSources(blob, urls, targetPath, 0, expectedSha256, onProgress, signal);
+  }
 
   /**
-   * 资产版本标识：**只使用整包总长度**（v2.8.1 修复）。
-   *
-   * 旧实现把 ETag / Last-Modified 拼进指纹，结果不同镜像的响应头天然不同
-   * （代理是否透传、CDN 回源时刻不同），换源必然触发「丢弃全部分块」，
-   * 进度条却停在 99% 不动 —— 这是用户反复遇到的卡死根因。
-   * 同一个 Fixed-version 资产被覆盖发布时体积几乎不可能完全相同，
-   * 用总长度足以防止拼接跨版本分块；真正的完整性由分块长度与最终总长校验保证。
+   * 资产版本标识：**只使用整包总长度**。
+   * 不同镜像的 ETag / Last-Modified 天然不同，不能当指纹，否则换源即清空分块。
    */
   const fingerprintPath = `${chunkDir}/fingerprint.meta`;
 
@@ -627,10 +769,6 @@ async function downloadWithRange(
     }
   };
 
-  /**
-   * 解析落盘的版本标识：新格式是纯数字（总长度）；
-   * 旧版本写的是 `etag|lastModified|size`，取最后一段的长度用于兼容续传。
-   */
   const storedSizeOf = (text: string): number => {
     const trimmed = String(text ?? "").trim();
     if (!trimmed) return 0;
@@ -639,68 +777,13 @@ async function downloadWithRange(
     return Number.isFinite(last) && last > 0 ? last : 0;
   };
 
-  // 先并发探测全部候选源，按延迟从快到慢排序
-  const ranked = await rankUrlsByLatency(blob, urls, signal);
-  if (signal?.aborted) throw new Error("已取消");
-
-  // 分类：可用（支持 Range + 体积相符）/ 仅支持整包 / 探测失败
-  const usable: { url: string; probe: ProbeInfo }[] = [];
-  const wholeOnly: string[] = [];
-  for (const item of ranked) {
-    if (!item.probe) {
-      // 探测阶段已失败（403 / 404 / DNS / HTML / 超时）：直接记录原因，不再串行重试
-      failures.push(
-        classifyUpdateFailure(new Error(item.probeError || "源不可用"), "download")
-      );
-      continue;
-    }
-    if (!item.probe.rangeSupported) {
-      wholeOnly.push(item.url);
-      continue;
-    }
-    if (total > 0 && item.probe.total > 0 && Math.abs(item.probe.total - total) > 1024) {
-      failures.push(
-        classifyUpdateFailure(
-          new Error(`安装包大小不一致（期望 ${total} 实得 ${item.probe.total}）`),
-          "download"
-        )
-      );
-      continue;
-    }
-    if (!total && item.probe.total > 0) total = item.probe.total;
-    usable.push({ url: item.url, probe: item.probe });
-  }
-
-  // 没有任何支持 Range 的可用源：尝试不支持 Range 的源整包下载；否则直接报错
-  if (usable.length === 0) {
-    if (wholeOnly.length > 0) {
-      return await downloadWholeFromSources(
-        blob,
-        wholeOnly,
-        targetPath,
-        total,
-        minBytesFor,
-        onProgress,
-        signal,
-        failures
-      );
-    }
-    throw buildFailureError(failures);
-  }
-
-  if (!total) throw buildFailureError(failures, "无法获取安装包大小");
-
-  const chunkCount = Math.ceil(total / CHUNK);
   let done = await measureDone();
-
-  // 已有分块时，确认是否属于同一资产（按总长度判断），不一致才丢弃
   if (done > 0) {
     const storedRaw = await readStoredFingerprint();
     const storedSize = storedSizeOf(storedRaw);
     if (storedSize > 0 && storedSize !== total) {
-      logger.warn(
-        `[Download] 资产总长变化（${storedSize} → ${total}），丢弃旧分块重新下载`
-      );
+      logger.warn(`[Download] 资产总长变化（${storedSize} → ${total}），丢弃旧分块重新下载`);
+      recordDiagnostic("download", `资产总长变化（${storedSize} → ${total}），丢弃旧分块`, "warn");
       await blob.fs.unlink(chunkDir).catch(() => undefined);
       await blob.fs.mkdir(chunkDir).catch(() => undefined);
       await writeStoredFingerprint(String(total));
@@ -713,22 +796,30 @@ async function downloadWithRange(
     done = 0;
   }
 
-  onProgress?.({
-    percent: Math.min(99, Math.floor((done / total) * 100)),
-    receivedBytes: done,
-    totalBytes: total,
-    sourceHost: hostOf(usable[0].url),
-  });
-
-  const fetcher = createRangeFetcher(
-    blob,
-    usable.map((item) => item.url),
-    signal
-  );
-
-  let nextChunkIndex = 0;
+  const chunkCount = Math.ceil(total / CHUNK);
+  const initialDone = done;
   let doneBytes = done;
-  const workerCount = Math.max(1, Math.min(DOWNLOAD_CONCURRENCY, chunkCount));
+  const startedAt = Date.now();
+
+  const emitProgress = (host: string, percentCap = 99): void => {
+    const elapsed = Math.max(0.2, (Date.now() - startedAt) / 1000);
+    const speedBps = Math.max(0, Math.round((doneBytes - initialDone) / elapsed));
+    const remaining = Math.max(0, total - doneBytes);
+    onProgress?.({
+      percent: percentCap === 100 ? 100 : Math.min(99, Math.floor((doneBytes / total) * 100)),
+      receivedBytes: doneBytes,
+      totalBytes: total,
+      sourceHost: host || hostOf(urls[0] ?? ""),
+      speedBps,
+      etaSeconds: speedBps > 0 ? remaining / speedBps : 0,
+    });
+  };
+
+  emitProgress(hostOf(urls[0] ?? ""));
+
+  const pool = createSourcePool({ blob, urls, signal, concurrency, timeoutFor });
+  let nextChunkIndex = 0;
+  let firstError: unknown = null;
 
   const downloadChunk = async (index: number): Promise<void> => {
     const start = index * CHUNK;
@@ -736,140 +827,166 @@ async function downloadWithRange(
     const chunkPath = `${chunkDir}/${String(index).padStart(6, "0")}.part`;
     const expectedChunk = end - start + 1;
 
-    // 该块已完整存在 → 跳过（这就是断点续传的核心）
     if (await blob.fs.exists(chunkPath)) {
       const st = await blob.fs.stat(chunkPath);
       if (Number(st?.size ?? 0) === expectedChunk) return;
-      // 存在但不完整 → 删掉重下这一块
       await blob.fs.unlink(chunkPath).catch(() => undefined);
     }
 
-    await fetcher.fetchChunk(
-      start,
-      end,
-      chunkPath,
-      expectedChunk,
-      `分块 ${index + 1}/${chunkCount}`
-    );
-
+    const res = await pool.fetchRange(start, end, chunkPath, expectedChunk, `分块 ${index + 1}/${chunkCount}`);
     doneBytes += expectedChunk;
-    onProgress?.({
-      // 留 1% 给最后的拼接与校验，避免停在 100% 却还在写盘
-      percent: Math.min(99, Math.floor((doneBytes / total) * 100)),
-      receivedBytes: doneBytes,
-      totalBytes: total,
-      sourceHost: hostOf(fetcher.getUsedUrl() || usable[0].url),
-    });
+    emitProgress(res.host);
   };
 
   const worker = async (): Promise<void> => {
     while (true) {
-      if (signal?.aborted) throw new Error("已取消");
+      if (pool.isAborted() || signal?.aborted || firstError) return;
       const index = nextChunkIndex;
       nextChunkIndex += 1;
       if (index >= chunkCount) return;
-      await downloadChunk(index);
+      try {
+        await downloadChunk(index);
+      } catch (error) {
+        if (!firstError) firstError = error;
+        pool.abort();
+        return;
+      }
     }
   };
 
-  const settled = await Promise.allSettled(
-    Array.from({ length: workerCount }, () => worker())
-  );
-  const failedWorker = settled.find(
-    (item): item is PromiseRejectedResult => item.status === "rejected"
-  );
-  if (failedWorker) {
-    failures.push(...fetcher.getFailures());
-    throw buildFailureError(failures, String(failedWorker.reason ?? "下载失败"));
+  await Promise.all(Array.from({ length: Math.max(1, Math.min(concurrency, chunkCount)) }, () => worker()));
+
+  if (signal?.aborted) throw new Error("已取消");
+  if (firstError) {
+    const err = firstError as any;
+    if (Array.isArray(err?.failures)) throw firstError;
+    throw buildFailureError(
+      [...pool.getFailures(), classifyUpdateFailure(firstError, "download")],
+      String(err?.message ?? firstError ?? "下载失败")
+    );
   }
 
-  // 全部分块就绪：按顺序拼接到目标文件
-  if (await blob.fs.exists(targetPath)) {
-    await blob.fs.unlink(targetPath).catch(() => undefined);
-  }
   const chunks: string[] = ((await blob.fs.ls(chunkDir)) || [])
     .filter((n: string) => n.endsWith(".part"))
     .sort();
   if (chunks.length !== chunkCount) {
     throw new Error(`分块数量不足（期望 ${chunkCount} 实得 ${chunks.length}）`);
   }
-  for (const name of chunks) {
-    await blob.fs.appendFile(targetPath, `${chunkDir}/${name}`, "uri");
-  }
 
-  const finalStat = await blob.fs.stat(targetPath);
-  const finalSize = Number(finalStat?.size ?? 0);
-  if (finalSize < minBytesFor(total)) {
-    throw new Error("下载文件不完整（体积过小）");
-  }
-  if (total && Math.abs(finalSize - total) > 1024) {
-    throw new Error(`下载文件不完整（期望 ${total} 实得 ${finalSize}）`);
-  }
+  recordDiagnostic("verify", `分块下载完成，开始拼装并校验（${chunkCount} 块 / ${total} 字节）`);
+  const finalSize = await assembleAndVerify(blob, {
+    parts: chunks.map((name: string) => `${chunkDir}/${name}`),
+    targetPath,
+    total,
+    minBytes: minBytesFor(total),
+    expectedSha256,
+    strictSize: false,
+  });
 
-  // 清掉分块目录，释放空间
   await blob.fs.unlink(chunkDir).catch(() => undefined);
 
-  const usedUrl = fetcher.getUsedUrl() || usable[0].url;
+  const usedUrl = pool.getUsedUrl() || urls[0] || "";
   onProgress?.({
     percent: 100,
     receivedBytes: finalSize,
     totalBytes: finalSize,
     sourceHost: hostOf(usedUrl),
   });
-
   logger.info(`[Download] 完成 ${finalSize} 字节，来源 ${hostOf(usedUrl)}`);
+  recordDiagnostic("download", `整包下载完成 ${finalSize} 字节，来源 ${hostOf(usedUrl)}`);
   return { uri: toFileUri(targetPath), bytes: finalSize, usedUrl };
 }
 
-/** 不支持 Range 的源：只能整包下载（极少见，保留兜底） */
+/**
+ * 整包下载兜底：用于「源不支持 Range」或「不知道期望体积」的场景。
+ *
+ * 用 blob-util 的 `.progress()` 回调给出真实进度（旧实现整包兜底时进度是静止的），
+ * 超时 10 分钟；同样先写临时文件、校验体积与 SHA-256 后再原子替换。
+ */
 async function downloadWholeFromSources(
   blob: any,
   urls: string[],
   targetPath: string,
   total: number,
-  minBytesFor: (totalBytes: number) => number,
+  expectedSha256: string,
   onProgress: DownloadOptions["onProgress"],
-  signal: DownloadOptions["signal"],
-  failures: UpdateFailure[]
+  signal: DownloadOptions["signal"]
 ): Promise<DownloadResult> {
+  const failures: UpdateFailure[] = [];
+  const assemblingPath = `${targetPath}.assembling`;
+
   for (const url of urls) {
     if (signal?.aborted) throw new Error("已取消");
     try {
-      logger.info(`[Download] ${hostOf(url)} 不支持 Range，改为整包下载`);
-      const res = await blob.config({ timeout: CHUNK_TIMEOUT_MS * 4 }).fetch("GET", url, {});
+      logger.info(`[Download] ${hostOf(url)} 改为整包下载`);
+      recordDiagnostic("download", `${hostOf(url)} 不支持分块，尝试整包下载`);
+      const req = blob.config({ timeout: 10 * 60 * 1000 }).fetch("GET", url, {});
+      if (typeof req?.progress === "function") {
+        req.progress((received: any, totalBytes: any) => {
+          const receivedNum = Number(received) || 0;
+          const totalNum = Number(totalBytes) || total || 0;
+          if (totalNum > 0) {
+            onProgress?.({
+              percent: Math.min(99, Math.floor((receivedNum / totalNum) * 100)),
+              receivedBytes: receivedNum,
+              totalBytes: totalNum,
+              sourceHost: hostOf(url),
+            });
+          }
+        });
+      }
+      const res = await req;
       const info: any = res.info();
       const status = Number(info?.status ?? 0);
-      if (status < 200 || status >= 300) throw new Error(`HTTP ${status}`);
-      const filePath = res.path();
-      if (await blob.fs.exists(targetPath)) {
-        await blob.fs.unlink(targetPath).catch(() => undefined);
+      if (status < 200 || status >= 300) {
+        flushQuietly(res);
+        throw new Error(`HTTP ${status}`);
       }
-      await blob.fs.cp(filePath, targetPath);
+      const contentType = headerOf(info?.headers ?? {}, "content-type").toLowerCase();
+      if (contentType.includes("text/html")) {
+        flushQuietly(res);
+        throw new Error("镜像返回 HTML，不是安装包（invalid content）");
+      }
+      const tmpPath = res.path();
+      if (await blob.fs.exists(assemblingPath)) {
+        await blob.fs.unlink(assemblingPath).catch(() => undefined);
+      }
+      await blob.fs.cp(tmpPath, assemblingPath);
       flushQuietly(res);
-      const st = await blob.fs.stat(targetPath);
+      const st = await blob.fs.stat(assemblingPath);
       const size = Number(st?.size ?? 0);
-      if (size < minBytesFor(total || size)) throw new Error("下载文件不完整（体积过小）");
+      if (size < MIN_ASSET_BYTES) throw new Error("下载文件不完整（体积过小）");
+      if (total > 0 && Math.abs(size - total) > 1024) {
+        throw new Error(`下载文件不完整（期望 ${total} 实得 ${size}）`);
+      }
+      await verifyFileSha256(blob, assemblingPath, expectedSha256);
+      await replaceFileAtomically(blob, assemblingPath, targetPath);
       onProgress?.({ percent: 100, receivedBytes: size, totalBytes: size, sourceHost: hostOf(url) });
+      logger.info(`[Download] 整包下载完成 ${size} 字节，来源 ${hostOf(url)}`);
+      recordDiagnostic("download", `整包下载完成 ${size} 字节，来源 ${hostOf(url)}`);
       return { uri: toFileUri(targetPath), bytes: size, usedUrl: url };
     } catch (error) {
+      await blob.fs.unlink(assemblingPath).catch(() => undefined);
+      const msg = String((error as any)?.message ?? error ?? "");
+      if (signal?.aborted || /已取消/.test(msg)) throw new Error("已取消");
+      if ((error as any)?.verifyFailed) throw error;
       failures.push(classifyUpdateFailure(error, "download"));
-      logger.warn(`[Download] 整包下载源 ${hostOf(url)} 失败：${String(error)}`);
+      logger.warn(`[Download] 整包下载源 ${hostOf(url)} 失败：${msg}`);
     }
   }
   throw buildFailureError(failures, "下载失败");
 }
 
+// ── 增量下载 ────────────────────────────────────────────────────────────────
+
 /**
- * 增量下载（v2.8.1）：基于内容定义分块清单，只下载并替换变化的分块。
+ * 增量下载（v3）：基于内容定义分块清单，只下载并替换变化的分块。
  *
- * 步骤：
- *   1) 用 `planDeltaUpdate` 对比新清单与基包清单：摘要 + 长度一致的块标记为本地复用；
- *   2) 并行处理每个分块：
- *      - 复用块：用 `blob.fs.slice` 从本地基包截取对应字节；
- *      - 变化块：按 Range 只下载新安装包对应区间（分块级换源）；
- *   3) 按顺序拼接所有分块，校验最终长度必须**严格等于**清单长度；
- *   4) 清理临时目录并返回统计（复用/下载字节数，供界面展示节省的流量）。
- *
+ * 与整包下载共用同一套源调度池、校验与原子落盘：
+ *   1) `planDeltaUpdate` 对比新旧清单：摘要 + 长度一致的块标记为本地复用；
+ *   2) 复用块用 `blob.fs.slice` 从本地基包截取，变化块按 Range 下载；
+ *   3) 拼装到临时文件，严格校验总长度与清单 SHA-256 后原子替换；
+ *   4) 清理临时目录并返回统计（复用/下载字节数）。
  * 任意环节失败都会抛出错误，由 `updateService` 自动退回整包下载。
  */
 export async function downloadDeltaAsset(
@@ -879,11 +996,13 @@ export async function downloadDeltaAsset(
   const blob = await getBlobUtil();
   if (!blob) throw new Error("当前环境不支持增量分块下载");
 
+  await ensureSourceHealthLoaded().catch(() => undefined);
+
   const targetPath = toFsPath(options.targetUri);
   const workDir = `${targetPath}.delta`;
   const chunks = manifest.chunks;
   const total = manifest.size;
-  const concurrency = Math.max(1, options.concurrency ?? DOWNLOAD_CONCURRENCY);
+  const concurrency = Math.max(1, Math.min(options.concurrency ?? DOWNLOAD_CONCURRENCY, 12));
 
   // 校验基包：文件必须存在且大小与基包清单一致，否则不能信任其分块内容
   let baseInfo: { path: string; manifest: DeltaManifest } | null = null;
@@ -948,55 +1067,44 @@ export async function downloadDeltaAsset(
     tasks.push({ index: i, chunk, baseIndex });
   }
 
-  onProgress?.({
-    percent: Math.min(99, Math.floor((doneBytes / total) * 100)),
-    receivedBytes: doneBytes,
-    totalBytes: total,
-    sourceHost: baseInfo ? "本地缓存" : hostOf(urls[0] ?? ""),
-  });
-
-  // 网络源按需初始化：若所有分块都能本地复用，连探测请求都不用发
-  let fetcherPromise: Promise<RangeFetcher | null> | null = null;
-  let probeFailures: UpdateFailure[] = [];
-  const ensureFetcher = async (): Promise<RangeFetcher | null> => {
-    if (!fetcherPromise) {
-      fetcherPromise = (async () => {
-        if (!urls.length) return null;
-        const ranked = await rankUrlsByLatency(blob, urls, signal);
-        if (signal?.aborted) throw new Error("已取消");
-        const usable: string[] = [];
-        for (const item of ranked) {
-          if (!item.probe) {
-            probeFailures.push(
-              classifyUpdateFailure(new Error(item.probeError || "源不可用"), "download")
-            );
-            continue;
-          }
-          if (!item.probe.rangeSupported) {
-            probeFailures.push(
-              classifyUpdateFailure(new Error("源不支持 Range（无法增量下载）"), "download")
-            );
-            continue;
-          }
-          if (item.probe.total > 0 && Math.abs(item.probe.total - total) > 1024) {
-            probeFailures.push(
-              classifyUpdateFailure(
-                new Error(`安装包大小与清单不一致（清单 ${total} 源 ${item.probe.total}）`),
-                "download"
-              )
-            );
-            continue;
-          }
-          usable.push(item.url);
-        }
-        if (!usable.length) return null;
-        return createRangeFetcher(blob, usable, signal);
-      })();
-    }
-    return fetcherPromise;
+  const initialDone = doneBytes;
+  const startedAt = Date.now();
+  const emitProgress = (host: string): void => {
+    const elapsed = Math.max(0.2, (Date.now() - startedAt) / 1000);
+    const networkBytes = Math.max(0, doneBytes - initialDone);
+    const speedBps = networkBytes > 0 ? Math.max(0, Math.round(networkBytes / elapsed)) : 0;
+    const remaining = Math.max(0, total - doneBytes);
+    onProgress?.({
+      percent: Math.min(99, Math.floor((doneBytes / total) * 100)),
+      receivedBytes: doneBytes,
+      totalBytes: total,
+      sourceHost: host,
+      speedBps,
+      etaSeconds: speedBps > 0 ? remaining / speedBps : 0,
+    });
   };
 
-  const finishTask = (chunk: DeltaManifest["chunks"][number], reused: boolean, host: string) => {
+  emitProgress(baseInfo ? "本地缓存" : hostOf(urls[0] ?? ""));
+
+  // 网络池按需初始化：若所有分块都能本地复用，连一个网络请求都不用发
+  let pool: SourcePool | null = null;
+  const ensurePool = (): SourcePool | null => {
+    if (pool) return pool;
+    if (!urls.length) return null;
+    pool = createSourcePool({
+      blob,
+      urls,
+      signal,
+      concurrency,
+      timeoutFor: (bytes, speedBps) =>
+        options.chunkTimeoutMs && options.chunkTimeoutMs > 0
+          ? options.chunkTimeoutMs
+          : chunkTimeoutFor(bytes, speedBps),
+    });
+    return pool;
+  };
+
+  const finishTask = (chunk: DeltaManifest["chunks"][number], reused: boolean, host: string): void => {
     doneBytes += chunk.l;
     if (reused) {
       reusedChunks += 1;
@@ -1005,15 +1113,12 @@ export async function downloadDeltaAsset(
       downloadedChunks += 1;
       downloadedBytes += chunk.l;
     }
-    onProgress?.({
-      percent: Math.min(99, Math.floor((doneBytes / total) * 100)),
-      receivedBytes: doneBytes,
-      totalBytes: total,
-      sourceHost: host,
-    });
+    emitProgress(host);
   };
 
   let nextTaskIndex = 0;
+  let firstError: unknown = null;
+
   const runTask = async (task: DeltaTask): Promise<void> => {
     const { index, chunk } = task;
     const partPath = `${workDir}/${String(index).padStart(6, "0")}.part`;
@@ -1039,73 +1144,78 @@ export async function downloadDeltaAsset(
     }
 
     // 2) 变化分块：按 Range 下载新安装包对应区间
-    const fetcher = await ensureFetcher();
-    if (!fetcher) {
-      const err = buildFailureError(probeFailures, "没有可用于增量下载的源");
-      throw err;
+    const activePool = ensurePool();
+    if (!activePool) {
+      throw buildFailureError([], "没有可用于增量下载的源");
     }
-    const usedUrl = await fetcher.fetchChunk(
+    const res = await activePool.fetchRange(
       chunk.o,
       chunk.o + chunk.l - 1,
       partPath,
       chunk.l,
       label
     );
-    finishTask(chunk, false, hostOf(usedUrl));
+    finishTask(chunk, false, res.host);
   };
 
   const worker = async (): Promise<void> => {
     while (true) {
-      if (signal?.aborted) throw new Error("已取消");
+      if (signal?.aborted || firstError) return;
+      if (pool?.isAborted()) return;
       const taskIndex = nextTaskIndex;
       nextTaskIndex += 1;
       if (taskIndex >= tasks.length) return;
-      await runTask(tasks[taskIndex]);
+      try {
+        await runTask(tasks[taskIndex]);
+      } catch (error) {
+        if (!firstError) firstError = error;
+        pool?.abort();
+        return;
+      }
     }
   };
 
-  const settled = await Promise.allSettled(
-    Array.from({ length: Math.max(1, Math.min(concurrency, tasks.length)) }, () => worker())
-  );
-  const failed = settled.find(
-    (item): item is PromiseRejectedResult => item.status === "rejected"
-  );
-  if (failed) {
-    // 失败时保留 workDir 中的已完成分块，供下次重试继续
-    const reason: any = failed.reason;
-    if (Array.isArray(reason?.failures)) {
-      throw reason;
-    }
-    const error = buildFailureError(
-      [...probeFailures, ...(reason ? [classifyUpdateFailure(reason, "download")] : [])],
-      String(reason?.message ?? reason ?? "增量下载失败")
+  if (tasks.length > 0) {
+    await Promise.all(
+      Array.from({ length: Math.max(1, Math.min(concurrency, tasks.length)) }, () => worker())
     );
-    throw error;
   }
 
-  // 3) 校验分块数量并按顺序拼接
+  if (signal?.aborted) throw new Error("已取消");
+  if (firstError) {
+    const reason: any = firstError;
+    if (Array.isArray(reason?.failures)) throw reason;
+    throw buildFailureError(
+      [...((pool as SourcePool | null)?.getFailures() ?? []), classifyUpdateFailure(reason, "download")],
+      String(reason?.message ?? reason ?? "增量下载失败")
+    );
+  }
+
+  // 3) 校验分块数量，拼装到临时文件并严格校验长度与 SHA-256
   const existing: string[] = ((await blob.fs.ls(workDir)) || [])
     .filter((n: string) => n.endsWith(".part"))
     .sort();
   if (existing.length !== chunks.length) {
     throw new Error(`增量分块数量不足（期望 ${chunks.length} 实得 ${existing.length}）`);
   }
-  if (await blob.fs.exists(targetPath)) {
-    await blob.fs.unlink(targetPath).catch(() => undefined);
-  }
+  const parts: string[] = [];
   for (let i = 0; i < chunks.length; i += 1) {
     const name = `${String(i).padStart(6, "0")}.part`;
     if (!existing.includes(name)) {
       throw new Error(`增量分块缺失（第 ${i + 1} 块）`);
     }
-    await blob.fs.appendFile(targetPath, `${workDir}/${name}`, "uri");
+    parts.push(`${workDir}/${name}`);
   }
 
-  const finalStat = await blob.fs.stat(targetPath);
-  const finalSize = Number(finalStat?.size ?? 0);
-  if (finalSize !== total) {
-    throw new Error(`增量拼装校验失败（期望 ${total} 实得 ${finalSize}）`);
-  }
+  recordDiagnostic("verify", `增量分块就绪（复用 ${reusedChunks}/${chunks.length} 块），开始拼装校验`);
+  const finalSize = await assembleAndVerify(blob, {
+    parts,
+    targetPath,
+    total,
+    minBytes: 0,
+    expectedSha256: manifest.sha256,
+    strictSize: true,
+  });
 
   // 4) 清理临时目录
   await blob.fs.unlink(workDir).catch(() => undefined);
@@ -1129,6 +1239,10 @@ export async function downloadDeltaAsset(
   logger.info(
     `[Delta] 完成 ${finalSize} 字节：复用 ${reusedChunks}/${chunks.length} 块（${reusedBytes} 字节），下载 ${downloadedBytes} 字节`
   );
+  recordDiagnostic(
+    "download",
+    `增量更新完成：复用 ${reusedChunks}/${chunks.length} 块，下载 ${downloadedBytes} 字节`
+  );
 
   return {
     uri: toFileUri(targetPath),
@@ -1138,12 +1252,20 @@ export async function downloadDeltaAsset(
   };
 }
 
+// ── 对外入口 ────────────────────────────────────────────────────────────────
+
 /**
- * 对外统一入口：优先用 Range 分块（可续传），环境不支持时退回 expo-file-system。
+ * 对外统一入口：原生环境走多源分块引擎（可续传、可聚合带宽、强校验）；
+ * 只有 blob-util 不可用（Web / 测试）时才退回 expo-file-system 单文件下载。
+ *
+ * 注意：原生环境下分块引擎失败时**不再**回退到单文件下载 —— 旧实现在这里
+ * 用没有超时的 `downloadAsync()` 重试全部源，弱网下会无限挂起。
  */
 export async function downloadAsset(options: DownloadOptions): Promise<DownloadResult> {
-  const { urls, targetUri, onProgress, expectedBytes, signal } = options;
+  const { urls, targetUri, onProgress, expectedBytes, expectedSha256 = "", signal } = options;
   if (!urls.length) throw new Error("没有可用的下载地址");
+
+  await ensureSourceHealthLoaded().catch(() => undefined);
 
   const result = await (async () => {
     const blob = await getBlobUtil();
@@ -1151,18 +1273,31 @@ export async function downloadAsset(options: DownloadOptions): Promise<DownloadR
       try {
         return await downloadWithRange(blob, options);
       } catch (error) {
-        // 分块方案在极端环境下（例如原生 fs 权限异常）可能整体失败，
-        // 这里再给一次「原始单文件下载」的机会，避免功能完全不可用。
-        logger.warn(`[Download] Range 分块失败，尝试单文件兜底：${String(error)}`);
-        try {
-          return await downloadSingleFile(urls, targetUri, onProgress, expectedBytes, signal);
-        } catch {
-          // 抛出信息更完整的那个（分块版带 failures 明细）
-          throw error;
+        const message = String((error as any)?.message ?? error ?? "");
+        if (signal?.aborted || /已取消/.test(message)) throw error;
+        if ((error as any)?.verifyFailed) throw error;
+        const failures: UpdateFailure[] = Array.isArray((error as any)?.failures)
+          ? (error as any).failures
+          : [];
+        // 所有源都不支持 Range（忽略 Range 返回 200）→ 整包下载兜底
+        const allIgnoreRange =
+          failures.length > 0 &&
+          failures.every((f) => /忽略.{0,8}range|返回 200|不支持.{0,6}range/i.test(`${f.raw} ${f.text1}`));
+        if (allIgnoreRange) {
+          return downloadWholeFromSources(
+            blob,
+            urls,
+            toFsPath(targetUri),
+            expectedBytes ?? 0,
+            expectedSha256,
+            onProgress,
+            signal
+          );
         }
+        throw error;
       }
     }
-    return downloadSingleFile(urls, targetUri, onProgress, expectedBytes, signal);
+    return downloadSingleFile(urls, targetUri, onProgress, expectedBytes, expectedSha256, signal);
   })();
 
   // 整包已经下好，清掉同目标可能残留的增量工作目录，避免占空间
@@ -1176,14 +1311,17 @@ export async function downloadAsset(options: DownloadOptions): Promise<DownloadR
 }
 
 /**
- * 单文件下载兜底：用 expo-file-system。
- * 这条路径没有真正的续传能力，仅用于 blob-util 不可用的环境（Web / 测试）。
+ * 单文件下载兜底：仅在 blob-util 不可用的环境（Web / 测试）使用。
+ *
+ * v3 修复：增加整体超时（旧实现 `downloadAsync()` 无超时可无限挂起），
+ * 并按期望体积精确校验（旧实现只查 ≥64KB，截断包会被当成功）。
  */
 async function downloadSingleFile(
   urls: string[],
   targetUri: string,
   onProgress?: (detail: DownloadProgressDetail) => void,
   expectedBytes = 0,
+  expectedSha256 = "",
   signal?: { aborted: boolean }
 ): Promise<DownloadResult> {
   const dirUri = FileSystem.documentDirectory;
@@ -1211,18 +1349,43 @@ async function downloadSingleFile(
           });
         }
       );
-      const result = await task.downloadAsync();
+      const timeoutMs = 10 * 60 * 1000;
+      const download = task.downloadAsync();
+      void download.catch(() => undefined);
+      const result: any = await Promise.race([
+        download,
+        new Promise((_, reject) =>
+          setTimeout(() => {
+            try {
+              task.cancelAsync?.();
+            } catch {
+              // ignore
+            }
+            reject(new Error("下载超时（单文件下载 10 分钟未完成）"));
+          }, timeoutMs)
+        ),
+      ]);
       const info = await FileSystem.getInfoAsync(result?.uri ?? targetUri);
       const size = Number((info as any)?.size ?? 0);
       if (!info.exists || size < MIN_ASSET_BYTES) {
         throw new Error("下载文件不完整（体积过小，可能是镜像错误页）");
       }
+      if (expectedBytes > 0 && Math.abs(size - expectedBytes) > 1024) {
+        throw new Error(`下载文件不完整（期望 ${expectedBytes} 实得 ${size}）`);
+      }
+      if (expectedSha256) {
+        // expo-file-system 没有哈希能力；仅当 blob-util 可用时才可能走到这里
+        const blob = await getBlobUtil();
+        if (blob) await verifyFileSha256(blob, toFsPath(result?.uri ?? targetUri), expectedSha256);
+      }
       onProgress?.({ percent: 100, receivedBytes: size, totalBytes: size, sourceHost: hostOf(url) });
       return { uri: result?.uri ?? targetUri, bytes: size, usedUrl: url };
     } catch (error) {
       lastError = error;
+      const msg = String((error as any)?.message ?? error ?? "");
+      if (signal?.aborted || /已取消/.test(msg)) throw new Error("已取消");
       failures.push(classifyUpdateFailure(error, "download"));
-      logger.warn(`[Download] 单文件下载失败 ${hostOf(url)}：${String(error)}`);
+      logger.warn(`[Download] 单文件下载失败 ${hostOf(url)}：${msg}`);
     }
   }
 
@@ -1238,6 +1401,7 @@ export async function cleanupPartial(targetUri: string): Promise<void> {
   if (blob) {
     await blob.fs.unlink(`${path}.chunks`).catch(() => undefined);
     await blob.fs.unlink(`${path}.delta`).catch(() => undefined);
+    await blob.fs.unlink(`${path}.assembling`).catch(() => undefined);
     await blob.fs.unlink(path).catch(() => undefined);
     return;
   }
@@ -1246,14 +1410,7 @@ export async function cleanupPartial(targetUri: string): Promise<void> {
 
 /**
  * 检查目标位置是否已有完整安装包，用于跳过重复下载。
- *
- * 体积校验必须**精确匹配**期望值，而不是「大于下限就算完整」：
- * Release 资产会被同版本覆盖，旧包与新包体积往往只差几百 KB。
- * 旧实现只要体积达标就直接复用，加上文件名只含版本号，就会把上一轮的
- * 旧 APK 当成新包装回去 —— 表现为「更新成功但界面没变」。
- *
- * 文件名带上 buildId 是第一道隔离，这里按期望体积精确校验是第二道，
- * 两者 together 才能杜绝跨构建复用。expectedBytes 为 0（未知）时退回下限判断。
+ * 体积校验必须精确匹配期望值；调用方在提供 SHA-256 时还应再校验一次哈希。
  */
 export async function findExistingAsset(
   targetUri: string,
@@ -1265,7 +1422,6 @@ export async function findExistingAsset(
     const size = Number((info as any)?.size ?? 0);
     if (!info.exists || size < minBytes) return 0;
     if (expectedBytes > 0) {
-      // 允许极小误差（文件系统块对齐），但不接受「随便一个够大的旧包」
       if (Math.abs(size - expectedBytes) > 1024) return 0;
     }
     return size;

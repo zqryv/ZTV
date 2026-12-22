@@ -39,6 +39,7 @@ export default function UpdateScreen() {
     currentBuildId,
     remoteBuildId,
     remoteBuiltAt,
+    diagnostics,
   } = useUpdateStore();
 
   useSafeTVEventHandler(useCallback((event: any) => {
@@ -68,6 +69,17 @@ export default function UpdateScreen() {
         {!!remoteBuiltAt && <ThemedText style={styles.buildRow}>{`远端构建时间：${remoteBuiltAt}`}</ThemedText>}
         {isLatestVersion && !!remoteVersion && <ThemedText style={styles.ok}>已是最新版本</ThemedText>}
         {!!error && <ThemedText style={styles.error}>{error}</ThemedText>}
+
+        {diagnostics.length > 0 && (
+          <View style={styles.diagBox}>
+            <ThemedText style={styles.diagTitle}>最近诊断（更新失败时截图反馈可帮助定位）</ThemedText>
+            {diagnostics.slice(-8).map((line, index) => (
+              <ThemedText key={`${index}-${line}`} style={styles.diagLine} numberOfLines={2}>
+                {line}
+              </ThemedText>
+            ))}
+          </View>
+        )}
 
         <View style={styles.actions}>
           <FocusablePressable
@@ -124,6 +136,15 @@ const styles = StyleSheet.create({
   buildRow: { fontSize: 12, color: Colors.text.tertiary },
   ok: { fontSize: 14, color: Colors.brand.accent },
   error: { fontSize: 14, color: "#ff6b6b" },
+  diagBox: {
+    backgroundColor: "rgba(255,255,255,0.03)",
+    borderRadius: 8,
+    padding: 10,
+    gap: 3,
+    marginTop: 4,
+  },
+  diagTitle: { fontSize: 12, color: Colors.text.tertiary, fontWeight: "600" },
+  diagLine: { fontSize: 11, color: Colors.text.disabled, lineHeight: 16 },
   actions: { flexDirection: "row", flexWrap: "wrap", gap: 10, marginTop: 8 },
   button: {
     minHeight: 44,

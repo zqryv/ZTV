@@ -367,6 +367,13 @@ jobs:
         # 随 Release 资产一起发布；客户端版本号一致时只下载变化的分块。
         run: node scripts/writeDeltaManifests.js artifacts artifacts
 
+      - name: Generate update manifest
+        # v2.8.1 更新引擎 v3：把版本号、构建指纹、各平台安装包的体积 / SHA-256
+        # 与增量清单引用汇总成一份 update-manifest.json，随 Release 资产发布。
+        # 客户端检查更新只需一次请求；Pages 构建阶段也会把它与 APK 一起镜像到
+        # 站点（update-manifest.json + downloads/），作为国内首选下载源。
+        run: node scripts/writeUpdateManifest.js artifacts artifacts
+
       - name: Create Release
         # tag_name 固定用 v{版本号}：即使本次由 v2.6.0-3 之类的序号 tag 触发，
         # 产物也统一发布/覆盖到 v2.6.0 这个 Release 上，客户端下载地址因此保持稳定。
@@ -417,10 +424,11 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Trigger Pages redeploy (publish delta manifests)
-        # Pages 站点是客户端获取增量清单的首选入口（国内可达、无 403/404）。
+      - name: Trigger Pages redeploy (publish delta manifests & update manifest)
+        # Pages 站点是客户端获取增量清单与统一更新清单的首选入口（国内可达、无 403/404），
+        # 也会把最新 APK 校验后镜像到 downloads/ 作为首选下载源。
         # 推送触发的 Pages 部署早于本工作流完成，因此这里再显式触发一次，
-        # 让站点把刚生成的 deltas/*.delta.json 一起发布出去。
+        # 让站点把刚生成的 deltas/*.delta.json、update-manifest.json 与 downloads/ 一起发布出去。
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |

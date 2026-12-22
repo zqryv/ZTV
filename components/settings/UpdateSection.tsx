@@ -30,6 +30,7 @@ import { TARGET_LABELS, UPDATE_CONFIG } from "@/constants/UpdateConfig";
 import { Colors } from "@/constants/Colors";
 import { useCompactLayout, CompactMetrics } from "@/utils/DesignTokens";
 import { useResponsiveLayout } from "@/hooks/useResponsiveLayout";
+import { formatEta, formatSpeed } from "@/services/updateDiagnostics";
 import { formatUpdateTime, describeCheckResult, describeAutoCheck } from "./updateFormat";
 
 export function UpdateSection() {
@@ -43,6 +44,11 @@ export function UpdateSection() {
     downloading,
     checking,
     downloadProgress,
+    downloadSpeedBps,
+    downloadEtaSeconds,
+    downloadSourceHost,
+    downloadStage,
+    diagnostics,
     checkForUpdate,
     startDownload,
     cancelDownload,
@@ -160,12 +166,41 @@ export function UpdateSection() {
       {downloading && (
         <View style={dyn.progressBox}>
           <View style={dyn.progressHead}>
-            <ThemedText style={dyn.progressLabel}>正在下载安装包</ThemedText>
+            <ThemedText style={dyn.progressLabel}>
+              {downloadStage === "preparing"
+                ? "正在选择下载线路…"
+                : downloadStage === "verifying"
+                  ? "正在校验安装包…"
+                  : "正在多源并行下载安装包"}
+            </ThemedText>
             <ThemedText style={dyn.progressValue}>{`${downloadProgress}%`}</ThemedText>
           </View>
           <View style={dyn.progressTrack}>
             <View style={[dyn.progressFill, { width: `${Math.max(2, downloadProgress)}%` }]} />
           </View>
+          {(downloadSpeedBps > 0 || downloadEtaSeconds > 0 || !!downloadSourceHost) && (
+            <ThemedText style={dyn.progressMeta}>
+              {[
+                downloadSpeedBps > 0 ? formatSpeed(downloadSpeedBps) : "",
+                downloadEtaSeconds > 0 ? `剩余约 ${formatEta(downloadEtaSeconds)}` : "",
+                downloadSourceHost ? `源 ${downloadSourceHost}` : "",
+              ]
+                .filter(Boolean)
+                .join(" · ")}
+            </ThemedText>
+          )}
+        </View>
+      )}
+
+      {/* 诊断日志：失败时展示最近几条，便于用户反馈与定位 */}
+      {!!error && diagnostics.length > 0 && !downloading && (
+        <View style={dyn.diagBox}>
+          <ThemedText style={dyn.diagTitle}>最近诊断</ThemedText>
+          {diagnostics.slice(-4).map((line, index) => (
+            <ThemedText key={`${index}-${line}`} style={dyn.diagLine} numberOfLines={2}>
+              {line}
+            </ThemedText>
+          ))}
         </View>
       )}
 
@@ -371,6 +406,15 @@ const createStyles = (m: CompactMetrics, isMobile: boolean) => {
       overflow: "hidden",
     },
     progressFill: { height: "100%", borderRadius: 3, backgroundColor: Colors.brand.accent },
+    progressMeta: { fontSize: m.caption, color: Colors.text.tertiary },
+    diagBox: {
+      backgroundColor: "rgba(255,255,255,0.03)",
+      borderRadius: m.radiusSm,
+      padding: 10,
+      gap: 3,
+    },
+    diagTitle: { fontSize: m.caption, color: Colors.text.tertiary, fontWeight: "600" },
+    diagLine: { fontSize: Math.max(10, m.caption - 1), color: Colors.text.disabled, lineHeight: m.caption * 1.5 },
 
     // 操作按钮
     actions: {

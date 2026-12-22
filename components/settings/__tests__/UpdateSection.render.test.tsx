@@ -20,6 +20,23 @@ jest.mock("react-native-toast-message", () => ({ show: jest.fn() }));
 jest.mock("expo-file-system", () => ({ documentDirectory: null }));
 jest.mock("expo-intent-launcher", () => ({}));
 
+// 用轻量宿主组件替换 FocusablePressable：它内部的 TouchableOpacity 会启动
+// Animated 透明度动画，测试进程 teardown 后仍有定时器回调，导致 Jest 报
+// 「environment after it has been torn down」。本用例只关心面板内容与 props，
+// 焦点环行为由 FocusablePressable 自身覆盖。
+jest.mock("../../FocusablePressable", () => {
+  const ReactLib = require("react");
+  const { View } = require("react-native");
+  return {
+    FocusablePressable: ({ children, ...props }: any) =>
+      ReactLib.createElement(
+        View,
+        props,
+        typeof children === "function" ? children({ focused: false }) : children,
+      ),
+  };
+});
+
 jest.mock("@/constants/BuildInfo", () => ({
   LOCAL_BUILD_INFO: { buildId: "local1111", version: "2.8.1", builtAt: "" },
   getLocalBuildId: () => "local1111",
@@ -47,15 +64,24 @@ function collectText(node: any): string[] {
   return out;
 }
 
+const mountedTrees: any[] = [];
+
 function renderSection() {
   let tree: any;
   act(() => {
     tree = renderer.create(<UpdateSection />);
   });
+  mountedTrees.push(tree);
   return { tree, text: collectText(tree.toJSON()).join(" | ") };
 }
 
 describe("UpdateSection 真实渲染", () => {
+  afterEach(() => {
+    act(() => {
+      mountedTrees.splice(0).forEach((t) => t.unmount());
+    });
+  });
+
   beforeEach(() => {
     useUpdateStore.setState({
       currentVersion: "2.8.1",
@@ -112,6 +138,7 @@ describe("UpdateSection 真实渲染", () => {
     act(() => {
       tree = renderer.create(<UpdateSection />);
     });
+    mountedTrees.push(tree);
     const switches = tree.root.findAll(
       (node: any) =>
         node.props?.accessibilityRole === "switch" && typeof node.props?.onPress === "function",
@@ -157,16 +184,22 @@ describe("UpdateSection 真实渲染", () => {
     expect(text).not.toContain("立即更新");
   });
 
-  it("下载中显示进度并可取消", () => {
+  it("下载中显示进度、速度、来源并可取消", () => {
     useUpdateStore.setState({
       updateAvailable: true,
       remoteVersion: "2.9.0",
       downloading: true,
       downloadProgress: 42,
+      downloadStage: "downloading",
+      downloadSpeedBps: 320 * 1024,
+      downloadEtaSeconds: 65,
+      downloadSourceHost: "zqryv.github.io",
     });
     const { text } = renderSection();
-    expect(text).toContain("正在下载安装包");
+    expect(text).toContain("正在多源并行下载安装包");
     expect(text).toContain("42%");
+    expect(text).toContain("320 KB/s");
+    expect(text).toContain("zqryv.github.io");
     expect(text).toContain("取消下载");
   });
 

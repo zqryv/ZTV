@@ -2,7 +2,12 @@ import { create } from "zustand";
 import { AppState, AppStateStatus } from "react-native";
 import updateService from "../services/updateService";
 import { UPDATE_CONFIG, UpdateTarget } from "../constants/UpdateConfig";
-import type { DeltaDownloadStats } from "../services/updateDownloader";
+import type { DeltaDownloadStats, DownloadProgressDetail } from "../services/updateDownloader";
+import {
+  formatDiagnostics,
+  getDiagnostics,
+  loadDiagnostics,
+} from "../services/updateDiagnostics";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import Toast from "react-native-toast-message";
 import Logger from "@/utils/Logger";
@@ -39,6 +44,19 @@ interface UpdateState {
   notifiedBuildId: string | null;
   /** 安装包体积（字节），未知为 0 */
   assetSize: number;
+  /** 安装包 SHA-256（来自统一清单；未知为空串） */
+  assetSha256: string;
+  /** 下载实时速度（字节/秒）与预计剩余秒数（v3 进度展示） */
+  downloadSpeedBps: number;
+  downloadEtaSeconds: number;
+  /** 当前实际使用的下载源主机名 */
+  downloadSourceHost: string;
+  /** 下载阶段：idle / preparing / downloading / verifying / done */
+  downloadStage: string;
+  /** 最近若干条诊断日志（更新失败时展示，便于用户反馈） */
+  diagnostics: string[];
+  /** 是否存在可回滚的上一版本安装包 */
+  rollbackAvailable: boolean;
   /** 最近一次增量下载统计（v2.8.1）：复用/下载字节数，用于展示节省的流量 */
   deltaInfo: DeltaDownloadStats | null;
   /** 用户是否主动取消过本轮下载（用于区分「取消」与「失败」的文案） */
@@ -61,6 +79,10 @@ interface UpdateState {
   startDownload: () => Promise<void>;
   cancelDownload: () => void;
   installUpdate: () => Promise<void>;
+  /** 新包安装失败时重装上一版本（v3 回滚能力） */
+  rollbackUpdate: () => Promise<void>;
+  /** 刷新诊断日志快照（供界面展示） */
+  refreshDiagnostics: () => void;
   openReleasePage: () => Promise<void>;
   setShowUpdateModal: (show: boolean) => void;
   skipThisVersion: () => Promise<void>;
@@ -102,6 +124,13 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
   remoteBuiltAt: "",
   notifiedBuildId: null,
   assetSize: 0,
+  assetSha256: "",
+  downloadSpeedBps: 0,
+  downloadEtaSeconds: 0,
+  downloadSourceHost: "",
+  downloadStage: "idle",
+  diagnostics: [],
+  rollbackAvailable: false,
   deltaInfo: null,
   cancelled: false,
   initialized: false,
@@ -141,6 +170,7 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
         releasePageUrl: info.releasePageUrl,
         assetName: info.assetName,
         assetSize: info.assetSize,
+        assetSha256: info.assetSha256 ?? "",
         releaseNotes: info.releaseNotes,
         target: info.target,
         inAppInstall: info.inAppInstall,
@@ -150,6 +180,7 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
         lastKnownVersion: info.version,
         isLatestVersion: !updateAvailable,
         showUpdateModal: shouldShow,
+        diagnostics: formatDiagnostics(getDiagnostics(8)),
       });
 
       await AsyncStorage.setItem(STORAGE_KEYS.LAST_CHECK_TIME, now.toString());
@@ -188,6 +219,7 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
         lastKnownVersion: snapshot?.version ?? get().lastKnownVersion,
         remoteVersion: snapshot?.version ?? get().remoteVersion,
         releasePageUrl: snapshot?.releasePageUrl ?? get().releasePageUrl,
+        diagnostics: formatDiagnostics(getDiagnostics(8)),
       });
       if (!silent) {
         Toast.show({ type: "error", text1: "检查更新失败", text2: message });
@@ -207,6 +239,7 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
       remoteBuildId,
       target,
       assetSize,
+      assetSha256,
     } = get();
 
     // 不支持应用内安装的平台（iOS / macOS / Windows / 鸿蒙 NEXT）直接打开浏览器
@@ -226,9 +259,21 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
 
     let lastPercent = 0;
     try {
-      // 把资产体积交给下载器：分块数、进度百分比与完整性校验都依赖它
+      // 把资产体积与 SHA-256 交给下载器：分块数、进度、完整性校验都依赖它
       updateService.setExpectedAssetBytes(assetSize);
-      set({ downloading: true, cancelled: false, error: null, deltaInfo: null });
+      updateService.setExpectedAssetSha256?.(assetSha256);
+      set({
+        downloading: true,
+        cancelled: false,
+        error: null,
+        deltaInfo: null,
+        downloadProgress: 0,
+        downloadSpeedBps: 0,
+        downloadEtaSeconds: 0,
+        downloadSourceHost: "",
+        downloadStage: "preparing",
+      });
+      lastPercent = 0;
       /**
        * 本地文件名必须带构建指纹。同版本覆盖发布时，资产名与下载地址都不变；
        * 若文件名只含版本号，上一轮下载的旧 APK 会被当成「已完成」直接复用，
@@ -241,12 +286,18 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
       const path = await updateService.downloadRelease(
         downloadUrl,
         fileName,
-        (progress) => {
+        (progress, detail?: DownloadProgressDetail) => {
           // 进度只增不减：换源、重试、重算分块都可能让瞬时值回落，
           // 但用户看到的进度条绝不应该倒着走。
           const next = Math.max(lastPercent, Math.min(100, progress));
           lastPercent = next;
-          set({ downloadProgress: next });
+          set({
+            downloadProgress: next,
+            downloadSpeedBps: detail?.speedBps ?? 0,
+            downloadEtaSeconds: detail?.etaSeconds ?? 0,
+            downloadSourceHost: detail?.sourceHost ?? get().downloadSourceHost,
+            downloadStage: next >= 100 ? "verifying" : "downloading",
+          });
         },
         UPDATE_CONFIG.getDownloadCandidates(remoteVersion, target),
         // v2.8.1 增量更新上下文：版本号一致时只下载变化的分块
@@ -259,12 +310,18 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
       );
       const deltaStats =
         (updateService as any).getLastDeltaStats?.() ?? null;
+      const rollbackInfo = await updateService.getRollbackInfo?.().catch(() => null);
       set({
         downloadedPath: path,
         downloading: false,
         downloadProgress: 100,
         cancelled: false,
         deltaInfo: deltaStats,
+        downloadStage: "done",
+        downloadSpeedBps: 0,
+        downloadEtaSeconds: 0,
+        rollbackAvailable: !!rollbackInfo,
+        diagnostics: formatDiagnostics(getDiagnostics(8)),
       });
     } catch (error) {
       const message = error instanceof Error ? error.message : "下载失败";
@@ -272,7 +329,15 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
 
       if (wasCancelled) {
         // 用户主动取消不是错误：保留进度，按钮回到「继续下载」
-        set({ downloading: false, cancelled: true, error: null });
+        set({
+          downloading: false,
+          cancelled: true,
+          error: null,
+          downloadStage: "idle",
+          downloadSpeedBps: 0,
+          downloadEtaSeconds: 0,
+          diagnostics: formatDiagnostics(getDiagnostics(8)),
+        });
         return;
       }
 
@@ -285,11 +350,17 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
       const detail = Array.from(counts.entries())
         .map(([label, count]) => (count > 1 ? `${label}×${count}` : label))
         .join("，");
+      const rollbackInfo = await updateService.getRollbackInfo?.().catch(() => null);
       set({
         downloading: false,
         // 失败时也不清零：已下分块还在磁盘上，下次点击是续传
         cancelled: false,
         error: detail ? `${message}（${detail}）` : message,
+        downloadStage: "idle",
+        downloadSpeedBps: 0,
+        downloadEtaSeconds: 0,
+        rollbackAvailable: !!rollbackInfo,
+        diagnostics: formatDiagnostics(getDiagnostics(8)),
       });
       if (releasePageUrl) {
         logger.warn(`下载失败，可前往 Release 页面: ${releasePageUrl}`);
@@ -307,11 +378,18 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
    */
   cancelDownload: () => {
     updateService.cancelDownload();
-    set({ downloading: false, cancelled: true, error: null });
+    set({
+      downloading: false,
+      cancelled: true,
+      error: null,
+      downloadStage: "idle",
+      downloadSpeedBps: 0,
+      downloadEtaSeconds: 0,
+    });
   },
 
   installUpdate: async () => {
-    const { downloadedPath, inAppInstall } = get();
+    const { downloadedPath, inAppInstall, assetSha256 } = get();
     if (!downloadedPath) {
       set({ error: "安装文件不存在" });
       return;
@@ -321,13 +399,52 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
       return;
     }
     try {
-      await updateService.installApk(downloadedPath);
-      set({ showUpdateModal: false });
+      await updateService.installApk(downloadedPath, assetSha256 || undefined);
+      set({
+        showUpdateModal: false,
+        error: null,
+        downloadStage: "done",
+        diagnostics: formatDiagnostics(getDiagnostics(8)),
+      });
     } catch (error) {
       const message = error instanceof Error ? error.message : "安装失败";
-      set({ error: `${message}，可前往 Release 页面手动下载` });
+      const rollbackInfo = await updateService.getRollbackInfo?.().catch(() => null);
+      set({
+        error: `${message}，可前往 Release 页面手动下载`,
+        rollbackAvailable: !!rollbackInfo,
+        diagnostics: formatDiagnostics(getDiagnostics(8)),
+      });
       Toast.show({ type: "error", text1: "安装失败", text2: "请允许未知来源安装或使用浏览器下载" });
     }
+  },
+
+  /**
+   * 回滚到上一版本（v3）：新包无法安装或安装后异常时，用更新前保留的
+   * 已验证安装包重新覆盖安装（版本号 / versionCode 相同，系统允许）。
+   */
+  rollbackUpdate: async () => {
+    try {
+      await updateService.installRollback();
+      set({
+        showUpdateModal: false,
+        error: null,
+        downloading: false,
+        cancelled: false,
+        downloadStage: "idle",
+        diagnostics: formatDiagnostics(getDiagnostics(8)),
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "回滚失败";
+      set({
+        error: message,
+        diagnostics: formatDiagnostics(getDiagnostics(8)),
+      });
+      Toast.show({ type: "error", text1: "回滚失败", text2: message });
+    }
+  },
+
+  refreshDiagnostics: () => {
+    set({ diagnostics: formatDiagnostics(getDiagnostics(8)) });
   },
 
   openReleasePage: async () => {
@@ -395,6 +512,12 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
       isLatestVersion: false,
       remoteBuildId: "",
       remoteBuiltAt: "",
+      assetSha256: "",
+      downloadSpeedBps: 0,
+      downloadEtaSeconds: 0,
+      downloadSourceHost: "",
+      downloadStage: "idle",
+      rollbackAvailable: false,
     }),
 }));
 
@@ -407,6 +530,8 @@ export const initUpdateStore = async () => {
       AsyncStorage.getItem(STORAGE_KEYS.AUTO_CHECK),
     ]);
     const snapshot = await updateService.getCachedVersionInfo().catch(() => null);
+    await loadDiagnostics().catch(() => undefined);
+    const rollbackInfo = await updateService.getRollbackInfo?.().catch(() => null);
     // 只有明确存过 "0" 才算用户关掉了；没存过（新装 / 升级）沿用默认值
     const autoCheckEnabled = autoCheckRaw === null ? UPDATE_CONFIG.AUTO_CHECK : autoCheckRaw === "1";
     useUpdateStore.setState({
@@ -415,6 +540,8 @@ export const initUpdateStore = async () => {
       notifiedBuildId: notifiedBuildId || null,
       lastKnownVersion: snapshot?.version ?? "",
       autoCheckEnabled,
+      rollbackAvailable: !!rollbackInfo,
+      diagnostics: formatDiagnostics(getDiagnostics(8)),
       initialized: true,
     });
   } catch (error) {

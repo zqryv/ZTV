@@ -4,7 +4,34 @@
 
 ## ✨ ZTV 功能
 
-### 本轮优化（v2.8.1 · 搜索框直选最近搜索 + 输入停顿自动搜索 + 在线音乐比例与按键响应修复）
+### 本轮优化（v2.8.1 · 更新引擎 v3：根因排查 + 可替换现有机制的完整方案）
+
+版本号仍为 **2.8.1**，直接覆盖实现。本轮先系统排查「更新失败 / 更新过慢」的根因，再以一套新引擎替换旧检查与下载链路（旧链路保留为兜底）。
+
+- **根因结论**
+  1. **部署在 GitHub 的物理限制**：Release 资产走 `objects.githubusercontent.com` 302 跳转，国内经常 TLS 重置 / 限流到几十 KB/s；raw / jsDelivr 存在 `@main` 缓存滞后，返回旧版本号。
+  2. **旧「国内代理」机制失效**：候选表里近 20 个端点（version.json / package.json / build-info / Releases API）每次全部并发，大量镜像已失效却都要等 3.5s 超时；镜像只按「握手延迟」选源而不看吞吐，一个「连得快但限速 12KB/s」的镜像会独占全部 4 路并发直到单块超时；探测阶段 `Promise.all` 等最慢死源；坏源不跨次记忆，每次更新重新踩坑。
+  3. **检查链路冗余且不同步**：版本号、构建指纹、资产名来自多套端点，`build-info.json` 与 Release 资产不同步时会出现「提示有更新但安装包 404」或「版本相同但取不到新指纹 → 漏更新」。
+  4. **下载 / 校验 / 回退缺失**：只校验长度没有 SHA-256；直接写目标文件，坏包会污染目标路径；失败回退的 `expo-file-system.downloadAsync()` 没有超时、只查 ≥64KB；进度只有百分比，没有速度 / 剩余时间 / 来源；错误信息泛化，用户无法自查。
+- **统一更新清单（一次请求完成检查）** —— `services/updateManifest.ts`、`constants/UpdateConfig.ts`、`scripts/writeUpdateManifest.js`
+  - 新增 `update-manifest.json`（schema 2）：版本号 + `buildId` + 各平台安装包 `{name,size,sha256,delta}`；`release.yml` 在生成增量清单后自动生成并随 Release 上传。
+  - 检查顺序改为「Pages 主源（支持 ETag / `If-None-Match` 304 复用缓存）→ 900ms 对冲 Release 直链 + 2 个镜像 → 2000ms 全镜像」，最多 2 轮重试（间隔 700ms），全部失败才回退旧 `raceVersionInfo()` 一轮；清单严格校验 schema / 版本号 / 64 位 sha256 / 体积上限，坏清单直接忽略。
+- **下载源选择与容灾：健康档案 + 多源并发聚合** —— `services/updateSources.ts`、`services/updateDownloader.ts`
+  - 源健康档案按主机记录 EWMA 实测吞吐、连续失败、冷却截止；致命错误（401/403/404/410/416/HTML/忽略 Range/Content-Range 起点错）冷却 10 分钟，超时 90s 起指数退避（上限 10 分钟），瞬断首次不冷却、连续 2 次冷却 20s；`sourceScore = 速度 × 0.5^failStreak`，持久化到 AsyncStorage（最多 24 主机），下次启动直接跳过坏源、优先上次快的源。
+  - 取消「先探测再下载」阶段：`createSourcePool` 直接按健康分选源发起 Range 分块，`CHUNK_SIZE=256KB`、`DOWNLOAD_CONCURRENCY=6`，多源同时在途聚合带宽（单源在途上限按可用源数动态分配）；超时按 `块大小/实测速度×2.5+4s` 动态计算（`CHUNK_TIMEOUT_MS=12s` 上限 45s，`MIN_EFFECTIVE_SPEED_BPS=48KB/s`），慢源快速判死换源，瞬断原地重试一次（350ms），取消时 `req.cancel()` 并唤醒等待者。
+  - 增量更新 `downloadDeltaAsset` 复用同一调度池与本地 `blob.fs.slice` 复用逻辑，残留 `.delta/` 分块续用，严格长度 + 清单 sha256 校验，失败上层退回整包。
+- **校验、原子落盘与回滚** —— `services/updateDownloader.ts`、`services/updateService.ts`、`stores/updateStore.ts`
+  - 分块先拼到 `.assembling` 临时文件 → 校验总长度 → `blob.fs.hash(path,"sha256")` 校验 → 原子替换（`mv` 失败退 `cp+unlink`）；校验失败抛 `verifyFailed`，清理残留并换源重试一次，目标文件绝不被坏包污染。
+  - 复用本地已有安装包前先验 SHA-256；`installApk` 安装前二次校验体积与 SHA-256；下载成功前把旧基包登记为回滚包（`ztv_update_rollback_v1`），安装失败 / 新版本异常可在更新弹窗一键「回滚到上一版本」（`getRollbackInfo` / `installRollback`）；`cleanOldDownloads` 保护回滚包。
+  - 整包兜底 `downloadWholeFromSources` 改为带真实进度 + 10 分钟超时 + SHA-256 校验；`expo-file-system` 兜底 `downloadSingleFile` 增加 10 分钟超时与精确体积校验。
+- **Pages 托管安装包作为国内首选下载源** —— `constants/UpdateConfig.ts`、`scripts/fetchUpdateArtifacts.js`、`.github/workflows/pages.yml`、`scripts/preparePages.js`
+  - Pages 构建阶段拉取最新 Release 的 `update-manifest.json` 发布到站点根目录，并把 `android` / `android-tv` APK 按清单 `size + sha256` 校验后镜像到 `downloads/`；客户端 `getPagesAssetUrl(name, buildId)` 把它放在候选首位（带 `?v=buildId` 绕开 CDN 旧缓存），由 Fastly CDN 提供、支持 Range、无 Release 302 与限流。
+- **日志与错误提示** —— `services/updateDiagnostics.ts`、`components/UpdateModal.tsx`、`components/settings/UpdateSection.tsx`、`app/update.tsx`
+  - 环形诊断日志（80 条，内存 + AsyncStorage）：检查 / 清单 / 选源 / 下载 / 校验 / 安装各阶段事件；进度区展示阶段文案、实时速度、剩余时间、当前来源主机；失败时展示最近诊断条目，更新弹窗与设置页均可查看；错误文案继续走 `classifyUpdateFailure` 归类，并提供回滚按钮。
+- **测试与验证**：`tsc --noEmit` 0 错误；改动文件 `eslint` 0 error；Jest **32 suites / 398 tests** 全通过（新增 `updateManifest.test.ts` 5 条、`updateSources.test.ts` 6 条、`updateDiagnostics.test.ts` 5 条；`updateDownloader.test.ts` 扩至 20 条，新增多源并发聚合、慢源短超时冷却换源、SHA-256 通过才原子落盘、SHA-256 不匹配拒绝落盘并标记 `verifyFailed`；`updateChannels.test.ts` 新增统一清单候选与 Pages 托管地址断言）；`verifyRefactor` **87/87**（新增 7 组更新引擎 v3 断言）、`verifyModules` **47/47**、`verifyLargeScreenMatrix` **246/246**、`verifyHarmonyApp` **43/43**、`verifyAudioSources` **14/14**、`syncHarmonyVersion --check` 通过。
+- **构建指纹**：新 buildId 见 `build-info.json`（`9d16b6f4ed1c9340`；上一版 `1ee80463e638f49c`）。
+
+### 上一轮优化（v2.8.1 · 搜索框直选最近搜索 + 输入停顿自动搜索 + 在线音乐比例与按键响应修复）
 
 版本号仍为 **2.8.1**，直接覆盖实现。针对反馈的「搜索框不能直接选最近搜索」「输入后还要退出输入模式再点搜索」「在线音乐界面比例不对、选择键响应滞后」逐条修复：
 
@@ -382,8 +409,10 @@ yarn typecheck       # TypeScript 类型检查
 
 ## 🔄 自动更新
 
-设置页的「检查更新」优先请求 GitHub Releases API 读取最新 tag、更新说明与真实资源名；API 不可用（限流或网络问题）时回退到 **GitHub Pages 站点**上的 `version.json` / `build-info.json`，再回退到 jsDelivr 边缘与 `raw.githubusercontent.com` 上的 `package.json`。下载链接根据设备形态自动选择：Android TV / 手机 / 鸿蒙兼容层走应用内 APK 安装；iOS / 桌面 / 鸿蒙 NEXT 自动打开对应 Release 下载页。所有平台均保留「浏览器下载」兜底。部署到自己的仓库后，把 `constants/UpdateConfig.ts` 与 `services/updateChannels.ts` 中的 `GITHUB_OWNER` / `GITHUB_REPO` 改成你的用户名与仓库名即可。
+设置页的「检查更新」在 v2.8.1 更新引擎 v3 中优先请求 **`update-manifest.json`**（Pages 站点 → Release 直链 → 国内镜像，带 ETag 条件请求），一次拿到版本号、`buildId` 与各平台安装包体积 / SHA-256；全部失败时回退到旧链路（Pages `version.json` / `build-info.json` → jsDelivr → `package.json` → GitHub Releases API）。下载时 Pages 托管的 `downloads/<安装包>` 为首选源，其次是 Release 直链与国内镜像，由多源并发聚合调度；安装前校验 SHA-256，失败可一键回滚上一版本。下载链接根据设备形态自动选择：Android TV / 手机 / 鸿蒙兼容层走应用内 APK 安装；iOS / 桌面 / 鸿蒙 NEXT 自动打开对应 Release 下载页。所有平台均保留「浏览器下载」兜底。部署到自己的仓库后，把 `constants/UpdateConfig.ts` 与 `services/updateChannels.ts` 中的 `GITHUB_OWNER` / `GITHUB_REPO` 改成你的用户名与仓库名即可。
 
+> **v2.8.1 更新引擎 v3（当前实现）**：`services/updateManifest.ts`（统一清单解析）、`services/updateSources.ts`（源健康档案：EWMA 吞吐 + 分类冷却 + 持久化）、`services/updateDownloader.ts`（多源并发聚合 / 动态分块超时 / `.assembling` 原子落盘 / SHA-256 校验）、`services/updateDiagnostics.ts`（诊断日志）、`scripts/writeUpdateManifest.js` + `scripts/fetchUpdateArtifacts.js`（Release 生成清单、Pages 校验并托管 APK）。旧的 `version.json` / `build-info.json` 检查链路保留为清单不可用时的兜底。
+>
 > **v2.8.0 更新检查端点重排（实测依据）**：逐一探测 9 个候选端点后发现，`raw.githubusercontent.com`、`cdn.jsdelivr.net`、`ghproxy.net` 在国内家宽下**全部连接失败**；`fastly/gcore.jsdelivr.net` 能连但 `@main` 引用受 CDN 缓存影响会返回**旧版本号**。因此把自有 Pages 的 `version.json` / `build-info.json` 置顶 —— 它随发布同批更新、不经第三方缓存。实测该配置下检查耗时 **1128ms** 拿到正确版本，整轮竞速 2974ms 结束（旧实现串行最坏 26s+）。
 
 ### 国内网络下的下载（v2.7.0 重写）

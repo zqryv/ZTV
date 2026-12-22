@@ -9,6 +9,7 @@ import { useUpdateStore } from "../stores/updateStore";
 import { Colors } from "../constants/Colors";
 import { TARGET_LABELS } from "../constants/UpdateConfig";
 import { formatDeltaBytes } from "../services/updateDelta";
+import { formatEta, formatSpeed } from "../services/updateDiagnostics";
 import { FocusablePressable } from "./FocusablePressable";
 import { ThemedText } from "./ThemedText";
 
@@ -19,10 +20,15 @@ export function UpdateModal() {
     remoteVersion,
     downloading,
     downloadProgress,
+    downloadSpeedBps,
+    downloadEtaSeconds,
+    downloadSourceHost,
+    downloadStage,
     error,
     setShowUpdateModal,
     startDownload,
     installUpdate,
+    rollbackUpdate,
     openReleasePage,
     skipThisVersion,
     cancelDownload,
@@ -33,8 +39,11 @@ export function UpdateModal() {
     currentBuildId,
     remoteBuildId,
     assetSize,
+    assetSha256,
     deltaInfo,
     cancelled,
+    diagnostics,
+    rollbackAvailable,
   } = useUpdateStore();
 
   async function handleUpdate() {
@@ -77,6 +86,21 @@ export function UpdateModal() {
   /** 安装包体积，用于在弹窗里给出「还要下多少」的预期 */
   const sizeText = assetSize > 0 ? `${(assetSize / 1048576).toFixed(1)} MB` : "";
 
+  /** 下载阶段文案（v3：区分选源 / 下载 / 校验，避免用户误以为卡住） */
+  const stageText =
+    downloadStage === "preparing"
+      ? "正在选择下载线路…"
+      : downloadStage === "verifying"
+        ? "下载完成，正在校验安装包…"
+        : "正在多源并行下载";
+
+  /** 速度 / 剩余时间 / 当前源，拼成一行状态信息 */
+  const speedParts: string[] = [];
+  if (downloading && downloadSpeedBps > 0) speedParts.push(formatSpeed(downloadSpeedBps));
+  if (downloading && downloadEtaSeconds > 0) speedParts.push(`剩余约 ${formatEta(downloadEtaSeconds)}`);
+  if (downloading && downloadSourceHost) speedParts.push(`源 ${downloadSourceHost}`);
+  const speedText = speedParts.join(" · ");
+
   return (
     <Modal visible={showUpdateModal} transparent animationType="fade" onRequestClose={handleLater}>
       <View style={styles.overlay}>
@@ -108,6 +132,13 @@ export function UpdateModal() {
             </ThemedText>
           )}
 
+          {/* v3：展示安装包 SHA-256 指纹，下载与安装前都会强制校验 */}
+          {inAppInstall && !!assetSha256 && !downloadedPath && (
+            <ThemedText style={styles.targetText}>
+              {`安装包校验：SHA-256 ${assetSha256.slice(0, 12)}…`}
+            </ThemedText>
+          )}
+
           {!!releaseNotes && (
             <ScrollView style={styles.notesBox} nestedScrollEnabled>
               <ThemedText style={styles.notesText} numberOfLines={6}>{releaseNotes}</ThemedText>
@@ -116,6 +147,7 @@ export function UpdateModal() {
 
           {downloading && inAppInstall && (
             <View style={styles.progressContainer}>
+              <ThemedText style={styles.stageText}>{stageText}</ThemedText>
               <View style={styles.progressBar}>
                 <View style={[styles.progressFill, { width: `${downloadProgress}%` }]} />
               </View>
@@ -123,9 +155,10 @@ export function UpdateModal() {
                 {downloadProgress}%
                 {sizeText ? ` · 共 ${sizeText}` : ""}
               </ThemedText>
+              {!!speedText && <ThemedText style={styles.speedText}>{speedText}</ThemedText>}
               {/*
-                可取消很重要：国内镜像 75KB/s 时 70MB 要下十几分钟，
-                用户想放弃却只能杀掉 App。取消后已下分块保留，下次续传。
+                可取消很重要：慢速网络下 70MB 可能要下很久，用户想放弃却只能杀掉 App。
+                取消后已下分块保留，下次续传。
               */}
               <FocusablePressable
                 onPress={cancelDownload}
@@ -152,8 +185,20 @@ export function UpdateModal() {
           {/* 失败时给出明确的下一步，而不是只显示红字 */}
           {!!error && inAppInstall && !downloading && (
             <ThemedText style={styles.hintText}>
-              已自动尝试国内加速镜像并分块续传：换源不会清空已下载分块，失败的分块会自动换源补下。可点「重试下载」继续；若仍失败，请用下方「浏览器下载」。
+              已自动尝试自有 Pages 源、GitHub 直连与国内加速镜像，并按实测速度多源并行下载：失败分块自动换源、换源不清空已下载分块，安装包通过 SHA-256 校验后才会安装。可点「重试下载」继续；若仍失败，请用下方「浏览器下载」。
             </ThemedText>
+          )}
+
+          {/* 诊断日志：把「试过哪些源、各因何失败」摊开给用户看 */}
+          {!!error && diagnostics.length > 0 && !downloading && (
+            <View style={styles.diagBox}>
+              <ThemedText style={styles.diagTitle}>最近诊断</ThemedText>
+              {diagnostics.slice(-4).map((line, index) => (
+                <ThemedText key={`${index}-${line}`} style={styles.diagLine} numberOfLines={2}>
+                  {line}
+                </ThemedText>
+              ))}
+            </View>
           )}
 
           {/* 用户主动取消后，明确告知进度没丢，避免误以为白下了 */}
@@ -194,6 +239,18 @@ export function UpdateModal() {
                 focusStyle={styles.buttonFocused}
               >
                 <ThemedText style={styles.buttonText}>浏览器下载</ThemedText>
+              </FocusablePressable>
+            )}
+
+            {/* 新包安装失败且保留了上一版本时，提供一键回滚 */}
+            {!downloading && !!error && rollbackAvailable && (
+              <FocusablePressable
+                onPress={() => void rollbackUpdate()}
+                accessibilityLabel="回滚到上一版本"
+                style={styles.button}
+                focusStyle={styles.buttonFocused}
+              >
+                <ThemedText style={styles.buttonText}>回滚到上一版本</ThemedText>
               </FocusablePressable>
             )}
 
@@ -288,6 +345,36 @@ const styles = StyleSheet.create({
   progressContainer: {
     width: "100%",
     marginBottom: 20,
+  },
+  stageText: {
+    fontSize: Platform.isTV ? 14 : 12,
+    color: Colors.text.secondary,
+    textAlign: "center",
+    marginBottom: 6,
+  },
+  speedText: {
+    fontSize: Platform.isTV ? 13 : 11,
+    color: Colors.text.tertiary,
+    textAlign: "center",
+    marginTop: 6,
+  },
+  diagBox: {
+    width: "100%",
+    backgroundColor: "rgba(255,255,255,0.04)",
+    borderRadius: 8,
+    padding: 8,
+    marginBottom: 12,
+    gap: 2,
+  },
+  diagTitle: {
+    fontSize: Platform.isTV ? 12 : 10,
+    color: Colors.text.tertiary,
+    marginBottom: 2,
+  },
+  diagLine: {
+    fontSize: Platform.isTV ? 11 : 9,
+    color: Colors.text.disabled,
+    lineHeight: Platform.isTV ? 16 : 13,
   },
   progressBar: {
     height: 6,

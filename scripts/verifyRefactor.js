@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+/* eslint-env node */
 /**
  * v2.3.0 重构静态校验：node scripts/verifyRefactor.js
  *
@@ -193,7 +194,7 @@ check("换源不再清空已下分块（只按总长判断）",
   hasCode("services/updateDownloader.ts", "downloadWholeFromSources"));
 // 403/404/416/忽略 Range（回 200）/HTML 页面/超时 → 判死该源，只给失败分块换源
 check("分块级换源与死源停用",
-  hasCode("services/updateDownloader.ts", "dead.add(url)") &&
+  hasCode("services/updateDownloader.ts", "dead.add(") &&
   hasCode("services/updateDownloader.ts", ".sourceFatal") &&
   has("services/updateDownloader.ts", "镜像忽略了 Range（返回 200）"));
 // 指纹必须落盘，否则「下到 60% 杀进程、次日重开」时会信任旧分块拼出坏包
@@ -402,6 +403,73 @@ check("在线音乐选择键响应优化（标尺缓存 / TV 监听稳定 / 进�
   has("hooks/useSafeTVEventHandler.ts", "stableHandler") &&
   has("modules/music/MusicScreen.tsx", "lastPlaybackRef") &&
   has("modules/music/MusicScreen.tsx", "const renderTrack = useCallback"));
+
+// v2.8.1 第十二轮：更新引擎 v3 —— 根因（GitHub 限速 / 镜像失效 / 探测选源 /
+// 无校验无回滚）对应的一整套替代机制，逐条钉住，避免回退。
+check("更新 v3：统一清单单请求检查（版本 + 构建指纹 + 资产 SHA-256）",
+  has("services/updateManifest.ts", "parseUpdateManifest") &&
+  has("services/updateManifest.ts", "pickManifestAsset") &&
+  has("services/updateManifest.ts", "manifestKeyForTarget") &&
+  has("constants/UpdateConfig.ts", "getUpdateManifestUrls") &&
+  has("services/updateService.ts", "checkViaManifest") &&
+  has("services/updateService.ts", "fetchUpdateManifest") &&
+  has("services/updateService.ts", "If-None-Match") &&
+  has("services/updateService.ts", "parseUpdateManifest(raw)"));
+check("更新 v3：源健康档案（EWMA 吞吐 + 分类冷却 + 持久化排序）",
+  has("services/updateSources.ts", "sourceScore") &&
+  has("services/updateSources.ts", "nextHealthOnSuccess") &&
+  has("services/updateSources.ts", "nextHealthOnFailure") &&
+  has("services/updateSources.ts", "rankUrlsByHealth") &&
+  has("services/updateSources.ts", "FATAL_COOLDOWN_MS") &&
+  has("services/updateSources.ts", "TIMEOUT_COOLDOWN_MS") &&
+  has("services/updateDownloader.ts", "noteSourceSuccess") &&
+  has("services/updateDownloader.ts", "noteSourceFailure") &&
+  has("services/updateDownloader.ts", "ensureSourceHealthLoaded"));
+check("更新 v3：多源并发聚合 + 动态分块超时 + 慢源快速冷却",
+  has("services/updateDownloader.ts", "createSourcePool") &&
+  has("services/updateDownloader.ts", "DOWNLOAD_CONCURRENCY") &&
+  has("services/updateDownloader.ts", "chunkTimeoutFor") &&
+  has("services/updateDownloader.ts", "MIN_EFFECTIVE_SPEED_BPS") &&
+  has("services/updateDownloader.ts", "CHUNK_TIMEOUT_MS") &&
+  !has("services/updateDownloader.ts", "probeSources"));
+check("更新 v3：SHA-256 强校验 + 原子替换 + 校验失败不污染目标文件",
+  has("services/updateDownloader.ts", "verifyFileSha256") &&
+  has("services/updateDownloader.ts", "replaceFileAtomically") &&
+  has("services/updateDownloader.ts", ".assembling") &&
+  has("services/updateDownloader.ts", "verifyFailed") &&
+  has("services/updateDownloader.ts", "expectedSha256") &&
+  has("services/updateService.ts", "fileMatchesSha256") &&
+  has("services/updateService.ts", "verifyFailed"));
+check("更新 v3：回滚包登记与一键回滚",
+  has("services/updateService.ts", "ROLLBACK_KEY") &&
+  has("services/updateService.ts", "getRollbackInfo") &&
+  has("services/updateService.ts", "installRollback") &&
+  has("stores/updateStore.ts", "rollbackUpdate") &&
+  has("components/UpdateModal.tsx", "rollbackAvailable"));
+check("更新 v3：Pages 托管安装包源（下载校验 + 站点镜像）",
+  has("constants/UpdateConfig.ts", "getPagesAssetUrl") &&
+  has("services/updateService.ts", "UPDATE_CONFIG.getPagesAssetUrl") &&
+  has("scripts/writeUpdateManifest.js", "update-manifest.json") &&
+  has("scripts/writeUpdateManifest.js", "sha256File") &&
+  has("scripts/fetchUpdateArtifacts.js", "downloads") &&
+  has("scripts/fetchUpdateArtifacts.js", "downloadVerified") &&
+  has("scripts/fetchUpdateArtifacts.js", "sha256") &&
+  has("scripts/preparePages.js", "update-manifest.json") &&
+  has(".github/workflows/release.yml", "writeUpdateManifest.js") &&
+  has(".github/workflows/pages.yml", "fetchUpdateArtifacts.js"));
+check("更新 v3：诊断日志与进度可视化（速度 / 剩余 / 来源 / 最近诊断）",
+  has("services/updateDiagnostics.ts", "recordDiagnostic") &&
+  has("services/updateDiagnostics.ts", "formatSpeed") &&
+  has("services/updateDiagnostics.ts", "formatEta") &&
+  has("services/updateDiagnostics.ts", "formatDiagnostics") &&
+  has("stores/updateStore.ts", "downloadSpeedBps") &&
+  has("stores/updateStore.ts", "downloadSourceHost") &&
+  has("stores/updateStore.ts", "refreshDiagnostics") &&
+  has("components/UpdateModal.tsx", "downloadSpeedBps") &&
+  has("components/UpdateModal.tsx", "diagnostics") &&
+  has("components/settings/UpdateSection.tsx", "downloadSpeedBps") &&
+  has("components/settings/UpdateSection.tsx", "diagnostics") &&
+  has("app/update.tsx", "diagnostics"));
 
 const passed = results.filter(Boolean).length;
 console.log(`\nRESULT ${passed}/${results.length}`);

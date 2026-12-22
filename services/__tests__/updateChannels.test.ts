@@ -129,3 +129,32 @@ describe("增量更新清单候选（v2.8.1）", () => {
     expect(UPDATE_CONFIG.getDeltaManifestUrls("2.8.1", "")).toEqual([]);
   });
 });
+
+describe("统一更新清单与 Pages 托管安装包（v2.8.1 更新引擎 v3）", () => {
+  it("清单候选：Pages 置顶，其次 Release 直链与国内镜像，去重且带时间戳", () => {
+    const urls = UPDATE_CONFIG.getUpdateManifestUrls();
+    expect(urls[0]).toMatch(
+      /^https:\/\/zqryv\.github\.io\/ZTV\/update-manifest\.json\?t=\d+$/,
+    );
+    expect(urls[1]).toMatch(
+      /^https:\/\/github\.com\/zqryv\/ZTV\/releases\/latest\/download\/update-manifest\.json\?t=\d+$/,
+    );
+    expect(urls.some((url) => url.startsWith("https://ghproxy.net/"))).toBe(true);
+    expect(urls.some((url) => url.startsWith("https://ghfast.top/"))).toBe(true);
+    expect(new Set(urls.map((url) => url.split("?")[0])).size).toBe(urls.length);
+  });
+
+  it("Pages 托管安装包地址带 buildId 版本参数，绕开 CDN 旧缓存", () => {
+    expect(UPDATE_CONFIG.getPagesAssetUrl("ZTV-v2.8.1-android.apk", "1ee80463e638f49c")).toBe(
+      "https://zqryv.github.io/ZTV/downloads/ZTV-v2.8.1-android.apk?v=1ee80463e638f49c",
+    );
+    // 文件名编码，空文件名返回空串
+    expect(UPDATE_CONFIG.getPagesAssetUrl("ZTV v2.8.1+android.apk", "abc")).toBe(
+      "https://zqryv.github.io/ZTV/downloads/ZTV%20v2.8.1%2Bandroid.apk?v=abc",
+    );
+    expect(UPDATE_CONFIG.getPagesAssetUrl("", "abc")).toBe("");
+    expect(UPDATE_CONFIG.getPagesAssetUrl("ZTV-v2.8.1-android.apk", "")).toBe(
+      "https://zqryv.github.io/ZTV/downloads/ZTV-v2.8.1-android.apk",
+    );
+  });
+});

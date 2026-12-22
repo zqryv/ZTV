@@ -1,18 +1,24 @@
 /**
- * 分块续传下载引擎测试（v2.7.0）。
+ * 分块续传下载引擎测试（v2.8.1 更新引擎 v3）。
  *
  * 用内存文件系统模拟 `react-native-blob-util`，逐条验证国内弱网下最关键的几个
  * 行为：
  *   1) 中断后重跑只补没下完的块（真正的断点续传）；
- *   2) 换源时保留已完成块 —— 这是旧实现（Android 无 resumeData）做不到的；
- *   3) 换源时不再因为 ETag / Last-Modified 差异清空分块（v2.8.1 修复：这正是
- *      「更新卡在 99%」的根因），只在资产总长度变化时丢弃旧分块；
+ *   2) 换源时保留已完成块；
+ *   3) 换源时不再因为 ETag / Last-Modified 差异清空分块，只在资产总长度变化时丢弃；
  *   4) 单个分块失败时只对该块换源，已下好的分块全部保留；
  *   5) 镜像返回 HTML / 忽略 Range / 403 时判定为无效内容并换源；
- *   6) 拼装完成的文件字节数与期望一致、顺序正确。
+ *   6) 多源并发聚合：两个可用源都会被用上，带宽叠加；
+ *   7) 慢源（无响应）在很短时间内超时并被冷却，不再等 85 秒；
+ *   8) SHA-256 校验通过才原子落盘，校验失败不会留下目标文件；
+ *   9) 拼装完成的文件字节数与期望一致、顺序正确。
  *
  * 这些用例不访问网络，纯逻辑验证，可以在 CI 里稳定跑。
  */
+import { createHash } from "crypto";
+
+const sha256Of = (bytes: number[]): string =>
+  createHash("sha256").update(Buffer.from(bytes)).digest("hex");
 
 /** 测试用分块大小：故意取小值，让 10KB 的「安装包」分成 10 块 */
 const TEST_CHUNK = 1000;
@@ -95,7 +101,7 @@ class MemFS {
   }
 }
 
-type SourceMode = "ok" | "html" | "always-fail" | "fail-second-block" | "ignore-range";
+type SourceMode = "ok" | "html" | "always-fail" | "fail-second-block" | "ignore-range" | "hang";
 
 interface FakeBlobOptions {
   totalBytes: number;
@@ -141,6 +147,16 @@ function makeFakeBlob(opts: FakeBlobOptions) {
 
     if (mode === "always-fail") {
       return Promise.reject(new Error("Connection reset"));
+    }
+
+    if (mode === "hang") {
+      // 模拟「连上了但永远不回数据」的慢源/死连接：可被 cancel() 中止
+      let rejectFn: (err: Error) => void = () => undefined;
+      const pending: any = new Promise((_, reject) => {
+        rejectFn = reject;
+      });
+      pending.cancel = () => rejectFn(new Error("canceled"));
+      return pending;
     }
 
     const fatalRanges = fatalRangeByUrl[url] ?? [];
@@ -245,6 +261,12 @@ function makeFakeBlob(opts: FakeBlobOptions) {
       appendFile: (d: string, s: string, e?: string) => fs.appendFile(d, s, e),
       writeFile: (p: string, c: string, e?: string) => fs.writeFile(p, c, e),
       readFile: (p: string, e?: string) => fs.readFile(p, e),
+      hash: async (p: string, algorithm: string) => {
+        const data = fs.files.get(p);
+        if (!data) throw new Error(`ENOENT: ${p}`);
+        if (algorithm !== "sha256") throw new Error("unsupported algorithm");
+        return createHash("sha256").update(Buffer.from(data)).digest("hex");
+      },
     },
   };
 
@@ -571,6 +593,7 @@ describe("分块续传下载", () => {
     /**
      * 弱网下 TCP reset 是常态。若每次抖动都抛给外层换源，用户看到的就是
      * 「进度反复回退、更新老是中断」。这里断言：同一源内重试即可完成。
+     * 10 块 + 首次失败后的 1 次重试 = 11 次请求（v3 无独立探测阶段）。
      */
     const { blob, requestCount } = makeFakeBlob({
       totalBytes: TEST_TOTAL,
@@ -588,8 +611,8 @@ describe("分块续传下载", () => {
 
     expect(result.usedUrl).toBe("u://a");
     expect(result.bytes).toBe(TEST_TOTAL);
-    // 失败那一块被重试：请求数应多于「1 次探测 + 10 块」
-    expect(requestCount.get("u://a")).toBeGreaterThan(11);
+    // 失败那一块被重试：请求数 = 10 块 + 1 次失败重试
+    expect(requestCount.get("u://a")).toBe(11);
     expect(fs.files.get(TARGET_PATH)).toEqual(
       Array.from({ length: TEST_TOTAL }, (_, i) => i % 251)
     );
@@ -653,7 +676,7 @@ describe("分块续传下载", () => {
     expect(["u://a", "u://b"]).toContain(result.usedUrl);
   });
 
-  it("探测阶段就失败的源不会在主流程里再被串行重试（避免 0% 长时间干等）", async () => {
+  it("死源失败后立即冷却，不会每个分块都去重试它（避免 0% 长时间干等）", async () => {
     const { blob, requestCount } = makeFakeBlob({
       totalBytes: TEST_TOTAL,
       behavior: { "u://dead": "always-fail", "u://ok": "ok" },
@@ -669,8 +692,114 @@ describe("分块续传下载", () => {
     });
 
     expect(result.usedUrl).toBe("u://ok");
-    // 死源只在并发探测阶段被请求 1 次，不再被反复串行探测
-    expect(requestCount.get("u://dead")).toBe(1);
+    // v3 没有独立探测阶段：死源只在最初并发占槽时被尝试（≤ 单源在途上限 3 次），
+    // 之后被冷却，后续 10 个分块全部走可用源。
+    const deadRequests = requestCount.get("u://dead") ?? 0;
+    expect(deadRequests).toBeGreaterThan(0);
+    expect(deadRequests).toBeLessThanOrEqual(3);
+    expect(deadRequests).toBeLessThan(10);
+    expect(fs.files.get(TARGET_PATH)).toEqual(
+      Array.from({ length: TEST_TOTAL }, (_, i) => i % 251)
+    );
+  });
+
+  it("多源并发聚合：两个可用源都会被用上，总传输量不重复", async () => {
+    /**
+     * 镜像普遍按单连接 / 单 IP 限速。v3 让 6 个 worker 按实测吞吐在多个源之间
+     * 分配，而不是把全部并发压在一个「首选源」上。
+     */
+    const { blob, bytesServed } = makeFakeBlob({
+      totalBytes: TEST_TOTAL,
+      behavior: { "u://a": "ok", "u://b": "ok" },
+      fs,
+    });
+    const { downloadAsset } = loadDownloader(blob);
+
+    const result = await downloadAsset({
+      urls: ["u://a", "u://b"],
+      targetUri: TARGET,
+      expectedBytes: TEST_TOTAL,
+      chunkSize: TEST_CHUNK,
+    });
+
+    expect(result.bytes).toBe(TEST_TOTAL);
+    const servedA = bytesServed.get("u://a") ?? 0;
+    const servedB = bytesServed.get("u://b") ?? 0;
+    expect(servedA).toBeGreaterThan(0);
+    expect(servedB).toBeGreaterThan(0);
+    expect(servedA + servedB).toBe(TEST_TOTAL);
+    expect(fs.files.get(TARGET_PATH)).toEqual(
+      Array.from({ length: TEST_TOTAL }, (_, i) => i % 251)
+    );
+  });
+
+  it("慢源（连上后无响应）在短超时后被冷却并换源，不会拖满整轮下载", async () => {
+    const { blob, bytesServed } = makeFakeBlob({
+      totalBytes: TEST_TOTAL,
+      behavior: { "u://slow": "hang", "u://fast": "ok" },
+      fs,
+    });
+    const { downloadAsset } = loadDownloader(blob);
+
+    const startedAt = Date.now();
+    const result = await downloadAsset({
+      urls: ["u://slow", "u://fast"],
+      targetUri: TARGET,
+      expectedBytes: TEST_TOTAL,
+      chunkSize: TEST_CHUNK,
+      chunkTimeoutMs: 80,
+    });
+    const elapsed = Date.now() - startedAt;
+
+    expect(result.usedUrl).toBe("u://fast");
+    expect(result.bytes).toBe(TEST_TOTAL);
+    // 慢源被超时判死，整包只从快源下载
+    expect(bytesServed.get("u://fast")).toBe(TEST_TOTAL);
+    expect(bytesServed.get("u://slow") ?? 0).toBe(0);
+    // 80ms 超时 × 少量并发槽位，远小于旧实现 85 秒的单块超时
+    expect(elapsed).toBeLessThan(3000);
+    expect(fs.files.get(TARGET_PATH)).toEqual(
+      Array.from({ length: TEST_TOTAL }, (_, i) => i % 251)
+    );
+  });
+
+  it("SHA-256 校验通过后才原子落盘", async () => {
+    const { blob } = makeFakeBlob({ totalBytes: TEST_TOTAL, behavior: { "u://a": "ok" }, fs });
+    const { downloadAsset } = loadDownloader(blob);
+    const expected = sha256Of(Array.from({ length: TEST_TOTAL }, (_, i) => i % 251));
+
+    const result = await downloadAsset({
+      urls: ["u://a"],
+      targetUri: TARGET,
+      expectedBytes: TEST_TOTAL,
+      expectedSha256: expected,
+      chunkSize: TEST_CHUNK,
+    });
+
+    expect(result.bytes).toBe(TEST_TOTAL);
+    expect(fs.files.get(TARGET_PATH)).toEqual(
+      Array.from({ length: TEST_TOTAL }, (_, i) => i % 251)
+    );
+    // 临时拼装文件已被替换掉，不残留
+    expect(fs.files.has(`${TARGET_PATH}.assembling`)).toBe(false);
+  });
+
+  it("SHA-256 不匹配时拒绝落盘并标记 verifyFailed，目标路径不被污染", async () => {
+    const { blob } = makeFakeBlob({ totalBytes: TEST_TOTAL, behavior: { "u://a": "ok" }, fs });
+    const { downloadAsset } = loadDownloader(blob);
+
+    await expect(
+      downloadAsset({
+        urls: ["u://a"],
+        targetUri: TARGET,
+        expectedBytes: TEST_TOTAL,
+        expectedSha256: "0".repeat(64),
+        chunkSize: TEST_CHUNK,
+      })
+    ).rejects.toMatchObject({ verifyFailed: true });
+
+    expect(fs.files.has(TARGET_PATH)).toBe(false);
+    expect(fs.files.has(`${TARGET_PATH}.assembling`)).toBe(false);
   });
 
   it("进度回调不会因为换源 / 重试而倒退", async () => {

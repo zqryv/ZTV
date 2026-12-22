@@ -268,6 +268,46 @@ export const UPDATE_CONFIG = {
     return Array.from(new Set(urls));
   },
 
+  /**
+   * 统一更新清单候选地址（v2.8.1 更新引擎 v3）。
+   *
+   * 清单 `update-manifest.json` 一次给出：版本号、构建指纹、各平台安装包的
+   * 文件名 / 体积 / SHA-256，以及增量清单信息 —— 检查更新从「同时请求
+   * 20 个版本端点 + 1 个构建清单端点」缩减为「一次小 JSON 请求」，
+   * 也不再出现 build-info 与 Release 资产不同步导致的漏更新 / 404。
+   *
+   * 顺序：自有 Pages（随发布部署、国内可达、支持 ETag 条件请求）→ Release
+   * 资产直链 → 国内镜像。服务层采用「主源优先 + 延迟对冲」而不是全部并发。
+   */
+  getUpdateManifestUrls(): string[] {
+    const stamp = Date.now();
+    const direct = `https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}/releases/latest/download/update-manifest.json`;
+    const mirrors = DOWNLOAD_MIRROR_PREFIXES.filter((prefix) => prefix.length > 0).map(
+      (prefix) => `${prefix}${direct}`,
+    );
+    const urls = [
+      `${PAGES_BASE}/update-manifest.json?t=${stamp}`,
+      `${direct}?t=${stamp}`,
+      ...mirrors.map((url) => `${url}?t=${stamp}`),
+    ];
+    return Array.from(new Set(urls));
+  },
+
+  /**
+   * Pages 托管的安装包地址（v2.8.1 更新引擎 v3）。
+   *
+   * Pages 构建阶段会把最新 Release 的 APK 校验 SHA-256 后放到站点的
+   * `downloads/` 下，它由 Fastly CDN 提供、支持 Range、没有 GitHub Release
+   * 的 302 跳转与限流，是当前网络环境下最稳定的一路自有下载源。
+   * 用 `v=<buildId>` 作为查询参数绕开 CDN 对同名文件的旧缓存。
+   */
+  getPagesAssetUrl(assetName: string, buildId: string): string {
+    const name = String(assetName || "").trim();
+    if (!name) return "";
+    const tag = String(buildId || "").trim();
+    return `${PAGES_BASE}/downloads/${encodeURIComponent(name)}${tag ? `?v=${encodeURIComponent(tag)}` : ""}`;
+  },
+
   /** 同一个安装包的多个下载地址，供下载失败时换源重试 */
   getDownloadCandidates(version: string, target: UpdateTarget): string[] {
     const direct = this.getDownloadUrl(version, target);
