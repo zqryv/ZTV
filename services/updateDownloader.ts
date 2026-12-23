@@ -371,6 +371,11 @@ interface PoolSource {
   failStreak: number;
   cooldownUntil: number;
   dead: boolean;
+  /**
+   * 是否已被证明可用：健康档案里测到过吞吐且当前无连续失败，或本次下载已成功
+   * 完成至少一块。未证明的源最多占 1 路探测，不能把 6 路并发全部分给死镜像。
+   */
+  proven: boolean;
 }
 
 interface SourcePool {
@@ -420,6 +425,7 @@ function createSourcePool(options: SourcePoolOptions): SourcePool {
       failStreak: h?.failStreak ?? 0,
       cooldownUntil: h && h.cooldownUntil > now ? h.cooldownUntil : 0,
       dead: false,
+      proven: !!(h && h.speedBps > 0 && h.failStreak === 0),
     };
   });
 
@@ -455,6 +461,33 @@ function createSourcePool(options: SourcePoolOptions): SourcePool {
 
   const inFlightTotal = (): number => sources.reduce((sum, s) => sum + s.inFlight, 0);
 
+  const scoreOf = (s: PoolSource, t: number): number =>
+    sourceScore(
+      { speedBps: s.speedBps, failStreak: s.failStreak, cooldownUntil: 0, lastOkAt: 0 },
+      t,
+    );
+
+  const sortByScore = (list: PoolSource[], t: number): PoolSource[] =>
+    [...list].sort((a, b) => {
+      const diff = scoreOf(b, t) - scoreOf(a, t);
+      return diff !== 0 ? diff : a.index - b.index;
+    });
+
+  /**
+   * 选源策略（v2.8.1 更新引擎 v3.1）：
+   *
+   * 旧实现把所有「未冷却」的源同等对待，6 路 worker 会按顺序分给前 3 个源
+   * （每个 2 路）。首次更新时健康档案为空，Pages 主源只拿到 2 路，另外 4 路
+   * 全压在两个未知镜像上，一旦镜像失效就要等满 12 秒超时才开始补块 ——
+   * 这正是「更新慢、经常卡住」的直接原因。
+   *
+   * 现在区分「已证明可用」与「待探测」：
+   *  - 已证明源按健康分优先使用，独占并发直到饱和；
+   *  - 待探测源同时只允许 1 路在途（避免 6 路并发被死镜像吃掉）；
+   *  - 一旦某个待探测源成功完成一块，立刻转为已证明源并参与带宽聚合；
+   *  - 如果当前没有任何已证明源（例如上次记录全部冷却），则每个待探测源
+   *    各占 1 路并发，尽快探出可用源。
+   */
   const acquire = async (): Promise<PoolSource | null> => {
     for (;;) {
       if (aborted || signal?.aborted) return null;
@@ -468,24 +501,56 @@ function createSourcePool(options: SourcePoolOptions): SourcePool {
         await waitForSlot();
         continue;
       }
-      // 单源在途上限：至少 2 路；可用源不足 3 个时放宽，保证并发不浪费
-      const cap =
-        alive.length <= 1 ? concurrency : Math.max(2, Math.ceil(concurrency / Math.min(alive.length, 3)));
-      const eligible = alive.filter((s) => s.inFlight < cap);
+
+      const proven = alive.filter((s) => s.proven);
+      const unproven = alive.filter((s) => !s.proven);
+      const unprovenInFlight = unproven.reduce((sum, s) => sum + s.inFlight, 0);
+
+      if (proven.length > 0) {
+        // 已证明源之间按健康分分配：单源上限至少 2 路，可用源不足 3 个时放宽
+        const cap =
+          proven.length <= 1
+            ? concurrency
+            : Math.max(2, Math.ceil(concurrency / Math.min(proven.length, 3)));
+        const eligible = proven.filter((s) => s.inFlight < cap);
+
+        // 留 1 路空闲槽给待探测源做小流量探测，成功后可参与多源带宽聚合；
+        // 已证明源还剩至少 2 路并发时才让出这一路，避免拖慢主源。
+        const provenInFlight = proven.reduce((sum, s) => sum + s.inFlight, 0);
+        if (
+          unproven.length > 0 &&
+          unprovenInFlight === 0 &&
+          inFlightTotal() < concurrency &&
+          concurrency - provenInFlight >= 2
+        ) {
+          const probe = sortByScore(unproven, t)[0];
+          probe.inFlight += 1;
+          return probe;
+        }
+
+        if (eligible.length > 0) {
+          const chosen = sortByScore(eligible, t)[0];
+          chosen.inFlight += 1;
+          return chosen;
+        }
+
+        if (
+          unproven.length > 0 &&
+          unprovenInFlight === 0 &&
+          inFlightTotal() < concurrency
+        ) {
+          const probe = sortByScore(unproven, t)[0];
+          probe.inFlight += 1;
+          return probe;
+        }
+        await waitForSlot();
+        continue;
+      }
+
+      // 没有任何已证明源：每个待探测源最多 1 路，尽快探出可用源
+      const eligible = unproven.filter((s) => s.inFlight < 1);
       if (eligible.length > 0) {
-        eligible.sort((a, b) => {
-          const sa = sourceScore(
-            { speedBps: a.speedBps, failStreak: a.failStreak, cooldownUntil: 0, lastOkAt: 0 },
-            t
-          );
-          const sb = sourceScore(
-            { speedBps: b.speedBps, failStreak: b.failStreak, cooldownUntil: 0, lastOkAt: 0 },
-            t
-          );
-          if (sb !== sa) return sb - sa;
-          return a.index - b.index;
-        });
-        const chosen = eligible[0];
+        const chosen = sortByScore(eligible, t)[0];
         chosen.inFlight += 1;
         return chosen;
       }
@@ -506,7 +571,9 @@ function createSourcePool(options: SourcePoolOptions): SourcePool {
     expectedLen: number,
     label: string
   ): Promise<void> => {
-    const timeout = timeoutFor(expectedLen, src.speedBps);
+    const baseTimeout = timeoutFor(expectedLen, src.speedBps);
+    // 未证明源用更短超时：坏镜像 6 秒内判死，不拖住整轮下载
+    const timeout = src.proven ? baseTimeout : Math.min(baseTimeout, 6000);
     const req = blob.config({ timeout }).fetch("GET", src.url, { Range: `bytes=${start}-${end}` });
     activeRequests.add(req);
 
@@ -636,6 +703,8 @@ function createSourcePool(options: SourcePoolOptions): SourcePool {
         await fetchOnce(src, start, end, destPath, expectedLen, label);
         const ms = Math.max(1, Date.now() - startedAt);
         noteSourceSuccess(src.url, expectedLen, ms);
+        // 成功完成一块即证明该源可用，后续可参与多源并发聚合
+        src.proven = true;
         const h = getSourceHealthSnapshot()[src.host];
         if (h) {
           src.speedBps = h.speedBps;

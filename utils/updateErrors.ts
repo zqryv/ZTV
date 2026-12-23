@@ -22,10 +22,13 @@ export type UpdateFailureKind =
   | "tls" // 证书或 TLS 握手问题
   | "http-status" // 收到 4xx / 5xx
   | "invalid-content" // 200 但内容不是安装包（镜像错误页）
+  | "checksum" // SHA-256 / 长度校验不通过（文件损坏或被劫持）
+  | "no-source" // 所有候选下载源均不可用
   | "stalled" // 连上了但长时间无数据
   | "incomplete" // 下载完成但体积不对
   | "storage" // 本地写入失败
   | "unsupported" // 平台不支持应用内下载
+  | "cancelled" // 用户主动取消
   | "unknown";
 
 export interface UpdateFailure {
@@ -68,6 +71,27 @@ export function classifyUpdateFailure(
     text1: string,
     text2: string
   ): UpdateFailure => ({ kind, text1, text2, raw });
+
+  // ── 用户主动取消（不算失败，store 会单独处理，这里兜底） ────────────────
+  if (/已取消|canceled|cancelled|abort/.test(lower)) {
+    return make("cancelled", "已取消更新", "已保留已下载的分块，点击「继续下载」可接着下。");
+  }
+
+  // ── 校验失败：必须排在「体积不完整 / 分块」之前，避免被泛化为普通不完整 ──
+  if (/sha-?256|checksum|hash mismatch|verifyfailed|校验未通过|校验失败|安装包校验/.test(lower)) {
+    return make(
+      "checksum",
+      "安装包校验失败（SHA-256 不匹配）",
+      "下载内容与更新清单不一致，可能被网络中间设备篡改或镜像返回了坏包。应用已清理损坏文件并自动换源重试；若仍失败，请更换网络后重试或使用「浏览器下载」。"
+    );
+  }
+  if (/没有可用的下载源|没有可用地址|没有可用的下载地址|所有源均不可用|all sources failed/.test(lower)) {
+    return make(
+      "no-source",
+      "所有下载源均不可用",
+      "已尝试自有 Pages 源、GitHub 直连与国内加速镜像，当前网络下均未成功。请稍后重试、切换网络，或使用「浏览器下载」。"
+    );
+  }
 
   // ── 网络层：DNS / 连接失败 / 握手被重置 ──────────────────────────────
   if (
@@ -162,10 +186,10 @@ export function classifyUpdateFailure(
       "该镜像无法按范围返回字节，已自动停用它并切换到其它镜像。若全部镜像均如此，请使用「浏览器下载」。"
     );
   }
-  if (/增量|分块|拼装|校验|manifest|清单/.test(raw)) {
+  if (/增量|分块|拼装/.test(raw)) {
     return make(
       "incomplete",
-      "安装包校验未通过",
+      "安装包分块不完整",
       "已自动退回整包下载，请点击重试继续；若仍失败，请使用「浏览器下载」。"
     );
   }
@@ -205,11 +229,30 @@ export function summarizeFailures(failures: UpdateFailure[]): { text1: string; t
     return { text1: "更新失败", text2: "请稍后重试。" };
   }
   const kinds = new Set(failures.map((f) => f.kind));
+  const sourceCount = failures.length;
 
+  if (kinds.size === 1 && kinds.has("checksum")) {
+    return {
+      text1: "安装包校验失败（文件损坏）",
+      text2: `已尝试 ${sourceCount} 个下载源并校验 SHA-256，内容均与清单不一致。请检查网络是否被劫持，或改用「浏览器下载」。`,
+    };
+  }
   if (kinds.size === 1 && kinds.has("network-unreachable")) {
     return {
       text1: "所有更新通道均无法连接",
-      text2: "已尝试 GitHub 直连、国内加速镜像与多轮重试，当前网络仍无法访问更新服务器。请更换网络（如手机热点）后重试，或用「浏览器下载」。",
+      text2: `已尝试自有 Pages 源、GitHub 直连与 ${sourceCount} 个国内加速镜像并自动重试，当前网络（联通 / 电信 / 移动）仍无法访问更新服务器。请更换网络（如手机热点）后重试，或用「浏览器下载」。`,
+    };
+  }
+  if (kinds.has("no-source")) {
+    return {
+      text1: "所有下载源均不可用",
+      text2: "已尝试的下载源均未返回有效安装包。请稍后重试、切换网络，或使用「浏览器下载」。",
+    };
+  }
+  if (kinds.has("checksum")) {
+    return {
+      text1: "安装包校验失败（文件损坏）",
+      text2: "部分下载源返回了损坏内容，已自动清理并换源重试。请重新点击更新，或使用「浏览器下载」。",
     };
   }
   if (kinds.has("invalid-content") || kinds.has("http-status")) {

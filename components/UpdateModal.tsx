@@ -180,12 +180,17 @@ export function UpdateModal() {
             </ThemedText>
           )}
 
-          {error && <ThemedText style={styles.errorText}>{error}</ThemedText>}
+          {error && (
+            <View style={styles.errorBox}>
+              <ThemedText style={styles.errorTitle}>失败原因</ThemedText>
+              <ThemedText style={styles.errorText}>{error}</ThemedText>
+            </View>
+          )}
 
           {/* 失败时给出明确的下一步，而不是只显示红字 */}
           {!!error && inAppInstall && !downloading && (
             <ThemedText style={styles.hintText}>
-              已自动尝试自有 Pages 源、GitHub 直连与国内加速镜像，并按实测速度多源并行下载：失败分块自动换源、换源不清空已下载分块，安装包通过 SHA-256 校验后才会安装。可点「重试下载」继续；若仍失败，请用下方「浏览器下载」。
+              已自动尝试自有 Pages 源、GitHub 直连与国内加速镜像，并按实测速度多源并行下载：失败分块自动换源、网络瞬断自动重试一次、换源与重试都不清空已下载分块，安装包通过 SHA-256 校验后才会安装。可点「重试下载」继续；若仍失败，请用下方「浏览器下载」。
             </ThemedText>
           )}
 
@@ -392,11 +397,26 @@ const styles = StyleSheet.create({
     color: Colors.dark.text,
     textAlign: "center",
   },
+  errorBox: {
+    borderWidth: 1,
+    borderColor: "rgba(255,68,68,0.45)",
+    backgroundColor: "rgba(255,68,68,0.10)",
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    marginBottom: 8,
+  },
+  errorTitle: {
+    fontSize: Platform.isTV ? 12 : 10,
+    fontWeight: "800",
+    color: "#FF8A8A",
+    marginBottom: 3,
+  },
   errorText: {
     fontSize: Platform.isTV ? 16 : 14,
-    color: "#ff4444",
-    marginBottom: 8,
-    textAlign: "center",
+    color: "#ff6b6b",
+    textAlign: "left",
+    lineHeight: Platform.isTV ? 22 : 19,
   },
   deltaText: {
     fontSize: Platform.isTV ? 13 : 11,

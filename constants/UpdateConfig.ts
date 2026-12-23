@@ -129,9 +129,11 @@ for (let i = 0; i < Math.max(DOMESTIC_VERSION_MIRRORS.length, OVERSEAS_VERSION_M
  * 且下载器会在失败时自动顺延到下一个源。
  */
 export const DOWNLOAD_MIRROR_PREFIXES = [
+  // v2.8.1 更新引擎 v3.1：把近期实测仍能返回有效内容的加速通道前置；
+  // 真正的排序仍由下载器按实测吞吐与失败冷却动态决定。
+  "https://gh-proxy.com/",
   "https://ghproxy.net/",
   "https://ghfast.top/",
-  "https://gh-proxy.com/",
   "https://ghproxy.cc/",
   "https://gh-proxy.net/",
   "https://github.moeyy.xyz/",

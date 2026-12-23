@@ -38,7 +38,7 @@ let cachedStorage: {
 const STORAGE_KEY = "ztv_update_diagnostics_v1";
 const MAX_ENTRIES = 80;
 
-export type UpdatePhase = "check" | "manifest" | "source" | "download" | "verify" | "install";
+export type UpdatePhase = "check" | "manifest" | "source" | "download" | "retry" | "verify" | "install";
 export type UpdateDiagLevel = "info" | "warn" | "error";
 
 export interface UpdateDiagnosticEntry {

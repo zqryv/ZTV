@@ -40,6 +40,8 @@ export interface SearchInputProps {
   autoFocus?: boolean;
   /** 是否显示遥控器 OK 提示（默认跟随大屏） */
   showRemoteHint?: boolean;
+  /** 紧凑高度：电视 / 投影仪上避免搜索框过高把结果区挤到屏幕外 */
+  dense?: boolean;
 }
 
 export function SearchInput({
@@ -54,6 +56,7 @@ export function SearchInput({
   inputStyle,
   autoFocus = false,
   showRemoteHint,
+  dense = false,
 }: SearchInputProps) {
   const fallbackRef = useRef<TextInput>(null);
   const ref = inputRef ?? fallbackRef;
@@ -86,12 +89,14 @@ export function SearchInput({
         style={[
           styles.inputContainer,
           {
-            minHeight: metrics.minTouchTarget,
+            minHeight: dense
+              ? Math.max(42, Math.round(metrics.minTouchTarget * 0.82))
+              : metrics.minTouchTarget,
             borderColor: focused ? Colors.brand.accent : Colors.surface.border,
             borderWidth: focused ? metrics.focusBorderWidth : 1,
             backgroundColor: focused ? "rgba(0,230,168,0.10)" : Colors.surface.overlay,
             borderRadius: metrics.radiusSm,
-            paddingHorizontal: Math.round(metrics.gapSm + 4),
+            paddingHorizontal: Math.round(metrics.gapSm + (dense ? 2 : 4)),
           },
         ]}
       >

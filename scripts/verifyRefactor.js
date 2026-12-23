@@ -233,7 +233,7 @@ check("增量更新：界面展示复用比例与下载量",
   has("stores/updateStore.ts", "deltaInfo"));
 check("增量更新：错误归类覆盖增量/分块失败",
   has("utils/updateErrors.ts", "镜像不支持分块下载") &&
-  has("utils/updateErrors.ts", "安装包校验未通过"));
+  has("utils/updateErrors.ts", "安装包校验失败（SHA-256 不匹配）"));
 check("下载失败按原因归类并给出可操作提示",
   has("utils/updateErrors.ts", "classifyUpdateFailure") &&
   has("utils/updateErrors.ts", "summarizeFailures") &&
@@ -470,6 +470,40 @@ check("更新 v3：诊断日志与进度可视化（速度 / 剩余 / 来源 / �
   has("components/settings/UpdateSection.tsx", "downloadSpeedBps") &&
   has("components/settings/UpdateSection.tsx", "diagnostics") &&
   has("app/update.tsx", "diagnostics"));
+
+// v2.8.1 第十三轮：音乐大屏比例与焦点高亮 + 更新调度 / 失败原因增强
+check("音乐大屏比例收敛（4K 不再线性放大，内容区限宽居中）",
+  has("modules/music/musicLayout.ts", "getMusicMetrics") &&
+  has("modules/music/musicLayout.ts", "getMusicGrid") &&
+  has("modules/music/musicLayout.ts", "1.12") &&
+  has("modules/music/musicLayout.ts", "frameWidth") &&
+  has("modules/music/MusicScreen.tsx", "getMusicMetrics") &&
+  has("modules/music/MusicScreen.tsx", "contentFrame") &&
+  has("modules/music/MusicScreen.tsx", "dense={isTVLike}") &&
+  has("components/SearchInput.tsx", "dense?: boolean"));
+check("音乐遥控器焦点高亮与「已选中」角标（主按钮不再深色叠深色）",
+  has("modules/music/MusicScreen.tsx", "focusOnAccent") &&
+  has("modules/music/MusicScreen.tsx", "focusTint") &&
+  has("modules/music/MusicScreen.tsx", "focusBadge") &&
+  has("modules/music/MusicScreen.tsx", "已选中") &&
+  has("modules/music/MusicScreen.tsx", "boardChipFocusedActive") &&
+  has("modules/music/MusicScreen.tsx", "pillFocusedActive") &&
+  has("modules/music/MusicScreen.tsx", "playBtnFocused") &&
+  has("modules/music/musicLayout.ts", "focusBorderWidth: 4"));
+check("更新 v3.1：已证明源优先 + 未证明源单路探测（不被死镜像拖慢）",
+  has("services/updateDownloader.ts", "proven: boolean") &&
+  has("services/updateDownloader.ts", "unprovenInFlight") &&
+  has("services/updateDownloader.ts", "src.proven = true") &&
+  has("services/updateDownloader.ts", "src.proven ? baseTimeout : Math.min(baseTimeout, 6000)"));
+check("更新 v3.1：清单旧缓存不抢先命中 + 增量清单对冲 + 网络瞬断自动重试",
+  has("services/updateService.ts", "staleFallback") &&
+  has("services/updateService.ts", "sameLocalBuild") &&
+  has("services/updateService.ts", "600)") &&
+  has("services/updateService.ts", "网络瞬断") &&
+  has("services/updateService.ts", "networkRetried") &&
+  has("utils/updateErrors.ts", "checksum") &&
+  has("utils/updateErrors.ts", "no-source") &&
+  has("components/UpdateModal.tsx", "失败原因"));
 
 const passed = results.filter(Boolean).length;
 console.log(`\nRESULT ${passed}/${results.length}`);

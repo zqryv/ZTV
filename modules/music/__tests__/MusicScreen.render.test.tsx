@@ -474,6 +474,50 @@ describe("MusicScreen（MUSIC-UI-R2）", () => {
     expect(findByLabel(tree, "下一首")).toBeTruthy();
   });
 
+  it("遥控器聚焦曲目卡片时出现醒目焦点高亮与「已选中」角标", async () => {
+    const tree = await renderScreen();
+    const focusables = findAllByPredicate(
+      tree,
+      (node: any) =>
+        node?.props?.accessibilityLabel === "晴天 - 周杰伦" && typeof node?.props?.onFocus === "function",
+    );
+    expect(focusables.length).toBeGreaterThan(0);
+    const card = focusables[focusables.length - 1];
+
+    await act(async () => {
+      card.props.onFocus({});
+    });
+
+    // 聚焦后出现明确的「已选中」角标
+    expect(textOf(tree)).toContain("已选中");
+
+    // 焦点样式：4px 亮边（#9CFFE4）+ 提亮底色 + 放大
+    const styled = findAllByPredicate(
+      tree,
+      (node: any) => node?.props?.accessibilityLabel === "晴天 - 周杰伦" && node?.props?.style,
+    );
+    const styleList = styled.flatMap((node: any) =>
+      Array.isArray(node.props.style) ? node.props.style : [node.props.style],
+    );
+    const flat: any[] = [];
+    const collect = (value: any) => {
+      if (!value) return;
+      if (Array.isArray(value)) {
+        value.forEach(collect);
+        return;
+      }
+      if (typeof value === "object") flat.push(value);
+    };
+    collect(styleList);
+    expect(flat.some((item) => item.borderWidth >= 4 && item.borderColor === "#9CFFE4")).toBe(true);
+    expect(flat.some((item) => Array.isArray(item.transform) && item.transform[0]?.scale > 1)).toBe(true);
+
+    await act(async () => {
+      card.props.onBlur({});
+    });
+    expect(textOf(tree)).not.toContain("已选中");
+  });
+
   it("专辑封面与榜单封面保持 1:1 方形比例，不再被拉成扁长条", async () => {
     const tree = await renderScreen();
     const ratios: number[] = [];

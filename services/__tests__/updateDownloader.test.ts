@@ -733,6 +733,44 @@ describe("分块续传下载", () => {
     );
   });
 
+  it("多镜像首次下载：未证明的死镜像最多各占 1 路探测，主源成功一块后立即独占并发", async () => {
+    /**
+     * 真实场景：Pages 主源 + 多个国内加速镜像，其中大多数镜像已失效。
+     * 旧调度把 6 路并发平均分给前 3 个源，主源只拿到 2 路，其余 4 路要等
+     * 12 秒超时；现在主源成功一块后立刻证明可用，后续分块全部走主源，
+     * 死镜像各只探测 1 路，不影响主源吞吐。
+     */
+    const behavior: Record<string, SourceMode> = { "u://pages": "ok" };
+    for (let i = 1; i <= 5; i += 1) behavior[`u://dead${i}`] = "always-fail";
+    const { blob, bytesServed, requestCount } = makeFakeBlob({
+      totalBytes: TEST_TOTAL,
+      behavior,
+      fs,
+    });
+    const { downloadAsset } = loadDownloader(blob);
+
+    const startedAt = Date.now();
+    const result = await downloadAsset({
+      urls: ["u://pages", ...Object.keys(behavior).filter((u) => u !== "u://pages")],
+      targetUri: TARGET,
+      expectedBytes: TEST_TOTAL,
+      chunkSize: TEST_CHUNK,
+      concurrency: 4,
+    });
+    const elapsed = Date.now() - startedAt;
+
+    expect(result.usedUrl).toBe("u://pages");
+    expect(bytesServed.get("u://pages")).toBe(TEST_TOTAL);
+    for (let i = 1; i <= 5; i += 1) {
+      // 每个死镜像最多：首次探测 1 次 + 同源瞬断重试 1 次
+      expect(requestCount.get(`u://dead${i}`) ?? 0).toBeLessThanOrEqual(2);
+    }
+    expect(elapsed).toBeLessThan(3000);
+    expect(fs.files.get(TARGET_PATH)).toEqual(
+      Array.from({ length: TEST_TOTAL }, (_, i) => i % 251)
+    );
+  });
+
   it("慢源（连上后无响应）在短超时后被冷却并换源，不会拖满整轮下载", async () => {
     const { blob, bytesServed } = makeFakeBlob({
       totalBytes: TEST_TOTAL,

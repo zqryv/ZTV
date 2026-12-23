@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+/* eslint-env node */
 /**
  * v2.4.0 大屏适配校验：node scripts/verifyLargeScreenMatrix.js
  *
@@ -159,7 +160,7 @@ check("搜索页结果主区域全宽显示",
   !has("modules/search/SearchScreen.tsx", "leftColumnWide"));
 check("音乐全宽结果按可用内容宽度推导卡片宽",
   has("modules/music/MusicScreen.tsx", "gridCardWidth") &&
-  has("modules/music/MusicScreen.tsx", "metrics.contentWidth"));
+  has("modules/music/musicLayout.ts", "metrics.contentWidth"));
 check("系统字体缩放已关闭", has("components/ThemedText.tsx", "allowFontScaling={false}") &&
   has("components/ThemedText.tsx", "maxFontSizeMultiplier={1}"));
 check("TV 端 useScale 不再按宽度放大行高", !has("hooks/useScale.ts", "width / 1000"));

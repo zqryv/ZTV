@@ -65,12 +65,12 @@ describe("getReleaseAssetUrls（按网络区域重排）", () => {
     delete mockStorage.ztv_update_preferred_base;
   });
 
-  it("国内通道：首选 ghproxy.net，包含 ghfast.top，直连作为兜底保留", async () => {
+  it("国内通道：首选 gh-proxy.com，包含 ghproxy.net / ghfast.top，直连作为兜底保留", async () => {
     await setUpdateRegion("domestic");
     const urls = await getReleaseAssetUrls(DIRECT);
-    expect(urls[0]).toBe(`https://ghproxy.net/${DIRECT}`);
+    expect(urls[0]).toBe(`https://gh-proxy.com/${DIRECT}`);
     expect(urls).toContain(`https://ghfast.top/${DIRECT}`);
-    expect(urls).toContain(`https://gh-proxy.com/${DIRECT}`);
+    expect(urls).toContain(`https://ghproxy.net/${DIRECT}`);
     expect(urls).toContain(DIRECT);
     // 不应重复
     expect(new Set(urls).size).toBe(urls.length);

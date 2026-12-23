@@ -353,10 +353,13 @@ class UpdateService {
     if (!urls.length) return null;
     await this.loadManifestCache();
     const current = this.getCurrentVersion();
+    const localBuildId = String(getLocalBuildId() || "");
 
     return new Promise<UpdateManifest | null>((resolve) => {
       let settled = false;
       let pending = 0;
+      /** 非主源返回「与本机同一构建」时先记为兜底，避免 CDN 旧缓存抢先命中导致漏更新 */
+      let staleFallback: UpdateManifest | null = null;
       const controllers = new Set<AbortController>();
       const timers: Array<ReturnType<typeof setTimeout>> = [];
 
@@ -379,10 +382,28 @@ class UpdateService {
         pending += 1;
         const controller = new AbortController();
         controllers.add(controller);
+        const isPrimary = url === urls[0];
         this.fetchManifestCandidate(url, timeoutMs)
           .then((raw) => {
             const manifest = raw ? parseUpdateManifest(raw) : null;
             if (manifest && this.compareVersions(manifest.version, current) >= 0) {
+              const sameLocalBuild =
+                !isPrimary &&
+                manifest.version === current &&
+                !!localBuildId &&
+                manifest.buildId === localBuildId;
+              if (sameLocalBuild) {
+                // 镜像可能还是上一版缓存：先收着，继续等主源或其它返回更新构建的端点
+                if (!staleFallback) staleFallback = manifest;
+                recordDiagnostic(
+                  "manifest",
+                  `镜像返回与本机相同构建（${manifest.buildId.slice(0, 8)}），继续等待主源：${url.split("?")[0].slice(0, 48)}`,
+                  "warn"
+                );
+                pending -= 1;
+                if (pending === 0) finish(staleFallback);
+                return;
+              }
               finish(manifest);
               return;
             }
@@ -394,16 +415,16 @@ class UpdateService {
               );
             }
             pending -= 1;
-            if (pending === 0) finish(null);
+            if (pending === 0) finish(staleFallback);
           })
           .catch(() => {
             pending -= 1;
-            if (pending === 0) finish(null);
+            if (pending === 0) finish(staleFallback);
           });
       };
 
       // 总超时：兜底避免任何情况下一直转圈
-      timers.push(setTimeout(() => finish(null), timeoutMs + 600));
+      timers.push(setTimeout(() => finish(staleFallback), timeoutMs + 600));
       launch(urls[0]);
       // 900ms 后对冲：直链 + 前两个镜像
       timers.push(
@@ -569,30 +590,40 @@ class UpdateService {
       }
     };
 
+    /**
+     * 主源优先 + 延迟对冲（v3.1）：旧实现把 11 个增量清单地址同时发出，
+     * 已失效的加速镜像会一直占着连接，虽然首个成功会提前结束，但电视盒子上
+     * 同时挂 11 个 TLS 连接本身就会拖慢首包。现在 Pages 先发，600ms 未回
+     * 再放 Release 直链与前两个镜像，1500ms 后才放其余镜像。
+     */
     const manifest = await new Promise<DeltaManifest | null>((resolve) => {
-      let pending = urls.length;
       let settled = false;
+      const timers: Array<ReturnType<typeof setTimeout>> = [];
       const finish = (value: DeltaManifest | null) => {
         if (settled) return;
         settled = true;
-        clearTimeout(timer);
+        for (const t of timers) clearTimeout(t);
+        controller.abort();
         resolve(value);
       };
-      const timer = setTimeout(() => {
-        controller.abort();
-        finish(null);
-      }, 5000);
-      urls.forEach((url) => {
+      timers.push(setTimeout(() => finish(null), 5000));
+      const launch = (url: string) => {
+        if (settled) return;
         attempt(url).then((found) => {
-          if (found) {
-            controller.abort();
-            finish(found);
-            return;
-          }
-          pending -= 1;
-          if (pending === 0) finish(null);
+          if (found) finish(found);
         });
-      });
+      };
+      launch(urls[0]);
+      timers.push(
+        setTimeout(() => {
+          if (!settled) urls.slice(1, 4).forEach(launch);
+        }, 600)
+      );
+      timers.push(
+        setTimeout(() => {
+          if (!settled) urls.slice(4).forEach(launch);
+        }, 1500)
+      );
     });
 
     if (manifest) {
@@ -1263,7 +1294,8 @@ class UpdateService {
 
     const expectedSha256 = this.expectedAssetSha256 || pendingBase?.manifest.sha256 || "";
     let attemptUrls = urls;
-    for (let attempt = 0; attempt < 2; attempt += 1) {
+    let networkRetried = false;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
       try {
         const result = await downloadAsset({
           urls: attemptUrls,
@@ -1283,6 +1315,7 @@ class UpdateService {
         logger.info(
           `[Update] 下载完成 ${result.bytes} 字节，共 ${urls.length} 个候选源，实际用 ${result.usedUrl.slice(0, 60)}`
         );
+        recordDiagnostic("download", `下载完成 ${result.bytes} 字节，来源 ${result.usedUrl.split("/")[2] ?? result.usedUrl.slice(0, 32)}`);
         return result.uri;
       } catch (error) {
         const rawMessage = String(error instanceof Error ? error.message : error);
@@ -1297,19 +1330,40 @@ class UpdateService {
           continue;
         }
         const failures = ((error as any)?.failures ?? []) as UpdateFailure[];
-        this.lastDownloadFailures = failures;
-        const summary = summarizeFailures(
-          failures.length ? failures : [classifyUpdateFailure(error, "download")],
+        const effective = failures.length ? failures : [classifyUpdateFailure(error, "download")];
+        /**
+         * 网络瞬断（三大运营商晚高峰丢包、DNS 抖动）时，分块仍在磁盘上。
+         * 等待 1.2 秒后自动再来一轮，已下分块直接续传，用户不必手动点重试。
+         */
+        const transientOnly = effective.every(
+          (f) => f.kind === "network-unreachable" || f.kind === "stalled",
         );
+        if (transientOnly && !networkRetried) {
+          networkRetried = true;
+          this.lastDownloadFailures = effective;
+          recordDiagnostic(
+            "retry",
+            `网络瞬断（${effective[0]?.text1 ?? "连接中断"}），1.2 秒后自动重试，已下分块保留`,
+            "warn"
+          );
+          await new Promise((resolve) => setTimeout(resolve, 1200));
+          this.resetDownloadSignal();
+          attemptUrls = urls;
+          continue;
+        }
+        this.lastDownloadFailures = effective;
+        const summary = summarizeFailures(effective);
         logger.error(`[Update] 下载失败：${summary.text1} / ${summary.text2}`);
-        recordDiagnostic("download", `下载失败：${summary.text1}（${summary.text2}）`, "error");
+        recordDiagnostic("download", `下载失败：${summary.text1}（已尝试 ${urls.length} 个源：${summary.text2}）`, "error");
         Toast.show({
           type: "error",
           text1: summary.text1,
           text2: summary.text2,
           visibilityTime: 6000,
         });
-        throw new Error(summary.text1);
+        const wrapped = new Error(summary.text1) as Error & { failures?: UpdateFailure[] };
+        wrapped.failures = effective;
+        throw wrapped;
       }
     }
     throw new Error("下载失败");

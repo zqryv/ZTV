@@ -88,9 +88,9 @@ export const OVERSEAS_BASES = [GH_RAW, GH_WEB_RAW];
  * ——但它仍是海外/企业网络下的最优路径，因此保留在末位。
  */
 export const DOWNLOAD_MIRROR_PREFIXES = [
+  "https://gh-proxy.com/",
   "https://ghproxy.net/",
   "https://ghfast.top/",
-  "https://gh-proxy.com/",
   "https://ghproxy.cc/",
   "https://gh-proxy.net/",
   "https://github.moeyy.xyz/",

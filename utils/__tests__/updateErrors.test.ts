@@ -129,6 +129,52 @@ describe("classifyUpdateFailure — 兜底", () => {
   });
 });
 
+describe("classifyUpdateFailure — 校验与源汇总（v3.1）", () => {
+  it("SHA-256 不匹配归为 checksum，并提示清理换源", () => {
+    const f = classifyUpdateFailure(new Error("安装包校验未通过（SHA-256 不匹配）"), "download");
+    expect(f.kind).toBe("checksum");
+    expect(f.text1).toContain("校验失败");
+    expect(f.text2).toContain("换源");
+  });
+
+  it("verifyFailed 标记也能识别为 checksum", () => {
+    const err: any = new Error("hash mismatch");
+    err.verifyFailed = true;
+    expect(classifyUpdateFailure(err, "download").kind).toBe("checksum");
+  });
+
+  it("没有可用下载源归为 no-source", () => {
+    const f = classifyUpdateFailure(new Error("没有可用的下载地址"), "download");
+    expect(f.kind).toBe("no-source");
+    expect(f.text1).toContain("所有下载源");
+  });
+
+  it("用户取消归为 cancelled", () => {
+    expect(classifyUpdateFailure(new Error("已取消"), "download").kind).toBe("cancelled");
+  });
+
+  it("全部校验失败时汇总提示检查网络劫持或浏览器下载", () => {
+    const s = summarizeFailures([
+      classifyUpdateFailure(new Error("安装包校验未通过（SHA-256 不匹配）"), "download"),
+      classifyUpdateFailure(new Error("hash mismatch"), "download"),
+    ]);
+    expect(s.text1).toContain("校验失败");
+    expect(s.text2).toContain("2 个下载源");
+    expect(s.text2).toContain("浏览器下载");
+  });
+
+  it("三大运营商网络全不通时提示换网络并说明已尝试源数量", () => {
+    const s = summarizeFailures([
+      classifyUpdateFailure(new Error("Connection reset"), "download"),
+      classifyUpdateFailure(new Error("ETIMEDOUT"), "download"),
+      classifyUpdateFailure(new Error("Unable to resolve host"), "download"),
+    ]);
+    expect(s.text1).toContain("所有更新通道均无法连接");
+    expect(s.text2).toContain("联通 / 电信 / 移动");
+    expect(s.text2).toContain("3 个国内加速镜像");
+  });
+});
+
 describe("summarizeFailures", () => {
   it("全部源都连不上时明确告知换网络", () => {
     const s = summarizeFailures([

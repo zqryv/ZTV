@@ -64,14 +64,14 @@ import Toast from "react-native-toast-message";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { ThemedView } from "@/components/ThemedView";
 import { ThemedText } from "@/components/ThemedText";
-import { StyledButton } from "@/components/StyledButton";
 import { SearchInput } from "@/components/SearchInput";
 import { FocusablePressable } from "@/components/FocusablePressable";
 import { FocusableTextInput } from "@/components/FocusableTextInput";
 import { loadMusicCore, preparePlayback, recordMusicFailure, restoreMusicQuery } from "./musicCore";
+import { getMusicGrid, getMusicMetrics, MusicMetrics } from "./musicLayout";
 import { Colors } from "@/constants/Colors";
 import { useResponsiveLayout } from "@/hooks/useResponsiveLayout";
-import { useCompactLayout, CompactMetrics } from "@/utils/DesignTokens";
+import { useCompactLayout } from "@/utils/DesignTokens";
 import { useSafeTVEventHandler } from "@/hooks/useSafeTVEventHandler";
 import { getCommonResponsiveStyles } from "@/utils/ResponsiveStyles";
 import ResponsiveNavigation from "@/components/navigation/ResponsiveNavigation";
@@ -142,7 +142,8 @@ export default function MusicScreen() {
   const responsiveConfig = useResponsiveLayout();
   const commonStyles = getCommonResponsiveStyles(responsiveConfig);
   const { spacing } = responsiveConfig;
-  const metrics = useCompactLayout();
+  const baseMetrics = useCompactLayout();
+  const metrics = useMemo(() => getMusicMetrics(baseMetrics), [baseMetrics]);
   const { isWide, isTVLike } = metrics;
   const router = useRouter();
   // 从搜索页点歌曲跳转过来时携带 q（检索词）/ play（要直接播放的歌名）/ artist
@@ -152,22 +153,14 @@ export default function MusicScreen() {
   const routeArtist = typeof routeParams.artist === "string" ? routeParams.artist.trim() : "";
 
   /**
-   * 全宽结果区列数：按「单张卡片约 240~280 宽」自适应铺满内容宽度（电视最多 6 列），
-   * 宽屏 2~4 列，手机单列；卡片宽度由可用宽度均分，配合 1:1 方形封面比例保持协调，
-   * 避免旧版 4 列固定宽 + 1.7 扁平封面把专辑图拉成扁长条。
+   * 全宽结果区列数（v2.8.1 MUSIC-UI-R3）：
+   * 大屏按「目标卡片宽度（随分辨率收敛）反推列数」，1080p 约 7 列 × 261px，
+   * 4K 不再把卡片放大成巨幅；宽屏 2~4 列，手机单列。卡片宽度由可用宽度均分，
+   * 封面保持 1:1 方形比例。
    */
-  const gridColumns = isWide
-    ? Math.max(
-        2,
-        Math.min(
-          Math.floor((metrics.contentWidth + metrics.gapSm) / (240 + metrics.gapSm)),
-          isTVLike ? 6 : 4,
-        ),
-      )
-    : 1;
-  const gridCardWidth = Math.max(
-    150,
-    Math.floor((metrics.contentWidth - metrics.gapSm * Math.max(0, gridColumns - 1)) / gridColumns),
+  const { columns: gridColumns, cardWidth: gridCardWidth } = useMemo(
+    () => getMusicGrid(metrics, isWide),
+    [metrics, isWide],
   );
 
   const {
@@ -769,37 +762,49 @@ export default function MusicScreen() {
           focusStyle={dyn.gridCardFocused}
           accessibilityLabel={`${item.title}${item.artist ? ` - ${item.artist}` : ""}`}
         >
-          <View style={dyn.gridCoverWrap}>
-            {coverInner}
-            {isCurrent && (
-              <View style={dyn.playingBadge}>
-                <Play size={11} color={Colors.brand.onAccent} fill={Colors.brand.onAccent} />
-                <ThemedText style={dyn.playingBadgeText}>
-                  {isResolving || playback.isLoading ? "解析中" : playback.isPlaying ? "播放中" : "已暂停"}
-                </ThemedText>
+          {({ focused }) => (
+            <>
+              <View style={dyn.gridCoverWrap}>
+                {coverInner}
+                {isCurrent && (
+                  <View style={dyn.playingBadge}>
+                    <Play size={11} color={Colors.brand.onAccent} fill={Colors.brand.onAccent} />
+                    <ThemedText style={dyn.playingBadgeText}>
+                      {isResolving || playback.isLoading ? "解析中" : playback.isPlaying ? "播放中" : "已暂停"}
+                    </ThemedText>
+                  </View>
+                )}
+                {focused && (
+                  <View style={dyn.focusBadge}>
+                    <ThemedText style={dyn.focusBadgeText}>▶ 已选中</ThemedText>
+                  </View>
+                )}
               </View>
-            )}
-          </View>
-          <ThemedText style={[dyn.gridTitle, isCurrent && dyn.gridTitleActive]} numberOfLines={1}>
-            {item.title}
-          </ThemedText>
-          <ThemedText style={dyn.gridMeta} numberOfLines={1}>
-            {meta || item.album || "我的音乐"}
-          </ThemedText>
-          <View style={dyn.gridBadgeRow}>
-            {stateBadge}
-            {isFav && <Heart size={12} color={Colors.brand.live} fill={Colors.brand.live} />}
-            {isCustom && (
-              <TouchableOpacity
-                onPress={() => handleDelete(item)}
-                style={dyn.gridDelete}
-                hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
-                accessibilityLabel={`删除 ${item.title}`}
+              <ThemedText
+                style={[dyn.gridTitle, isCurrent && dyn.gridTitleActive, focused && dyn.gridTitleFocused]}
+                numberOfLines={1}
               >
-                <Trash2 size={13} color={Colors.text.tertiary} />
-              </TouchableOpacity>
-            )}
-          </View>
+                {item.title}
+              </ThemedText>
+              <ThemedText style={dyn.gridMeta} numberOfLines={1}>
+                {meta || item.album || "我的音乐"}
+              </ThemedText>
+              <View style={dyn.gridBadgeRow}>
+                {stateBadge}
+                {isFav && <Heart size={12} color={Colors.brand.live} fill={Colors.brand.live} />}
+                {isCustom && (
+                  <TouchableOpacity
+                    onPress={() => handleDelete(item)}
+                    style={dyn.gridDelete}
+                    hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+                    accessibilityLabel={`删除 ${item.title}`}
+                  >
+                    <Trash2 size={13} color={Colors.text.tertiary} />
+                  </TouchableOpacity>
+                )}
+              </View>
+            </>
+          )}
         </FocusablePressable>
       );
     }
@@ -813,26 +818,38 @@ export default function MusicScreen() {
         focusStyle={dyn.trackRowFocused}
         accessibilityLabel={`${item.title}${item.artist ? ` - ${item.artist}` : ""}`}
       >
-        {coverInner}
-        <View style={dyn.trackInfo}>
-          <ThemedText style={[dyn.trackTitle, isCurrent && dyn.trackTitleActive]} numberOfLines={1}>
-            {item.title}
-          </ThemedText>
-          <ThemedText style={dyn.trackArtist} numberOfLines={1}>
-            {meta || item.album || "我的音乐"}
-          </ThemedText>
-        </View>
-        {isFav && <Heart size={13} color={Colors.brand.live} fill={Colors.brand.live} />}
-        {stateBadge}
-        {isCustom && (
-          <TouchableOpacity
-            onPress={() => handleDelete(item)}
-            style={dyn.deleteBtn}
-            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-            accessibilityLabel={`删除 ${item.title}`}
-          >
-            <Trash2 size={15} color={Colors.text.tertiary} />
-          </TouchableOpacity>
+        {({ focused }) => (
+          <>
+            {coverInner}
+            <View style={dyn.trackInfo}>
+              <ThemedText
+                style={[dyn.trackTitle, isCurrent && dyn.trackTitleActive, focused && dyn.trackTitleFocused]}
+                numberOfLines={1}
+              >
+                {item.title}
+              </ThemedText>
+              <ThemedText style={dyn.trackArtist} numberOfLines={1}>
+                {meta || item.album || "我的音乐"}
+              </ThemedText>
+            </View>
+            {focused && (
+              <View style={dyn.rowFocusBadge}>
+                <ThemedText style={dyn.focusBadgeText}>▶ 已选中</ThemedText>
+              </View>
+            )}
+            {isFav && <Heart size={13} color={Colors.brand.live} fill={Colors.brand.live} />}
+            {stateBadge}
+            {isCustom && (
+              <TouchableOpacity
+                onPress={() => handleDelete(item)}
+                style={dyn.deleteBtn}
+                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                accessibilityLabel={`删除 ${item.title}`}
+              >
+                <Trash2 size={15} color={Colors.text.tertiary} />
+              </TouchableOpacity>
+            )}
+          </>
         )}
       </FocusablePressable>
     );
@@ -897,7 +914,7 @@ export default function MusicScreen() {
           style={[dyn.roundButton, dyn.roundButtonAccent]}
           onPress={openAddModal}
           accessibilityLabel="添加音源"
-          focusStyle={dyn.roundButtonFocused}
+          focusStyle={dyn.roundButtonAccentFocused}
         >
           <Plus size={metrics.body + 4} color={Colors.brand.onAccent} />
         </FocusablePressable>
@@ -922,6 +939,7 @@ export default function MusicScreen() {
         }}
         placeholder="搜索歌名 / 歌手 / 专辑"
         style={dyn.searchInputWrap}
+        dense={isTVLike}
       />
       <FocusablePressable
         style={dyn.keyboardButton}
@@ -932,37 +950,53 @@ export default function MusicScreen() {
         <KeyboardIcon size={metrics.body + 2} color={Colors.brand.accent} />
         <ThemedText style={dyn.keyboardButtonText}>键盘</ThemedText>
       </FocusablePressable>
-      <StyledButton
-        text={loading ? "…" : "搜索"}
-        variant="primary"
-        onPress={handleSearch}
-        disabled={loading}
+      <FocusablePressable
         style={dyn.smallButton}
-        textStyle={dyn.pillText}
-      />
+        onPress={handleSearch}
+        accessibilityLabel="搜索"
+        focusStyle={dyn.smallButtonFocused}
+      >
+        <ThemedText style={dyn.smallButtonText}>{loading ? "…" : "搜索"}</ThemedText>
+      </FocusablePressable>
     </View>
   );
 
   /** 板块切换 */
   const boardBar = (
     <ScrollView horizontal showsHorizontalScrollIndicator={false} style={dyn.boardBar}>
-      {BOARDS.map((item) => (
-        <FocusablePressable
-          key={item.id}
-          onPress={() => {
-            setBoard(item.id);
-            if (item.id === "charts" && !loading) void loadChartBoard(chartId);
-            if (item.id === "discover" && sourceMode !== "builtin" && displayTracks.length === 0) {
-              void loadSource(sourceMode, "", genre, provider, true);
-            }
-          }}
-          style={[dyn.boardChip, board === item.id && dyn.boardChipActive]}
-          focusStyle={dyn.boardChipFocused}
-          accessibilityLabel={`${item.label}板块`}
-        >
-          <ThemedText style={[dyn.boardText, board === item.id && dyn.boardTextActive]}>{item.label}</ThemedText>
-        </FocusablePressable>
-      ))}
+      {BOARDS.map((item) => {
+        const active = board === item.id;
+        return (
+          <FocusablePressable
+            key={item.id}
+            onPress={() => {
+              setBoard(item.id);
+              if (item.id === "charts" && !loading) void loadChartBoard(chartId);
+              if (item.id === "discover" && sourceMode !== "builtin" && displayTracks.length === 0) {
+                void loadSource(sourceMode, "", genre, provider, true);
+              }
+            }}
+            style={[dyn.boardChip, active && dyn.boardChipActive]}
+            focusStyle={active ? dyn.boardChipFocusedActive : dyn.boardChipFocused}
+            accessibilityLabel={`${item.label}板块`}
+          >
+            {({ focused }) => (
+              <View style={dyn.boardChipInner}>
+                {active && <View style={dyn.boardActiveDot} />}
+                <ThemedText
+                  style={[
+                    dyn.boardText,
+                    active && dyn.boardTextActive,
+                    focused && !active && dyn.boardTextFocused,
+                  ]}
+                >
+                  {item.label}
+                </ThemedText>
+              </View>
+            )}
+          </FocusablePressable>
+        );
+      })}
     </ScrollView>
   );
 
@@ -975,62 +1009,56 @@ export default function MusicScreen() {
     </View>
   ) : null;
 
+  /** 筛选胶囊：选中态实心翡翠绿，聚焦态高亮描边 + 发光 + 轻微放大（不与选中态混淆） */
+  const renderPill = (
+    key: string,
+    label: string,
+    selected: boolean,
+    onPress: () => void,
+    accessibilityLabel?: string,
+  ) => (
+    <FocusablePressable
+      key={key}
+      onPress={onPress}
+      style={[dyn.pill, selected && dyn.pillActive]}
+      focusStyle={selected ? dyn.pillFocusedActive : dyn.pillFocused}
+      accessibilityLabel={accessibilityLabel ?? label}
+    >
+      {({ focused }) => (
+        <ThemedText
+          style={[dyn.pillText, selected && dyn.pillTextActive, focused && !selected && dyn.pillTextFocused]}
+        >
+          {label}
+        </ThemedText>
+      )}
+    </FocusablePressable>
+  );
+
   // ── 筛选面板（可折叠） ───────────────────────────────────────────────────
   const filterPanel = discoverOpen ? (
     <View style={dyn.discoverPanel}>
       <ThemedText style={dyn.fieldLabel}>音源</ThemedText>
       <ScrollView horizontal showsHorizontalScrollIndicator={false} style={dyn.filterBar}>
-        {MUSIC_SOURCES.map((s) => (
-          <StyledButton
-            key={s.id}
-            text={s.name}
-            isSelected={sourceMode === s.id}
-            variant="default"
-            onPress={() => switchSource(s.id)}
-            style={dyn.pill}
-            textStyle={dyn.pillText}
-          />
-        ))}
+        {MUSIC_SOURCES.map((s) =>
+          renderPill(s.id, s.name, sourceMode === s.id, () => switchSource(s.id), `音源 ${s.name}`),
+        )}
       </ScrollView>
 
       {sourceMode === "latest" && (
         <>
           <ThemedText style={dyn.fieldLabel}>曲库</ThemedText>
           <ScrollView horizontal showsHorizontalScrollIndicator={false} style={dyn.filterBar}>
-            <StyledButton
-              text="全部曲库"
-              isSelected={provider === "all"}
-              variant="default"
-              onPress={() => switchProvider("all")}
-              style={dyn.pill}
-              textStyle={dyn.pillText}
-            />
-            {MUSIC_PROVIDERS.map((p) => (
-              <StyledButton
-                key={p.id}
-                text={p.name}
-                isSelected={provider === p.id}
-                variant="default"
-                onPress={() => switchProvider(p.id)}
-                style={dyn.pill}
-                textStyle={dyn.pillText}
-              />
-            ))}
+            {renderPill("provider-all", "全部曲库", provider === "all", () => switchProvider("all"))}
+            {MUSIC_PROVIDERS.map((p) =>
+              renderPill(p.id, p.name, provider === p.id, () => switchProvider(p.id), `曲库 ${p.name}`),
+            )}
           </ScrollView>
 
           <ThemedText style={dyn.fieldLabel}>风格</ThemedText>
           <ScrollView horizontal showsHorizontalScrollIndicator={false} style={dyn.filterBar}>
-            {MUSIC_GENRES.map((g) => (
-              <StyledButton
-                key={g}
-                text={g}
-                isSelected={genre === g}
-                variant="default"
-                onPress={() => switchGenre(g)}
-                style={dyn.pill}
-                textStyle={dyn.pillText}
-              />
-            ))}
+            {MUSIC_GENRES.map((g) =>
+              renderPill(g, g, genre === g, () => switchGenre(g), `风格 ${g}`),
+            )}
           </ScrollView>
         </>
       )}
@@ -1039,20 +1067,18 @@ export default function MusicScreen() {
         <>
           <ThemedText style={dyn.fieldLabel}>榜单</ThemedText>
           <ScrollView horizontal showsHorizontalScrollIndicator={false} style={dyn.filterBar}>
-            {MUSIC_CHARTS.map((chart) => (
-              <StyledButton
-                key={chart.id}
-                text={chart.name}
-                isSelected={chartId === chart.id}
-                variant="default"
-                onPress={() => {
+            {MUSIC_CHARTS.map((chart) =>
+              renderPill(
+                chart.id,
+                chart.name,
+                chartId === chart.id,
+                () => {
                   setChartId(chart.id);
                   void loadChartBoard(chart.id);
-                }}
-                style={dyn.pill}
-                textStyle={dyn.pillText}
-              />
-            ))}
+                },
+                `榜单 ${chart.name}`,
+              ),
+            )}
           </ScrollView>
         </>
       )}
@@ -1063,17 +1089,15 @@ export default function MusicScreen() {
           <ScrollView horizontal showsHorizontalScrollIndicator={false} style={dyn.filterBar}>
             {playlists
               .filter((p) => p.id !== "playlist-online")
-              .map((p) => (
-                <StyledButton
-                  key={p.id}
-                  text={`${p.name} (${p.trackIds.length})`}
-                  isSelected={activePlaylistId === p.id}
-                  variant="default"
-                  onPress={() => setActivePlaylist(p.id)}
-                  style={dyn.pill}
-                  textStyle={dyn.pillText}
-                />
-              ))}
+              .map((p) =>
+                renderPill(
+                  p.id,
+                  `${p.name} (${p.trackIds.length})`,
+                  activePlaylistId === p.id,
+                  () => setActivePlaylist(p.id),
+                  `歌单 ${p.name}`,
+                ),
+              )}
           </ScrollView>
         </>
       )}
@@ -1240,7 +1264,7 @@ export default function MusicScreen() {
         <FocusablePressable
           style={[dyn.miniCtrl, dyn.miniPlay]}
           onPress={() => void handleToggle()}
-          focusStyle={dyn.miniCtrlFocused}
+          focusStyle={dyn.miniPlayFocused}
           accessibilityLabel="播放或暂停"
         >
           {resolvingId || playback.isLoading ? (
@@ -1418,7 +1442,7 @@ export default function MusicScreen() {
                   <FocusablePressable
                     onPress={() => setLyricsVisible((v) => !v)}
                     style={[dyn.toolButton, lyricsVisible && dyn.toolButtonActive]}
-                    focusStyle={dyn.toolButtonFocused}
+                    focusStyle={lyricsVisible ? dyn.toolButtonFocusedActive : dyn.toolButtonFocused}
                     accessibilityLabel="歌词"
                   >
                     <Mic2 size={metrics.body + 2} color={lyricsVisible ? Colors.brand.accent : Colors.text.secondary} />
@@ -1427,7 +1451,7 @@ export default function MusicScreen() {
                   <FocusablePressable
                     onPress={() => setVolumeVisible((v) => !v)}
                     style={[dyn.toolButton, volumeVisible && dyn.toolButtonActive]}
-                    focusStyle={dyn.toolButtonFocused}
+                    focusStyle={volumeVisible ? dyn.toolButtonFocusedActive : dyn.toolButtonFocused}
                     accessibilityLabel="音量"
                   >
                     <Volume2 size={metrics.body + 2} color={volumeVisible ? Colors.brand.accent : Colors.text.secondary} />
@@ -1469,7 +1493,7 @@ export default function MusicScreen() {
                           void audioPlayer.setVolume(v);
                         }}
                         style={[dyn.volumeChip, volume === v && dyn.volumeChipActive]}
-                        focusStyle={dyn.volumeChipFocused}
+                        focusStyle={volume === v ? dyn.volumeChipFocusedActive : dyn.volumeChipFocused}
                         accessibilityLabel={`音量 ${Math.round(v * 100)}%`}
                       >
                         <ThemedText style={[dyn.volumeText, volume === v && dyn.volumeTextActive]}>
@@ -1574,7 +1598,7 @@ export default function MusicScreen() {
                 key={g}
                 onPress={() => setNewGenre(g)}
                 style={[dyn.genreChip, newGenre === g && dyn.genreChipActive]}
-                focusStyle={dyn.genreChipFocused}
+                focusStyle={newGenre === g ? dyn.genreChipFocusedActive : dyn.genreChipFocused}
                 accessibilityLabel={`选择分类 ${g}`}
               >
                 <ThemedText style={[dyn.genreChipText, newGenre === g && dyn.genreChipTextActive]}>{g}</ThemedText>
@@ -1609,7 +1633,7 @@ export default function MusicScreen() {
               onPress={() => void handleAddSource()}
               accessibilityLabel="保存并播放新音源"
               style={[dyn.modalBtn, dyn.modalBtnPrimary]}
-              focusStyle={dyn.modalBtnFocused}
+              focusStyle={dyn.modalBtnPrimaryFocused}
               hasTVPreferredFocus
             >
               <ThemedText style={dyn.modalBtnPrimaryText}>添加并播放</ThemedText>
@@ -1648,7 +1672,7 @@ export default function MusicScreen() {
                 setQualityModalVisible(false);
               }}
               style={[dyn.qualityRow, quality === q && dyn.qualityRowActive]}
-              focusStyle={dyn.modalBtnFocused}
+              focusStyle={dyn.qualityRowFocused}
               accessibilityLabel={`音质 ${QUALITY_LABELS[q]}`}
             >
               <ThemedText style={dyn.qualityLabel}>{QUALITY_LABELS[q]}</ThemedText>
@@ -1662,16 +1686,18 @@ export default function MusicScreen() {
 
   const content = (
     <ThemedView style={[commonStyles.container, dyn.container]}>
-      {pageHeader}
-      {searchRow}
-      {boardBar}
-      {errorBanner}
-      {filterPanel}
-      <View style={dyn.resultsMain}>
-        {listTitle}
-        {trackGrid}
+      <View style={dyn.contentFrame}>
+        {pageHeader}
+        {searchRow}
+        {boardBar}
+        {errorBanner}
+        {filterPanel}
+        <View style={dyn.resultsMain}>
+          {listTitle}
+          {trackGrid}
+        </View>
+        {miniPlayer}
       </View>
-      {miniPlayer}
       {addSourceModal}
       {qualityModal}
       {playerModal}
@@ -1690,41 +1716,68 @@ export default function MusicScreen() {
 /** 胶囊圆角，避免在每个样式里重复魔法数字 */
 const RadiusChip = 18;
 
-/** 统一焦点环：粗描边 + 半透明底色 + 发光阴影，电视 10-foot 距离清晰可辨 */
-const focusRing = (m: CompactMetrics) => ({
+/**
+ * 统一焦点环（v2.8.1 MUSIC-UI-R3）：4px 亮薄荷色描边 + 翡翠绿发光 + 抬高层级。
+ *
+ * 旧焦点环把 `backgroundColor` 一并覆盖成半透明深绿，落在「主按钮 / 选中胶囊」
+ * 这类本来就是实心翡翠绿的控件上时，深色文字和图标会变成「深色叠深色」，
+ * 聚焦后反而看不清 —— 这就是遥控器操作时「不知道当前选中谁」的直接原因。
+ * 现在焦点环只负责描边 / 发光 / 层级，底色由 focusTint（普通控件）与
+ * focusOnAccent（主按钮保留实心底 + 白色亮边）分别处理。
+ */
+const focusRing = (m: MusicMetrics) => ({
   borderWidth: m.focusBorderWidth,
-  borderColor: Colors.brand.accent,
-  backgroundColor: "rgba(0,230,168,0.16)",
+  borderColor: "#9CFFE4",
   shadowColor: Colors.brand.accent,
-  shadowOpacity: 0.8,
-  shadowRadius: 10,
+  shadowOpacity: 1,
+  shadowRadius: 16,
   shadowOffset: { width: 0, height: 0 },
-  elevation: 8,
+  elevation: 14,
+  zIndex: 12,
 });
 
-const createStyles = (m: CompactMetrics, spacing: number, gridCardWidth: number) =>
+/** 普通深色控件聚焦时的提亮底色 */
+const focusTint = { backgroundColor: "rgba(0,230,168,0.24)" };
+
+/** 主按钮 / 选中胶囊聚焦：保留实心翡翠绿底，改用白色亮边 + 白色发光 */
+const focusOnAccent = {
+  borderColor: "#FFFFFF",
+  shadowColor: "#FFFFFF",
+  shadowOpacity: 0.95,
+  shadowRadius: 14,
+};
+
+const createStyles = (m: MusicMetrics, spacing: number, gridCardWidth: number) =>
   StyleSheet.create({
     container: {
       flex: 1,
       minHeight: 0,
-      paddingTop: m.isTVLike ? Math.min(24, spacing * 1.5) : 0,
+      paddingTop: m.isTVLike ? Math.min(14, spacing * 0.9) : 0,
       paddingHorizontal: spacing,
       paddingBottom: spacing / 2,
+    },
+    /** 大屏内容限宽居中：4K / 超宽屏不再把卡片和标题拉成巨幅 */
+    contentFrame: {
+      flex: 1,
+      minHeight: 0,
+      width: "100%",
+      maxWidth: m.frameWidth,
+      alignSelf: "center",
     },
     pageHeader: {
       flexDirection: "row",
       alignItems: "center",
       justifyContent: "space-between",
       marginBottom: m.gapSm,
-      marginTop: m.isTVLike ? m.gap : m.gap / 2,
+      marginTop: m.isTVLike ? m.gapSm : m.gap / 2,
       gap: 8,
     },
     pageTitleRow: { flexDirection: "row", alignItems: "center", gap: 8, flex: 1, minWidth: 0 },
     pageTitleText: { flexShrink: 1, minWidth: 0 },
     badge: {
-      width: Math.max(Math.round(m.minTouchTarget * 0.8), m.headerHeight - 4),
-      height: Math.max(Math.round(m.minTouchTarget * 0.8), m.headerHeight - 4),
-      borderRadius: m.radiusSm - 2,
+      width: m.headerHeight,
+      height: m.headerHeight,
+      borderRadius: m.radiusSm,
       alignItems: "center",
       justifyContent: "center",
     },
@@ -1732,17 +1785,18 @@ const createStyles = (m: CompactMetrics, spacing: number, gridCardWidth: number)
     pageSubtitle: { fontSize: m.caption, color: Colors.text.tertiary, marginTop: 2 },
     headerActions: { flexDirection: "row", alignItems: "center", gap: 6 },
     roundButton: {
-      width: Math.max(Math.round(m.minTouchTarget * 0.8), m.headerHeight - 4),
-      height: Math.max(Math.round(m.minTouchTarget * 0.8), m.headerHeight - 4),
-      borderRadius: m.headerHeight,
+      width: m.headerHeight,
+      height: m.headerHeight,
+      borderRadius: m.headerHeight / 2,
       alignItems: "center",
       justifyContent: "center",
       backgroundColor: Colors.surface.overlay,
       borderWidth: 1,
       borderColor: Colors.surface.border,
     },
-    roundButtonFocused: focusRing(m),
+    roundButtonFocused: { ...focusRing(m), ...focusTint, transform: [{ scale: 1.06 }] },
     roundButtonAccent: { backgroundColor: Colors.brand.accent, borderColor: Colors.brand.accent },
+    roundButtonAccentFocused: { ...focusRing(m), ...focusOnAccent, transform: [{ scale: 1.06 }] },
     qualityBadge: { fontSize: m.caption, fontWeight: "800", color: Colors.brand.accent },
 
     // 全宽搜索栏
@@ -1753,7 +1807,7 @@ const createStyles = (m: CompactMetrics, spacing: number, gridCardWidth: number)
       alignItems: "center",
       gap: 5,
       paddingHorizontal: 10,
-      height: Math.max(Math.round(m.minTouchTarget * 0.8), m.headerHeight - 4),
+      height: m.headerHeight,
       borderRadius: RadiusChip,
       backgroundColor: Colors.surface.overlay,
       borderWidth: 1,
@@ -1762,27 +1816,36 @@ const createStyles = (m: CompactMetrics, spacing: number, gridCardWidth: number)
     keyboardButtonText: { fontSize: m.caption, fontWeight: "700", color: Colors.brand.accent },
     smallButton: {
       borderRadius: RadiusChip,
-      paddingHorizontal: 14,
-      height: Math.max(Math.round(m.minTouchTarget * 0.8), m.headerHeight - 4),
+      paddingHorizontal: 16,
+      height: m.headerHeight,
       justifyContent: "center",
+      backgroundColor: Colors.brand.accent,
+      borderWidth: 1,
+      borderColor: Colors.brand.accent,
     },
+    smallButtonFocused: { ...focusRing(m), ...focusOnAccent, transform: [{ scale: 1.05 }] },
+    smallButtonText: { fontSize: m.caption + 1, fontWeight: "800", color: Colors.brand.onAccent },
 
     boardBar: { flexGrow: 0, marginBottom: m.gapSm },
     boardChip: {
-      paddingHorizontal: 14,
-      paddingVertical: 6,
+      paddingHorizontal: 12,
+      paddingVertical: 4,
       borderRadius: RadiusChip,
       marginRight: 6,
       backgroundColor: Colors.surface.raised,
       borderWidth: 1,
       borderColor: Colors.surface.border,
-      minHeight: Math.round(m.minTouchTarget * 0.62),
+      minHeight: Math.round(m.keyHeight * 0.82),
       justifyContent: "center",
     },
+    boardChipInner: { flexDirection: "row", alignItems: "center", gap: 5 },
+    boardActiveDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: Colors.brand.onAccent },
     boardChipActive: { backgroundColor: Colors.brand.accent, borderColor: Colors.brand.accent },
-    boardChipFocused: focusRing(m),
+    boardChipFocused: { ...focusRing(m), ...focusTint, transform: [{ scale: 1.06 }] },
+    boardChipFocusedActive: { ...focusRing(m), ...focusOnAccent, transform: [{ scale: 1.06 }] },
     boardText: { fontSize: m.caption + 1, fontWeight: "600", color: Colors.text.secondary },
     boardTextActive: { color: Colors.brand.onAccent, fontWeight: "800" },
+    boardTextFocused: { color: "#EFFFFA", fontWeight: "800" },
 
     // 筛选
     discoverPanel: {
@@ -1795,10 +1858,24 @@ const createStyles = (m: CompactMetrics, spacing: number, gridCardWidth: number)
       marginBottom: m.gapSm,
       maxHeight: m.contentHeight * 0.36,
     },
-    fieldLabel: { fontSize: m.caption, color: Colors.text.tertiary, marginBottom: 4, marginTop: 2 },
+    fieldLabel: { fontSize: m.caption, color: Colors.text.tertiary, marginBottom: 3, marginTop: 2 },
     filterBar: { flexGrow: 0, marginBottom: 4 },
-    pill: { borderRadius: RadiusChip, marginRight: 6, paddingHorizontal: 12, minHeight: Math.round(m.minTouchTarget * 0.62) },
-    pillText: { fontSize: m.caption + 1 },
+    pill: {
+      borderRadius: RadiusChip,
+      marginRight: 6,
+      paddingHorizontal: 12,
+      minHeight: Math.round(m.keyHeight * 0.82),
+      justifyContent: "center",
+      backgroundColor: Colors.surface.overlay,
+      borderWidth: 1,
+      borderColor: Colors.surface.border,
+    },
+    pillActive: { backgroundColor: Colors.brand.accent, borderColor: Colors.brand.accent },
+    pillFocused: { ...focusRing(m), ...focusTint, transform: [{ scale: 1.05 }] },
+    pillFocusedActive: { ...focusRing(m), ...focusOnAccent, transform: [{ scale: 1.05 }] },
+    pillText: { fontSize: m.caption + 1, color: Colors.text.secondary, fontWeight: "600" },
+    pillTextActive: { color: Colors.brand.onAccent, fontWeight: "800" },
+    pillTextFocused: { color: "#EFFFFA", fontWeight: "800" },
 
     errorBanner: {
       flexDirection: "row",
@@ -1845,14 +1922,14 @@ const createStyles = (m: CompactMetrics, spacing: number, gridCardWidth: number)
     gridCard: {
       width: gridCardWidth,
       borderRadius: m.radius,
-      padding: Math.round(m.cardPadding * 0.75),
+      padding: Math.round(m.cardPadding * 0.7),
       backgroundColor: Colors.surface.raised,
       borderWidth: 1,
       borderColor: Colors.surface.border,
-      gap: 5,
+      gap: 4,
     },
     gridCardActive: { borderWidth: 2, borderColor: Colors.brand.accent, backgroundColor: "rgba(0,230,168,0.10)" },
-    gridCardFocused: { ...focusRing(m), transform: [{ scale: 1.03 }] },
+    gridCardFocused: { ...focusRing(m), ...focusTint, transform: [{ scale: 1.045 }] },
     gridCoverWrap: { borderRadius: m.radiusSm, overflow: "hidden", position: "relative" },
     gridCover: {
       width: "100%",
@@ -1860,6 +1937,29 @@ const createStyles = (m: CompactMetrics, spacing: number, gridCardWidth: number)
       aspectRatio: 1,
       alignItems: "center",
       justifyContent: "center",
+    },
+    /** 聚焦时覆盖在封面右上角的「已选中」角标：遥控器操作时明确当前焦点 */
+    focusBadge: {
+      position: "absolute",
+      top: 6,
+      right: 6,
+      flexDirection: "row",
+      alignItems: "center",
+      paddingHorizontal: 8,
+      paddingVertical: 3,
+      borderRadius: 10,
+      backgroundColor: "#9CFFE4",
+      borderWidth: 1,
+      borderColor: "#FFFFFF",
+    },
+    focusBadgeText: { fontSize: Math.max(10, m.caption - 2), fontWeight: "900", color: "#04140F" },
+    rowFocusBadge: {
+      paddingHorizontal: 8,
+      paddingVertical: 3,
+      borderRadius: 10,
+      backgroundColor: "#9CFFE4",
+      borderWidth: 1,
+      borderColor: "#FFFFFF",
     },
     playingBadge: {
       position: "absolute",
@@ -1876,6 +1976,7 @@ const createStyles = (m: CompactMetrics, spacing: number, gridCardWidth: number)
     playingBadgeText: { fontSize: 11, fontWeight: "800", color: Colors.brand.onAccent },
     gridTitle: { fontSize: m.body, fontWeight: "700", color: Colors.text.primary },
     gridTitleActive: { color: Colors.brand.accent },
+    gridTitleFocused: { color: "#EFFFFA" },
     gridMeta: { fontSize: m.caption, color: Colors.text.tertiary },
     gridBadgeRow: { flexDirection: "row", alignItems: "center", gap: 6, minHeight: 18 },
     gridDelete: { marginLeft: "auto", padding: 3 },
@@ -1901,11 +2002,12 @@ const createStyles = (m: CompactMetrics, spacing: number, gridCardWidth: number)
       minHeight: Math.max(56, m.minTouchTarget),
     },
     trackRowActive: { borderWidth: 2, borderColor: Colors.brand.accent, backgroundColor: "rgba(0,230,168,0.10)" },
-    trackRowFocused: focusRing(m),
+    trackRowFocused: { ...focusRing(m), ...focusTint, transform: [{ scale: 1.02 }] },
     trackCover: { width: 46, height: 46, borderRadius: m.radiusSm, alignItems: "center", justifyContent: "center" },
     trackInfo: { flex: 1, minWidth: 0 },
     trackTitle: { fontSize: m.body, fontWeight: "700" },
     trackTitleActive: { color: Colors.brand.accent },
+    trackTitleFocused: { color: "#EFFFFA" },
     trackArtist: { fontSize: m.caption, color: Colors.text.tertiary, marginTop: 2 },
     deleteBtn: { padding: 4 },
 
@@ -1926,7 +2028,7 @@ const createStyles = (m: CompactMetrics, spacing: number, gridCardWidth: number)
       gap: 4,
     },
     playlistCardActive: { borderWidth: 2, borderColor: Colors.brand.accent },
-    playlistCardFocused: { ...focusRing(m), transform: [{ scale: 1.03 }] },
+    playlistCardFocused: { ...focusRing(m), ...focusTint, transform: [{ scale: 1.04 }] },
     playlistCover: {
       width: "100%",
       // 榜单封面同样保持 1:1 正方形，与专辑卡片比例统一
@@ -1978,7 +2080,7 @@ const createStyles = (m: CompactMetrics, spacing: number, gridCardWidth: number)
       borderWidth: 1,
       borderColor: "transparent",
     },
-    miniInfoFocused: focusRing(m),
+    miniInfoFocused: { ...focusRing(m), ...focusTint },
     miniTitle: { fontSize: m.body, fontWeight: "700", color: Colors.text.primary },
     miniArtist: { fontSize: m.caption, color: Colors.text.tertiary, marginTop: 1 },
     miniCtrl: {
@@ -1991,8 +2093,9 @@ const createStyles = (m: CompactMetrics, spacing: number, gridCardWidth: number)
       borderWidth: 1,
       borderColor: Colors.surface.border,
     },
-    miniCtrlFocused: focusRing(m),
+    miniCtrlFocused: { ...focusRing(m), ...focusTint, transform: [{ scale: 1.06 }] },
     miniPlay: { backgroundColor: Colors.brand.accent, borderColor: Colors.brand.accent },
+    miniPlayFocused: { ...focusRing(m), ...focusOnAccent, transform: [{ scale: 1.08 }] },
 
     // 弹窗
     modalOverlay: {
@@ -2023,10 +2126,15 @@ const createStyles = (m: CompactMetrics, spacing: number, gridCardWidth: number)
     modalTitle: { fontSize: m.sectionTitle, fontWeight: "bold", color: Colors.text.primary },
     modalHint: { fontSize: m.caption, color: Colors.text.tertiary, marginBottom: m.gapSm },
     modalIconFocused: {
-      borderWidth: 2,
-      borderColor: Colors.brand.accent,
+      borderWidth: Math.max(3, m.focusBorderWidth - 1),
+      borderColor: "#9CFFE4",
       borderRadius: RadiusChip,
       padding: 4,
+      shadowColor: Colors.brand.accent,
+      shadowOpacity: 0.9,
+      shadowRadius: 10,
+      shadowOffset: { width: 0, height: 0 },
+      elevation: 10,
     },
     fieldLabelInline: { fontSize: m.caption, color: Colors.text.tertiary, marginTop: 4 },
     genreChips: { flexGrow: 0, marginTop: 2 },
@@ -2042,7 +2150,8 @@ const createStyles = (m: CompactMetrics, spacing: number, gridCardWidth: number)
       justifyContent: "center",
     },
     genreChipActive: { backgroundColor: Colors.brand.accent, borderColor: Colors.brand.accent },
-    genreChipFocused: focusRing(m),
+    genreChipFocused: { ...focusRing(m), ...focusTint, transform: [{ scale: 1.05 }] },
+    genreChipFocusedActive: { ...focusRing(m), ...focusOnAccent, transform: [{ scale: 1.05 }] },
     genreChipText: { fontSize: m.caption, fontWeight: "600", color: Colors.text.secondary },
     genreChipTextActive: { color: Colors.brand.onAccent, fontWeight: "800" },
     modalActions: { flexDirection: "row", justifyContent: "flex-end", gap: 8, marginTop: m.gap },
@@ -2056,8 +2165,9 @@ const createStyles = (m: CompactMetrics, spacing: number, gridCardWidth: number)
       borderWidth: 1,
       borderColor: Colors.surface.border,
     },
-    modalBtnFocused: focusRing(m),
+    modalBtnFocused: { ...focusRing(m), ...focusTint, transform: [{ scale: 1.04 }] },
     modalBtnPrimary: { backgroundColor: Colors.brand.accent, borderColor: Colors.brand.accent },
+    modalBtnPrimaryFocused: { ...focusRing(m), ...focusOnAccent, transform: [{ scale: 1.05 }] },
     modalBtnText: { fontSize: m.body, color: Colors.text.primary, fontWeight: "600" },
     modalBtnPrimaryText: { fontSize: m.body, color: Colors.brand.onAccent, fontWeight: "800" },
     qualityRow: {
@@ -2073,6 +2183,7 @@ const createStyles = (m: CompactMetrics, spacing: number, gridCardWidth: number)
       marginBottom: 6,
     },
     qualityRowActive: { borderColor: Colors.brand.accent, backgroundColor: "rgba(0,230,168,0.10)" },
+    qualityRowFocused: { ...focusRing(m), ...focusTint, transform: [{ scale: 1.02 }] },
     qualityLabel: { fontSize: m.body, color: Colors.text.primary },
     qualityCheck: { fontSize: m.caption, color: Colors.brand.accent, fontWeight: "700" },
 
@@ -2155,7 +2266,7 @@ const createStyles = (m: CompactMetrics, spacing: number, gridCardWidth: number)
       borderWidth: 1,
       borderColor: Colors.surface.border,
     },
-    ctrlFocused: focusRing(m),
+    ctrlFocused: { ...focusRing(m), ...focusTint, transform: [{ scale: 1.06 }] },
     playBtn: {
       width: m.playButton,
       height: m.playButton,
@@ -2164,7 +2275,7 @@ const createStyles = (m: CompactMetrics, spacing: number, gridCardWidth: number)
       justifyContent: "center",
       backgroundColor: Colors.brand.accent,
     },
-    playBtnFocused: { ...focusRing(m), transform: [{ scale: 1.06 }] },
+    playBtnFocused: { ...focusRing(m), ...focusOnAccent, transform: [{ scale: 1.08 }] },
     toolRow: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8, marginTop: m.gap },
     toolButton: {
       flexDirection: "row",
@@ -2178,7 +2289,8 @@ const createStyles = (m: CompactMetrics, spacing: number, gridCardWidth: number)
       borderColor: Colors.surface.border,
     },
     toolButtonActive: { borderColor: Colors.brand.accent, backgroundColor: "rgba(0,230,168,0.10)" },
-    toolButtonFocused: focusRing(m),
+    toolButtonFocused: { ...focusRing(m), ...focusTint, transform: [{ scale: 1.05 }] },
+    toolButtonFocusedActive: { ...focusRing(m), ...focusTint, transform: [{ scale: 1.05 }] },
     toolLabel: { fontSize: m.caption, color: Colors.text.secondary, fontWeight: "600" },
     toolLabelActive: { color: Colors.brand.accent },
     volumeRow: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6, marginTop: m.gapSm },
@@ -2193,7 +2305,8 @@ const createStyles = (m: CompactMetrics, spacing: number, gridCardWidth: number)
       justifyContent: "center",
     },
     volumeChipActive: { borderColor: Colors.brand.accent, backgroundColor: "rgba(0,230,168,0.12)" },
-    volumeChipFocused: focusRing(m),
+    volumeChipFocused: { ...focusRing(m), ...focusTint, transform: [{ scale: 1.05 }] },
+    volumeChipFocusedActive: { ...focusRing(m), ...focusTint, transform: [{ scale: 1.05 }] },
     volumeText: { fontSize: m.caption, color: Colors.text.secondary },
     volumeTextActive: { color: Colors.brand.accent, fontWeight: "700" },
     errorText: { fontSize: m.caption, color: "#FFB86B", marginTop: m.gapSm },
