@@ -6,6 +6,7 @@ import {
   LiveSourcesConfig,
   M3uSource,
   createSourceId,
+  isPresetLiveSourceId,
   normalizeLiveSourcesConfig,
 } from "@/constants/LiveSources";
 
@@ -324,7 +325,7 @@ export class SearchHistoryManager {
  * 负责：多源增删改、绑定关系、以及旧版单一 m3uUrl 的自动迁移。
  */
 export class LiveSourcesManager {
-  /** 读取完整配置；没有任何本地配置时返回空列表，不再注入内置源 */
+  /** 读取完整配置：自动合并内置精选源（尊重 disabledBuiltinIds）并保留用户自定义源 */
   static async get(): Promise<LiveSourcesConfig> {
     try {
       const data = await AsyncStorage.getItem(STORAGE_KEYS.LIVE_SOURCES);
@@ -346,8 +347,7 @@ export class LiveSourcesManager {
   }
 
   /**
-   * 兼容旧调用方：不再从 m3uUrl 或任何默认配置回填直播源。
-   * 首次启动与迁移路径统一返回空配置，避免内置源被重新生成。
+   * 兼容旧调用方：不从旧 m3uUrl 回填，返回规范化后的配置（含默认内置精选源）。
    */
   static async migrateLegacyM3uUrl(): Promise<LiveSourcesConfig> {
     return normalizeLiveSourcesConfig(null);
@@ -392,13 +392,27 @@ export class LiveSourcesManager {
     const bindings = { ...config.bindings };
     if (bindings.tv === id) bindings.tv = null;
     if (bindings.mtv === id) bindings.mtv = null;
+    const disabledBuiltinIds = isPresetLiveSourceId(id)
+      ? Array.from(new Set([...(config.disabledBuiltinIds || []), id]))
+      : config.disabledBuiltinIds || [];
     const next: LiveSourcesConfig = {
       ...config,
       sources: config.sources.filter((s) => s.id !== id),
       bindings,
+      disabledBuiltinIds,
     };
     await this.save(next);
     return next;
+  }
+
+  /** 恢复被用户删除的内置精选源（清除 disabledBuiltinIds 后重新合并；电视未绑定则顺手绑定） */
+  static async restoreBuiltin(): Promise<LiveSourcesConfig> {
+    const config = await this.get();
+    const presetId = "preset-tv-cktv";
+    const bindings = { ...config.bindings };
+    if (!bindings.tv) bindings.tv = presetId;
+    await this.save({ ...config, disabledBuiltinIds: [], bindings });
+    return this.get();
   }
 
   static async bind(slot: "tv" | "mtv", sourceId: string | null): Promise<LiveSourcesConfig> {

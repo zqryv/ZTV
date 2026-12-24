@@ -18,11 +18,42 @@ import { useRemoteControlStore } from "@/stores/remoteControlStore";
 import { useResponsiveLayout } from "@/hooks/useResponsiveLayout";
 import { testM3uUrl } from "@/services/m3u";
 import {
+  isPresetLiveSourceId,
   LIVE_SOURCE_SLOTS,
   LIVE_SLOT_LABELS,
   M3uSource,
   M3uTestResult,
 } from "@/constants/LiveSources";
+import {
+  CKTV_UPSTREAM,
+  LIVE_TV_CHANNELS,
+} from "@/constants/LiveChannelSources";
+import { BUILTIN_TV_M3U_URL } from "@/services/liveTv";
+
+/** 给每个源（内置 / 用户自定义）生成可读的来源链路说明 */
+export const describeSourceProvenance = (source: M3uSource): string[] => {
+  if (isPresetLiveSourceId(source.id) || source.url === BUILTIN_TV_M3U_URL) {
+    const dynamicCount = LIVE_TV_CHANNELS.filter((c) => c.code).length;
+    return [
+      `来源链路：官方直播源 / 央视网 HTML5 接口（${dynamicCount} 台支持动态取流） → ck_tv（${CKTV_UPSTREAM.repoUrl}） → 本项目本地快照`,
+      `上游代码基线：src/lib/live.ts @ ${CKTV_UPSTREAM.liveTsCommit.slice(0, 10)} · src/lib/live-iptv.ts @ ${CKTV_UPSTREAM.liveIptvCommit.slice(0, 10)}`,
+      `上游清单与原始文件地址：${CKTV_UPSTREAM.upstreamCnM3uRaw}（镜像可用 ${CKTV_UPSTREAM.upstreamCnM3uMirrors[0]}）`,
+      `逐项频道溯源与剔除原因：constants/LiveChannelSources.ts（实测日期 ${CKTV_UPSTREAM.verifiedAt}，校验脚本 scripts/verifyLiveTvSources.js）`,
+    ];
+  }
+  const hostMatch = source.url.match(/^https?:\/\/([^/]+)/i);
+  const host = hostMatch ? hostMatch[1] : "";
+  if (/iptv-org|ck_tv/.test(source.url)) {
+    return [
+      `来源类型：用户添加的上游清单（原始出处：${source.url.includes("iptv-org") ? "iptv-org/iptv 开源直播清单" : "ck_tv 仓库"}）`,
+      `完整地址：${source.url}`,
+    ];
+  }
+  return [
+    `来源类型：用户自定义 M3U 地址（未随应用内置，归属与维护由源提供方决定）`,
+    `源站域名：${host || source.url}`,
+  ];
+};
 
 interface TVSourcesSectionProps {
   onChanged: () => void;
@@ -42,6 +73,7 @@ export const TVSourcesSection = forwardRef<TVSourcesSectionRef, TVSourcesSection
       addLiveSource,
       updateLiveSource,
       removeLiveSource,
+      restoreBuiltinLiveSources,
       bindLiveSource,
       remoteInputEnabled,
     } = useSettingsStore();
@@ -192,7 +224,7 @@ export const TVSourcesSection = forwardRef<TVSourcesSectionRef, TVSourcesSection
           TV 源设置
         </ThemedText>
         <ThemedText style={styles.hint}>
-          管理多个 M3U 源，并分别为首页「电视」/「音乐台」入口指定要加载的源。
+          管理内置精选源与自定义 M3U 源，并分别为首页「电视」/「音乐台」入口指定要加载的源。
         </ThemedText>
         {showRemoteHint && (
           <ThemedText style={styles.remoteHint}>
@@ -240,10 +272,43 @@ export const TVSourcesSection = forwardRef<TVSourcesSectionRef, TVSourcesSection
           })}
         </View>
 
+        {/* 来源链路与防封说明 */}
+        <View style={styles.provenanceBox}>
+          <ThemedText style={styles.provenanceTitle}>电视源出处与防限制设计</ThemedText>
+          <ThemedText style={styles.provenanceText}>
+            · 原始出处：各电视台官方 CDN / 央视网官方接口 vdn.live.cntv.cn（{LIVE_TV_CHANNELS.filter((c) => c.code).length} 个卫视带 pa:// 频道号，静态地址失效时自动向官方接口现取新地址）。
+          </ThemedText>
+          <ThemedText style={styles.provenanceText}>
+            · 中间出处：GitHub 开源项目 1837620622/ck_tv（{CKTV_UPSTREAM.verifiedAt} 快照），其候选清单上游为 iptv-org/iptv 的 cn.m3u。
+          </ThemedText>
+          <ThemedText style={styles.provenanceText}>
+            · 本地保障：内置频道列表随安装包生成（{BUILTIN_TV_M3U_URL}），不依赖 GitHub raw 等远程清单域名；单频道支持多备用线路自动切换。
+          </ThemedText>
+        </View>
+
         {/* 已存在的源列表 */}
-        {liveSources.length > 0 && (
-          <View style={styles.listBlock}>
+        <View style={styles.listBlock}>
+          <View style={styles.sourceListHeader}>
             <ThemedText style={styles.subTitle}>直播源列表（{liveSources.length}）</ThemedText>
+            <StyledButton
+              text="恢复内置精选源"
+              variant="ghost"
+              onPress={async () => {
+                const next = await restoreBuiltinLiveSources();
+                markChanged();
+                Toast.show({
+                  type: "success",
+                  text1: "已恢复内置精选源",
+                  text2: next.bindings.tv ? "已绑定到电视入口" : undefined,
+                });
+              }}
+              style={styles.smallButton}
+              textStyle={styles.smallButtonText}
+            />
+          </View>
+          {liveSources.length === 0 ? (
+            <ThemedText style={styles.formHint}>当前没有可用直播源，点击上方「恢复内置精选源」即可找回。</ThemedText>
+          ) : (
             <ScrollView style={styles.listScroll} nestedScrollEnabled>
               {liveSources.map((source) => {
                 const result = testResults[source.id];
@@ -263,6 +328,11 @@ export const TVSourcesSection = forwardRef<TVSourcesSectionRef, TVSourcesSection
                     <ThemedText style={styles.sourceUrl} numberOfLines={2}>
                       {source.url}
                     </ThemedText>
+                    {describeSourceProvenance(source).map((line, idx) => (
+                      <ThemedText key={`prov-${idx}`} style={styles.provenanceSmall}>
+                        {line}
+                      </ThemedText>
+                    ))}
                     {result ? (
                       <ThemedText
                         style={[
@@ -298,13 +368,15 @@ export const TVSourcesSection = forwardRef<TVSourcesSectionRef, TVSourcesSection
                         style={styles.smallButton}
                         textStyle={styles.smallButtonText}
                       />
-                      <StyledButton
-                        text="编辑"
-                        variant="ghost"
-                        onPress={() => handleEdit(source)}
-                        style={styles.smallButton}
-                        textStyle={styles.smallButtonText}
-                      />
+                      {!isPresetLiveSourceId(source.id) && source.url !== BUILTIN_TV_M3U_URL ? (
+                        <StyledButton
+                          text="编辑"
+                          variant="ghost"
+                          onPress={() => handleEdit(source)}
+                          style={styles.smallButton}
+                          textStyle={styles.smallButtonText}
+                        />
+                      ) : null}
                       <StyledButton
                         text="删除"
                         variant="ghost"
@@ -317,8 +389,8 @@ export const TVSourcesSection = forwardRef<TVSourcesSectionRef, TVSourcesSection
                 );
               })}
             </ScrollView>
-          </View>
-        )}
+          )}
+        </View>
 
         {/* 新增 / 编辑表单 */}
         <View style={styles.formBlock}>
@@ -458,6 +530,37 @@ const styles = StyleSheet.create({
   },
   listBlock: {
     marginBottom: 12,
+  },
+  sourceListHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    marginBottom: 8,
+  },
+  provenanceBox: {
+    padding: 10,
+    marginBottom: 12,
+    borderRadius: 8,
+    backgroundColor: "rgba(0, 230, 168, 0.06)",
+    borderWidth: 1,
+    borderColor: "rgba(0, 230, 168, 0.25)",
+  },
+  provenanceTitle: {
+    fontSize: 13,
+    fontWeight: "700",
+    color: Colors.dark.primary,
+    marginBottom: 4,
+  },
+  provenanceText: {
+    fontSize: 11,
+    color: "#C9D6D2",
+    lineHeight: 17,
+    marginTop: 2,
+  },
+  provenanceSmall: {
+    fontSize: 10,
+    color: "#9BA1A6",
+    marginBottom: 3,
   },
   listScroll: {
     maxHeight: Platform.isTV ? 240 : 220,

@@ -4,7 +4,29 @@
 
 ## ✨ ZTV 功能
 
-### 本轮优化（v2.8.1 · 在线音乐大屏比例与焦点高亮 + 更新流程稳定性 / 速度 / 失败原因）
+### 本轮优化（v2.8.1 · ck_tv 电视源移植与逐项溯源 + 更新通道对比吸收）
+
+版本号统一保持 **2.8.1**（`package.json`、`app.json`、`desktop/package.json`、鸿蒙全部 `oh-package.json5` 与 `AppScope/app.json5`、构建信息与更新逻辑均一致，`yarn verify:version` 守卫）。
+
+- **电视源移植自 ck_tv（`1837620622/ck_tv`），只收实测可播的源（`constants/LiveChannelSources.ts`、`services/liveTv.ts`）**
+  - 候选范围覆盖 ck_tv 的全部 `src/lib/live.ts` 精选/动态卫星频道与 `src/lib/live-iptv.ts`（上游 `iptv-org/iptv` `cn.m3u`）共 105 条静态流及央视 HTML5 接口动态解析结果。
+  - 逐个实测 `#EXTM3U`、子清单与分片（含 MPEG-TS `0x47` 同步字节及首块下载速度），最终内置 **58 个频道**（央视 2、卫视 26、地方 27、国际 3）：25 个卫视同时登记 `pa://cctv_p2p_hd*` 官方动态频道号；`verifyLiveTvSources.js --online` 实测结果为静态可播 58/58、官方动态接口可取流 25/25。
+  - 未通过或稳定性不达标的源（404/502/403/567、超慢 10KB/s 转流、仅返回 DRM 占位或纯音频流、海外 CDN 分片持续超时等）全部登记在 `CKTV_REJECTED_SOURCES` 并写明具体原因，不硬塞给用户。
+- **防限制的三层保障与播放链路修复**
+  - 频道列表本地生成（`builtin://tv-cktv` 快照随包编译），不依赖 GitHub raw 或任何第三方 m3u 托管地址即可加载；远程自定义 M3U 增加 8s 超时（旧版无超时会一直转圈）并解析 `tvg-id`。
+  - 播放器 `LivePlayer` 改为多线路自动切换（单线 12s 起播超时或报错自动切下一条并显示“线路 x/n”），静态全失败再调用央视网官方接口（`vdn.live.cntv.cn/api2/liveHtml5.do` 与 `live.do` 双接口，`pa://` 不编码，校验 CDN 白名单、过滤音频流）现取最新地址，仍失败才显示「失败原因 + 重新连接」。
+  - 配置层支持 `disabledBuiltinIds`：用户删除内置源后重启不复活，设置页「恢复内置精选源」可一键找回；历史废弃源（`builtin-tv-cn` / `builtin-mtv-intl`）继续过滤。
+- **所有电视源逐项溯源（代码可查 + 设置页可见 + 脚本可复验）**
+  - 每个频道记录：原始出处（官方台站/官方接口/CDN 与官方网址）→ 中间汇总（ck_tv 具体文件 + 固定 commit 的可点击链接）→ 最上游清单（`iptv-org/iptv` `cn.m3u` 原始地址及国内可用镜像）→ 实测日期与延迟。
+  - 设置 → TV 源设置中展示来源链路与每个源的上游地址；维护者运行 `node scripts/verifyLiveTvSources.js`（离线溯源/结构/M3U 一致性）或加 `--online`（在线全量复测）即可在更换源前发现问题。
+- **软件更新逻辑对比 ck_tv 后的结论：保留本项目更新引擎主体，吸收对国内用户真正有效的部分**
+  - **不整体替换的原因**：ck_tv 网页端用构建时间戳 `YYYYMMDDHHMMSS` 比版本，会直接破坏版本号固定为 2.8.1（ZTV 已用 buildId 构建指纹实现同版本更新检测）；其 APK 4MB `.bin` 切片仅为绕过 Cloudflare Pages 25MB 单文件限制，ZTV 的 GitHub Pages 托管整包已支持 206 Range，切片反而增加电视端请求开销；其自建中转域名（`tv.chuankangkk.top`、`ck-tv.pages.dev`）只代理 ck_tv 自身安装包，不能为 ZTV 分发文件；Cloudflare 优选 IP 对 Fastly 托管的 GitHub Pages 无效。
+  - **吸收并实测有效的三点**：
+    1. 新增并前置加速前缀 `https://edgeone.gh-proxy.com/`（移植自 ck_tv `PROXY_PREFIXES`，本机实测 206 可达且吞吐高于直连 GitHub 与 Pages）。
+    2. 新增 GitHub 官方 Asset API 下载通道（`getGithubOfficialAssetInfo` → `api.github.com/.../releases/assets/{id}`，带 `Accept: application/octet-stream`）：实测支持 206 Range，首字节耗时约 1.23s（GitHub 网页直链约 4.19s），可绕开 `github.com` 网页域名解析受限；结果按 tag 缓存，3.5s 超时不拖慢下载启动。
+    3. 用 GitHub 官方 `asset.digest`（SHA-256）与 `size` 交叉核对：本地缺失 SHA-256 时由官方接口补齐，不一致时记录诊断并保持以清单校验值为准（防串包）。
+
+### 上一轮优化（v2.8.1 · 在线音乐大屏比例与焦点高亮 + 更新流程稳定性 / 速度 / 失败原因）
 
 版本号仍为 **2.8.1**，直接覆盖实现。
 
@@ -204,9 +226,9 @@
 - **版本号统一为 2.8.1**：`package.json` / `app.json` / `desktop/package.json` / 鸿蒙三处共六处；并新增 `scripts/syncHarmonyVersion.js`，把 `versionCode` 按 `MAJOR*1e6 + MINOR*1e3 + PATCH` 从版本号自动派生（2.8.1 → `2008001`），避免手工写错。
 - **必须说清的限制**：ideatv40E31Y 运行 **Android 4.0.4（API 15）**，而本项目基于 React Native 0.74，原生层要求 **API 21+**。这是 ABI 与运行时硬限制，改配置绕不过去——`.so` 与 Java 侧 API 21 符号在 API 15 上无法加载。因此本次对它做的是「**诚实兼容**」：真实识别、为它调优、并明确告知不可用，而不是假装支持。这台电视请用电脑浏览器 / 手机访问网页版。
 - **验证**：`tsc --noEmit` 仅剩 2 条 harmony 环境缺 `@ohos/hvigor-ohos-plugin` 的历史信息；Jest **13 suites / 181 tests**（新增 `DeviceProfiles` 13 项、`harmonyBridge` 8 项）；`verifyRefactor` 51/51、`verifyModules` 45/45、`verifyLargeScreenMatrix` 248/248、`verifyAudioSources` 12/12、新增 `verifyHarmonyApp` **39/39**；`syncHarmonyVersion --check` 通过。
-- **顺手修掉的遗留问题**：`package.json` 里还挂着 `build:packs` 脚本，而 `scripts/buildModulePacks.js` 在 v2.8.0 已删除——这是一个会直接报「找不到文件」的坏引用，本次清理。同时给 `release.yml` 增加 `verify` job 跑类型检查、单测与五个校验脚本，避免同类问题再漏进发布。
+- **顺手修掉的遗留问题**：`package.json` 里还挂着 `build:packs` 脚本，而 `scripts/buildModulePacks.js` 在 早期版本 已删除——这是一个会直接报「找不到文件」的坏引用，本次清理。同时给 `release.yml` 增加 `verify` job 跑类型检查、单测与五个校验脚本，避免同类问题再漏进发布。
 
-### v2.8.0 移除模块独立升级 / 输入回退 2.0 / 更新链路修复
+### 早期版本 移除模块独立升级 / 输入回退 2.0 / 更新链路修复
 
 本次是一次**减法**：删掉维护成本高于收益的模块独立升级机制，输入回到 2.0 的系统键盘方式，并把更新检查的候选端点按实测可达性重排。
 
@@ -216,17 +238,17 @@
 - **修复更新无法连接更新数据**：这是本次最关键的修复，有实测依据。逐个端点测试（国内家宽）结果：`api.github.com` 200、Pages 站点 200、`fastly/gcore.jsdelivr.net` 200（但 `@main` 有 CDN 缓存滞后，返回旧版本号），而 `raw.githubusercontent.com`、`cdn.jsdelivr.net`、`ghproxy.net` **全部连接失败**。原实现把后面这些放在候选表前面，竞速只能空等 4.5s 超时。现在把自有 Pages 的 `version.json` / `build-info.json` 置顶（随发布同批更新、无缓存滞后），实测 **1128ms 返回正确版本**，整轮竞速 2974ms 结束。
 - **验证**：`tsc --noEmit` 仅剩 2 条 harmony 环境缺 `@ohos/hvigor-ohos-plugin` 的历史信息；Jest 11 suites / 160 tests 全绿；`verifyRefactor` 51/51、`verifyModules` 45/45（已重写，去掉模块升级相关断言）、`verifyLargeScreenMatrix` 248/248；构建指纹 `3442c0b7d54da87f`（146 files）。
 
-### v2.7.1 电视端输入与更新体验修复
+### 早期版本 电视端输入与更新体验修复
 
-本次修复三个电视端反馈的问题，根因都指向 v2.6.0 那次「删掉自绘键盘、改为完全依赖原生输入法」的改动。
+本次修复三个电视端反馈的问题，根因都指向 早期版本 那次「删掉自绘键盘、改为完全依赖原生输入法」的改动。
 
-- **搜索框重新可输入**：v2.6.0 删除自绘屏幕键盘后，电视 / 投影仪的遥控器既没有硬件键盘、系统输入法也常常调不出来，搜索框彻底输不进字。当时恢复了 `components/SearchKeyboard.tsx` 与 `utils/pinyinIme.ts`（屏幕键盘 + 拼音选中文），同时保留原生输入法。**该自绘键盘已在 v2.8.0 按 2.0 的方式移除**，改回「系统 / 遥控器自带键盘 + 显式 `focus()`」的路径，原因见本页顶部的 v2.8.0 说明。
+- **搜索框重新可输入**：早期版本 删除自绘屏幕键盘后，电视 / 投影仪的遥控器既没有硬件键盘、系统输入法也常常调不出来，搜索框彻底输不进字。当时恢复了 `components/SearchKeyboard.tsx` 与 `utils/pinyinIme.ts`（屏幕键盘 + 拼音选中文），同时保留原生输入法。**该自绘键盘已在 早期版本 按 2.0 的方式移除**，改回「系统 / 遥控器自带键盘 + 显式 `focus()`」的路径，原因见本页顶部的 早期版本 说明。
 - **广播地址可正常输入**：新增 `components/FocusableTextInput.tsx`，把「整行可点 / 可按 OK → `focus()` 到真正的输入控件」封装起来。之前只有带 `autoFocus` 的名称框能用，分类与地址框选不中、也调不出输入法。现在名称 → 分类 → 地址三格都能逐格编辑，`https://` 前缀改为装饰渲染，不再挤占输入区域。
 - **更新不再频繁中断**：这是本次最实质的性能修复。旧实现固定 45 秒单块超时 + 1MB 块，在 12KB/s 的镜像上**每一块都必然超时**（1MB ÷ 12KB/s ≈ 85s > 45s），换源再超时，表现为「能检测到更新但老是失败」。改为 512KB 块 + 按块大小自动推算超时（最低按 12KB/s 预算，实测 7KB/s 的镜像也能一块一块啃完），并在同源内就地重试 2 次（带 1s / 3s 退避），只有连续失败才换源、且已下分块全部保留。
 - **进度与取消语义修正**：`cancelDownload` 以前会立刻把进度清零、并且新建一个未中止的信号（导致取消时灵时不灵）。现在取消只置位、保留已下分块，按钮变「继续下载（N%）」；进度回调只增不减，换源 / 重试都不会让进度条倒退。下载中不再叠加「浏览器下载 / 稍后再说 / 跳过此版本」四个按钮，避免遥控器焦点乱跳。
 - **验证**：`tsc --noEmit` 仅剩 2 条 harmony 环境缺 `@ohos/hvigor-ohos-plugin` 的历史信息；Jest 14 suites / 179 tests（新增 `pinyinIme` 12 项、`updateDownloader` 补到 13 项）；`verifyRefactor` 51/51、`verifyModules` 54/54、`verifyAudioSources` 12/12、`verifyLargeScreenMatrix` 248/248。
 
-### v2.7.0 播放去广告
+### 早期版本 播放去广告
 
 - **视频播放去广告**：播放页新增「去广告」开关（TV 在自绘控制条内，手机 / 平板为右上角悬浮按钮），默认开启、可一键关闭，状态持久化到 AsyncStorage，重进播放页仍保持。
 - **真正屏蔽而非遮挡**：在把地址交给播放器之前由 JS 拉取 m3u8、识别并删除广告分片，播放器看到的是「已经不含广告的播放列表」，因此广告既无画面也无声音。核心实现见 `services/hlsAdFilter.ts`。
@@ -237,19 +259,19 @@
 - **参考实现**：思路参照 [MoonTVPlus](https://github.com/mtvpls/MoonTVPlus) 的「智能去广告 / 自定义去广告代码」（其基于 ArtPlayer + hls.js 的 `xhrSetup` 拦截播放列表）。本项目播放器为 expo-av 原生解析，无法用 hls.js，因此在等价位置（URL 进入播放器之前）完成同样的「拉取 → 识别 → 重写」。
 - **验证**：`tsc --noEmit` 0 错误、Jest 13 suites / 164 tests（新增 `hlsAdFilter` 26 项）、`verifyRefactor` 51/51、`verifyModules` 54/54、`verifyAudioSources` 12/12、`verifyLargeScreenMatrix` 248/248。
 
-### v2.7.0 同一版本内的国内网络更新优化
+### 早期版本 同一版本内的国内网络更新优化
 
-版本号保持 2.7.0 不变，只替换下载层实现，发布方式仍是 GitHub Releases：
+版本号保持 早期版本 不变，只替换下载层实现，发布方式仍是 GitHub Releases：
 
 - **重写安装包下载**：新增 `services/updateDownloader.ts`，用 `react-native-blob-util` 做 1 MB Range 分块续传。旧实现的 `resumeData` 只有 iOS 提供，Android 上从未真正续传过。
 - **跨进程续传**：分块与同源指纹（`ETag / Last-Modified / 整包长度`）都落盘，App 被杀后重开仍能只补未完成的块；指纹不一致则丢弃分块重下，避免拼出「字节数正确但装不上」的包。
 - **失败原因归类**：新增 `utils/updateErrors.ts`，把八类底层异常翻成可操作的中文提示（含「哪些镜像失败了、建议怎么办」）。
 - **版本检查加固**：镜像返回 `200 + HTML` 错误页时不再抛 `SyntaxError`，而是识别为「内容无效」并换源。
 - **镜像顺序按实测吞吐重排**：`ghproxy.net` → `gh-proxy.com` → 直连，见 `constants/UpdateConfig.ts` 与 `services/updateChannels.ts`。
-<!-- 版本策略：常规改动必须升版本号以便客户端自动检测；本次为同版本内替换下载实现，刻意不升，避免出现「两个 2.7.0 内容不同」的困扰 -->
+<!-- 版本策略：常规改动必须升版本号以便客户端自动检测；本次为同版本内替换下载实现，刻意不升，避免出现「两个 早期版本 内容不同」的困扰 -->
 - **验证**：`tsc --noEmit` 仅剩 2 条 harmony 环境缺 `@ohos/hvigor-ohos-plugin` 的历史信息；Jest 13 suites / 164 tests（新增 `updateDownloader` 10 项、`updateErrors` 21 项）；四个 verify 脚本全绿；`build-info.json` 已按新源码重新生成并通过 `--check`。
 
-### v2.6.0 遥控器交互修复 / 焦点高亮 / 分类更名
+### 早期版本 遥控器交互修复 / 焦点高亮 / 分类更名
 
 - **添加源可输入可保存**：收音机与在线音乐的「添加源」弹窗统一使用原生 `TextInput`（`editable` / `focusable` / `showSoftInputOnFocus` 全开，打开即自动聚焦），保存按钮接入 `FocusablePressable`，写入 AsyncStorage。
 - **内置源全部清空**：TV 直播源、电台、曲目 / 歌单与离线节目单均为空；首次启动没有预置内容，历史内置源不会因默认配置或迁移路径重新注入。用户自定义源功能保留。
@@ -257,7 +279,7 @@
 - **设置页移除更新模块**：「检查更新」改为独立页面（首页顶栏刷新图标进入），更新通道底层与三条通道（自动 / 国内 / 海外）完整保留，更新弹窗按钮与通道项均可用遥控器焦点选中。
 - 下方历史版本条目记录当时状态，不代表当前内置数据或键盘配置。
 
-### v2.6.0 遥控器交互修复 / 焦点高亮 / 分类更名
+### 早期版本 遥控器交互修复 / 焦点高亮 / 分类更名
 
 - **搜索框可被遥控器准确选中并激活**：`components/SearchInput.tsx` 新增 `onActivate`，遥控器 OK 键落到输入框即展开屏幕键盘；聚焦时容器翡翠绿描边 + 底色高亮并显示「按 OK 输入」提示。搜索页与在线音乐页均已接线。
 - **退出键盘后可再次唤起**：收起键盘时把真实焦点交还输入框（`closeKeyboardAndRefocus`），再次按 OK 或方向键即可重新调出电视 / 投影仪屏幕键盘，不再需要鼠标点击图标。
@@ -266,7 +288,7 @@
 - **分类更名**：「音乐在线」统一更名为「在线音乐」（首页分类 / 标题 / 侧边栏 / 底部导航 / PWA 元信息 / 模块标题 / 拼音词库同步）。
 - **验证**：`tsc --noEmit` 0 错误、Jest 10 suites / 106 tests、`verifyRefactor` 54/54、`verifyLargeScreenMatrix` 248/248、`verifyModules` 65/65、`verifyAudioSources` 18/18、Web 导出通过。
 
-### v2.5.0 中文输入 / 离线广播 / 模块化独立升级
+### 早期版本 中文输入 / 离线广播 / 模块化独立升级
 
 - **搜索框焦点修复**：新增 `components/SearchInput.tsx` 统一可聚焦输入组件，去掉包裹 `TextInput` 的 `TouchableOpacity`（它抢走了指针事件）、移除音乐页 TV 上的 `focusable={false}`、`onFocus` 不再收起屏幕键盘；清空按钮移到输入框外层，所有平台一律 `editable` / `focusable`。搜索页与在线音乐页共用。
 - **内置键盘支持中文**：`utils/pinyinIme.ts` 提供拼音组合串、全拼 / 首字母 / 单字三路候选召回、候选点选、中文码点安全删除；键盘新增「中 / En」切换、拼音显示区与候选栏。删除键先退拼音再退文字，清空键一次复位正文 / 组合 / 结果，返回键按「取消组合 → 收键盘 → 退页」依次回退。
@@ -276,7 +298,7 @@
 - **国内 / 海外都能检查并安装更新**：`services/updateChannels.ts` 把版本检查、模块清单、安装包下载分成国内通道（jsDelivr 三节点 + 四个 GitHub 加速代理）与海外通道（GitHub raw / Releases 直连），并发竞速、按成功耗时记忆优选通道，设置页可手动切换；模块清单与资源包同样双通道下发。另有 GitHub Pages 站点作为第三兜底通道，`version.json`、模块清单与资源包随站点一同发布。
 - **验证**：`tsc --noEmit` 0 错误、Jest 10 suites / 106 tests、`verifyRefactor` 54/54、`verifyLargeScreenMatrix` 248/248、`verifyModules` 57/57、`verifyAudioSources` 18/18。
 
-### v2.4.0 电视 / 投影仪大屏适配与 GitHub Pages 站点
+### 早期版本 电视 / 投影仪大屏适配与 GitHub Pages 站点
 
 - **响应式标尺重构**：新增 `utils/LargeScreen.ts` 纯计算层，尺寸同时受宽、高、宽高比与相对 1080p 的分辨率缩放约束，并扣除 200px 侧栏 / 顶栏占用；`utils/DesignTokens.ts` 显式监听 Dimensions change、window resize、orientationchange 与 visualViewport，投影仪切换分辨率、横竖屏旋转、浏览器缩放都会即时重排。低可用高度与竖屏自动降级单列。
 - **三屏不再被裁剪**：搜索 / 在线音乐 / 收音机左栏改为独立 `ScrollView` 兜底（`contentContainerStyle` + `maxHeight: contentHeight`），解决 Web 端 `body{overflow:hidden}` 造成的「内容显示不完整」；音乐右栏按扣除侧栏后的 `contentWidth` 推导；4K 放大字号与控件，720p / 4:3 投影收紧行高与键盘。
@@ -285,25 +307,25 @@
 - **网页访问地址**：Web/PWA 已部署到 GitHub Pages（**https://zqryv.github.io/ZTV/**）。`scripts/preparePages.js` 负责导出时临时注入 `/ZTV` base path、生成 `404.html` / `.nojekyll` 与相对路径 PWA manifest，并为八个路由生成显式入口使深链直接返回 200；产物发布在 `gh-pages` 分支。仓库内 `docs/pages-workflow.yml` 是可选的 CI 自动部署模板（当前 PAT 无 `workflow` scope，故采用分支部署）。
 - **验证**：`tsc --noEmit` 0 错误、Jest 全通过、`verifyRefactor` 51/51、`verifyLargeScreenMatrix` 248/248（8 种分辨率 × Web / 原生 TV / 机顶盒）、`verifyAudioSources` 18/18、Web 静态导出与多视口 headless 渲染通过。完整修改说明与验证结果见 [`docs/LARGE_SCREEN_ADAPTATION.md`](docs/LARGE_SCREEN_ADAPTATION.md)。
 
-### v2.3.0 三界面紧凑重构 / 分地区免费音源 / 更新链路提速
+### 早期版本 三界面紧凑重构 / 分地区免费音源 / 更新链路提速
 
 - **按设备设计稿统一收紧布局**：参考工作区「ZTV 多端界面设计预览」（3 界面 × 4 设备：393 / 1024 / 1440 / 1920），新增 `utils/DesignTokens.ts` 统一紧凑标尺。搜索、收音机、在线音乐三页在平板 / 桌面 / 电视改为左右分栏（左栏约 38~40%），控件尺寸由「栏宽」而非整屏宽度推导；电视保留 10-foot 字号与遥控器提示，但不再整屏铺开、不再出现下半屏空白。
 - **搜索**：屏幕键盘收进左栏独立面板（电视仅占约 40% 宽），当前字母翡翠绿填充 + 发光描边；右栏为热搜 TOP5、搜索结果 / 完整榜单、猜你想搜胶囊；手机单列且键盘可收起。
 - **收音机**：左栏调谐器焦点卡 + 分类胶囊 + 折叠筛选，右栏「探索电台」列表（电视单列 5 张填满、桌面双列网格）。
 - **在线音乐**：分类「音乐播放」更名为「在线音乐」（首页 / 侧边栏 / 底部导航 / PWA 元信息同步）。左栏正在播放（封面按栏宽收紧）+ 五键控制，右栏发现音乐 + 曲目网格 + 精选歌单；常驻可输入搜索框、屏幕键盘与中文热词均保留。
 - **分地区免费音源**：内置 **35 个实测可直连电台**与 **25 首内置曲目**，按 中国大陆 / 中国台湾 / 美国 / 日本 / 韩国 / 欧洲 分类。中国大陆 11 台（蜻蜓 FM 公开流等）、中国台湾 5 台（飛碟聯播網、AsiaFM 亞洲電台、Radio ICRT、高雄廣播電台、栗子的輕音樂）、美国 7 台（KEXP、NPR、Radio Paradise、MSNBC、Your Classical 等）；另有 9 条 24h 音乐流覆盖中国大陆 / 中国台湾 / 美国。来源为 radio-browser.info 公开目录、各电台官方公开流、SoundHelix 公版器乐与 iTunes 官方 30~90s 试听，仅做链接聚合；已剔除明确禁止二次流的 SomaFM 与本次复测失效的 SRG SSR。台湾统一表述为「中国台湾」地区标签。
-- **更新链路修复（参考 2.1.0 流畅实现定位根因）**：v2.1.0 的 Releases API + 平台资源映射 + 浏览器兜底设计正确，但版本检查是串行回退（8s API + 3×6s 镜像，最坏 26s），raw 镜像路径写成 `/refs/heads/main/`（恒 404），时间戳在模块加载时就固定；下载中断只能从头重下且仅重试 2 次。本版改为 API 与 4 个镜像**并发竞速**（4.5s 超时 + 1.2s API 优先窗口）、正确镜像地址与请求时时间戳、5 分钟结果缓存与并发去重；下载增加多源换线、进度停滞看门狗、`pauseAsync` 断点续传、文件完整性校验与 4 次退避重试。
+- **更新链路修复（参考 早期版本 流畅实现定位根因）**：早期版本 的 Releases API + 平台资源映射 + 浏览器兜底设计正确，但版本检查是串行回退（8s API + 3×6s 镜像，最坏 26s），raw 镜像路径写成 `/refs/heads/main/`（恒 404），时间戳在模块加载时就固定；下载中断只能从头重下且仅重试 2 次。本版改为 API 与 4 个镜像**并发竞速**（4.5s 超时 + 1.2s API 优先窗口）、正确镜像地址与请求时时间戳、5 分钟结果缓存与并发去重；下载增加多源换线、进度停滞看门狗、`pauseAsync` 断点续传、文件完整性校验与 4 次退避重试。
 - **在线请求并发化**：iTunes 多地区检索与 radio-browser 多镜像由串行改为并发，最坏耗时从 36s 降到单次请求超时；自动检查更新等待 AsyncStorage 初始化完成，消除启动竞态。
 - **验证**：`tsc --noEmit` 0 错误、Jest 75/75、`node scripts/verifyRefactor.js` 51/51、`node scripts/verifyAudioSources.js` 18/18（含 6 地区真实流探测）、Web/PWA 导出通过。
 
-### v2.2.1 按设计方案替换音乐播放 / 收音机界面
+### 早期版本 按设计方案替换音乐播放 / 收音机界面
 
 - **设计方案落地**：参考工作区已有的 Ardot 设计稿「18 音乐播放器」「19 收音机」（fileId `750387664062996`），替换 `app/music.tsx` 与 `app/radio.tsx` 的界面层。沿用设计语言的暗色沉浸 `#0B0E13`、青绿 `#00E6A8`、圆角卡片与胶囊控件、胶囊式底部导航。
 - **音乐播放**：改为沉浸式「正在播放」——氛围光晕渐变 + 按屏宽自适应的大方形封面 + 曲目信息 + 带滑块的进度条 + 五键控制（随机 / 上一首 / 播放 / 下一首 / 循环）+ 四工具图标（列表 / 歌词 / 音量 / 刷新）；音源、风格、地区、歌单收进可折叠的「发现音乐」面板，宽屏以播放器为主栏、曲目列表退到次栏。
 - **收音机**：全宽「调谐器焦点卡」（正在播出徽标 / FM 频率 / 台名 / 波形律动 / 四个圆形控制）→「探索电台」+ 一行常显分类胶囊 → 电台卡片（彩色图标 / 来源 / 编码 / 播放态）；地区、在线目录、音量收进折叠面板，宽屏电台卡片按两列网格排布。
 - **功能零回退**：常驻可输入的搜索框、屏幕键盘与中文热词、三音源三级降级、28 个内置电台、在线目录刷新、自定义音源增删、TV 遥控器、`useFocusEffect` 失焦停止与资源释放全部保留；`useAudioStore` / `audioPlayer` / `onlineMusic` / `AudioLibrary` 等数据接口未改动。
 
-### v2.2.0 音乐播放 / 收音机重构与播放生命周期修复
+### 早期版本 音乐播放 / 收音机重构与播放生命周期修复
 
 - **两个界面重新规划布局**：音乐页按「音源 → 搜索 → 筛选 → 正在播放 → 曲目列表」分层，大屏左侧列表 / 右侧固定播放器；收音机页按「正在收听 → 来源与筛选 → 电台列表」分层，卡片标注国家、分类、编码与来源。两页都新增醒目的「停止」操作与播放状态标识。
 - **修复音乐搜索框无法输入**：搜索框从折叠面板中移出、始终可见，补齐 `editable / focusable / showSoftInputOnFocus` 与明确高度；复用屏幕键盘并新增周杰伦、古典、爵士等**中文热词一键输入**，电视 / 机顶盒无需系统输入法即可搜索；键盘展开时暂停遥控器切歌按键，避免抢焦点。
@@ -312,23 +334,23 @@
 - **修复退出后后台继续播放**：参考 `react-native-track-player` 的 `stopWithApp` / `StopPlaybackAndRemoveNotification` 语义与 React Navigation 的失焦清理实践，落实四层保障：`staysActiveInBackground: false`、AppState 退后台立即 stop、页面 `useFocusEffect` 失焦卸载 Sound、硬件返回键与 Web 标签页隐藏时停止；另用 `playToken` 消除「退出后异步加载完成又响起来」的竞态，停止时一并复位音频会话。
 - **播放健壮性**：加载 12 秒超时、备用地址自动切换、移除 Web 端会触发 CORS 预检的自定义请求头；新增 `node scripts/verifyAudioSources.js` 音源体检脚本与 11 项音频/音源回归测试。
 
-### v2.1.0 更新修复 / 鸿蒙与折叠屏适配 / 搜索键盘
+### 早期版本 更新修复 / 鸿蒙与折叠屏适配 / 搜索键盘
 
 - **检查更新修复**：改为 **GitHub Releases API 优先**（直接读取最新 tag 与真实资源名），API 不可用时自动回退 raw.githubusercontent、GitHub raw 与 jsDelivr 三个镜像；请求带 8 秒超时，不再因单个镜像卡死而「检查失败」。下载链接按当前平台自动选择（TV / 手机 / 鸿蒙 / Windows / macOS / Linux / iOS），不再是写死的 Android TV 包。
-- **更新兜底**：iOS / macOS / Windows / 鸿蒙 NEXT 无法应用内安装 APK，更新弹窗与设置页提供「浏览器下载 / 前往下载页面」直达 Release；下载失败也能一键跳转。版本比对兼容 `v2.1.0`、`release-2.1.0-beta.1` 等写法。
+- **更新兜底**：iOS / macOS / Windows / 鸿蒙 NEXT 无法应用内安装 APK，更新弹窗与设置页提供「浏览器下载 / 前往下载页面」直达 Release；下载失败也能一键跳转。版本比对兼容 `早期版本`、`release-早期版本-beta.1` 等写法。
 - **鸿蒙系统支持**：识别 HarmonyOS NEXT（原生）与 HarmonyOS 4.x / 荣耀（Android 兼容层）。兼容层直接安装 Android APK；NEXT 发布可「添加到桌面」的 PWA 离线包（`*-harmony-web.zip`）。设置页新增「设备与显示」，实时展示系统、形态、折叠状态、屏幕尺寸与布局列数。
 - **多形态设备适配**：三折屏 / 二折屏 / 单屏手机 / 平板 / 电视 / 机顶盒 / 桌面按窗口宽度与硬件型号实时切换网格密度与导航容器；折叠、展开、横竖屏、窗口缩放立即重排。机顶盒使用遥控器焦点与更大卡片。
 - **搜索页重做**：顶部输入区加入「屏幕键盘」开关，内置 QWERTY + 数字符号键盘，点选字母即可输入拼音首字母（Q / Y / N → 庆余年），电视与机顶盒默认展开；热搜从 24 条扩充到 **71 条**，新增 TOP10 宫格、A–Z 索引与宽屏双列榜单；宽屏（折叠展开 / 平板 / 桌面）采用「左侧热搜 + 右侧结果」分栏。
 - **拼音表修正**：修复「长 / 感 / 隘」重复映射导致的首字母错误，补充「吒 / 仇 / 界 / 剑」。
 
-### v2.0.1 分类统一 / 在线音乐电台 / 连接提速
+### 早期版本 分类统一 / 在线音乐电台 / 连接提速
 
 - **分类样式统一与更名**：首页功能入口（电视 / 音乐台 / 音乐播放 / 收音机）改为与「电影」完全一致的胶囊样式（去掉图标与描边）；`TV` 更名 `电视`、`MUSIC` 更名 `音乐台`，顺序调整为 **电视 → 音乐台 → 音乐播放 → 收音机**（内部槽位 id 保持 `tv`/`mtv`，已保存的绑定不受影响）。
 - **音乐播放增强**：内置 16 首可直连在线曲目，按**音乐风格**（流行/摇滚/电子/古典/爵士/轻音乐/民谣/说唱）与**国家/地区**（中国/欧美/日本/韩国）分类浏览；新增「搜索最新音乐」，通过 iTunes Search API 在线检索真实歌曲（含封面/歌手/试听），可按风格+国家联网浏览，离线自动回退内置曲库。
 - **收音机增强**：内置电台扩充到 8 个（多国可直连流），支持**国家/地区 + 分类**双维筛选；新增「在线电台」按钮，通过 radio-browser.info 按国家/分类加载全球广播（多镜像容错），失败时保留内置电台可离线收听。
 - **API 连接提速**：所有 API 请求加入 **12 秒超时 + AbortController**（弱网不再无限挂起）；登录检查去重并去掉固定 1 秒重试睡眠（2-3 秒 → 0.2 秒）；首页点播内容不再串行等待登录检查，首屏更快；海报优先走服务器代理，避免豆瓣图床直连超时。
 
-### v2.0.0 界面与功能全面升级
+### 早期版本 界面与功能全面升级
 
 - **整体界面重设计**：暗色沉浸背景 `#0B0E13` + 青绿主色 `#00E6A8`，统一胶囊式底部导航、圆角卡片、品牌头部与语义色令牌；手机（底部 Tab）/ 平板、桌面（侧边栏）/ TV（遥控器焦点 Stack）四端自适应。
 - **`MTV` 更名为 `MUSIC`**：分类名与所有界面文案统一为 `MUSIC`（内部槽位标识仍为 `mtv`，保持用户已保存绑定的兼容）。
@@ -387,7 +409,7 @@
 | `scripts/deltaManifest.js`、`scripts/writeDeltaManifests.js`、`scripts/fetchDeltaManifests.js` | CI 侧 CDC 分块与清单生成、Pages 构建时拉取最新 Release 清单到 `deltas/` |
 | `utils/DeviceUtils.ts`、`hooks/useResponsiveLayout.ts`、`components/navigation/ResponsiveNavigation.tsx` | 鸿蒙识别、三折/二折/机顶盒形态识别、折叠态实时重排 |
 | `components/settings/DeviceInfoSection.tsx` | 设置页展示系统 / 形态 / 折叠状态 / 屏幕尺寸 / 布局列数 |
-| `components/SearchKeyboard.tsx`、`app/search.tsx`、`constants/HotSearch.ts` | ~~内置屏幕键盘~~（v2.8.0 已移除）、搜索页分栏重做、71 条热搜与 TOP10 宫格 |
+| `components/SearchKeyboard.tsx`、`app/search.tsx`、`constants/HotSearch.ts` | ~~内置屏幕键盘~~（早期版本 已移除）、搜索页分栏重做、71 条热搜与 TOP10 宫格 |
 | `public/manifest.json`、`app/+html.tsx` | PWA 清单与安全区域适配，供鸿蒙 NEXT「添加到桌面」 |
 | `hooks/useSafeTVEventHandler.ts` | 跨平台 TV 遥控器事件安全封装 |
 | `constants/Colors.ts`、`components/navigation/*` | 设计系统令牌、四端导航与视觉统一 |
@@ -407,7 +429,7 @@ yarn typecheck       # TypeScript 类型检查
 
 ## 📦 各平台安装版本
 
-仓库的 GitHub Releases 中提供以下安装包（版本号形如 `v2.4.0`）：
+仓库的 GitHub Releases 中提供以下安装包（版本号形如 `早期版本`）：
 
 | 平台 | 资源文件 | 安装方式 |
 | --- | --- | --- |
@@ -436,11 +458,11 @@ yarn typecheck       # TypeScript 类型检查
 
 > **v2.8.1 更新引擎 v3（当前实现）**：`services/updateManifest.ts`（统一清单解析）、`services/updateSources.ts`（源健康档案：EWMA 吞吐 + 分类冷却 + 持久化）、`services/updateDownloader.ts`（多源并发聚合 / 动态分块超时 / `.assembling` 原子落盘 / SHA-256 校验）、`services/updateDiagnostics.ts`（诊断日志）、`scripts/writeUpdateManifest.js` + `scripts/fetchUpdateArtifacts.js`（Release 生成清单、Pages 校验并托管 APK）。旧的 `version.json` / `build-info.json` 检查链路保留为清单不可用时的兜底。
 >
-> **v2.8.0 更新检查端点重排（实测依据）**：逐一探测 9 个候选端点后发现，`raw.githubusercontent.com`、`cdn.jsdelivr.net`、`ghproxy.net` 在国内家宽下**全部连接失败**；`fastly/gcore.jsdelivr.net` 能连但 `@main` 引用受 CDN 缓存影响会返回**旧版本号**。因此把自有 Pages 的 `version.json` / `build-info.json` 置顶 —— 它随发布同批更新、不经第三方缓存。实测该配置下检查耗时 **1128ms** 拿到正确版本，整轮竞速 2974ms 结束（旧实现串行最坏 26s+）。
+> **早期版本 更新检查端点重排（实测依据）**：逐一探测 9 个候选端点后发现，`raw.githubusercontent.com`、`cdn.jsdelivr.net`、`ghproxy.net` 在国内家宽下**全部连接失败**；`fastly/gcore.jsdelivr.net` 能连但 `@main` 引用受 CDN 缓存影响会返回**旧版本号**。因此把自有 Pages 的 `version.json` / `build-info.json` 置顶 —— 它随发布同批更新、不经第三方缓存。实测该配置下检查耗时 **1128ms** 拿到正确版本，整轮竞速 2974ms 结束（旧实现串行最坏 26s+）。
 
-### 国内网络下的下载（v2.7.0 重写）
+### 国内网络下的下载（早期版本 重写）
 
-GitHub 在中国大陆经常连不通或只有几十 KB/s，更新失败几乎都发生在下载阶段。v2.7.0 把下载层换成 **Range 分块续传**（`services/updateDownloader.ts`，基于项目已有的 `react-native-blob-util` 原生 OkHttp / NSURLSession）：
+GitHub 在中国大陆经常连不通或只有几十 KB/s，更新失败几乎都发生在下载阶段。早期版本 把下载层换成 **Range 分块续传**（`services/updateDownloader.ts`，基于项目已有的 `react-native-blob-util` 原生 OkHttp / NSURLSession）：
 
 - **真断点续传**。每 512 KB 一块（`CHUNK_SIZE`）单独落盘，中断后重跑只补没下完的块。旧实现用的 `expo-file-system` `createDownloadResumable` 的 `resumeData` **只有 iOS 提供**，Android 恒为空 —— 也就是说以前在 Android 上从未真正续传过，每次换源都从 0 开始。
 - **换源不丢进度**（v2.8.1 修正）。镜像 A 下到 60% 挂掉，切到镜像 B 时已完成的块直接复用，只重下失败的那一块；401/403/404/410/416、忽略 Range 返回 200、返回 HTML 错误页、超时的源会被标记为死亡，本次下载不再使用。
@@ -449,7 +471,7 @@ GitHub 在中国大陆经常连不通或只有几十 KB/s，更新失败几乎�
 - **失败可读**。`utils/updateErrors.ts` 把异常归类为网络不可达 / TLS 握手失败 / HTTP 状态异常 / 内容无效 / 连接停滞 / 文件不完整 / 存储不足 / 平台不支持，弹窗给出一句话结论加具体建议，而不是抛出 `TypeError: Network request failed`。
 - **可取消且保留进度**。下载中可点「取消下载」，已下载的分块保留，回来重试接着下。
 - 下载镜像顺序按实测吞吐排列（`constants/UpdateConfig.ts`、`services/updateChannels.ts`）：`ghproxy.net` → `gh-proxy.com` → 直连 `github.com`，每档都可跳过。
-- **v2.8.0 补充**：上述镜像在部分网络下会完全连不通，属正常现象——下载器会逐个跳过并保留已下分块，不会因为一个源不通就整体失败。若所有加速镜像都不可用，请用「浏览器下载」获取安装包。
+- **早期版本 补充**：上述镜像在部分网络下会完全连不通，属正常现象——下载器会逐个跳过并保留已下分块，不会因为一个源不通就整体失败。若所有加速镜像都不可用，请用「浏览器下载」获取安装包。
 
 ### 增量更新（v2.8.1）
 

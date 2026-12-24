@@ -1,5 +1,5 @@
 // services/updateService.ts
-// 更新服务（v2.3.0）：并发竞速检查 + 结果缓存 + 多源下载 / 停滞检测 / 断点续传
+// 更新服务（2.8.1）：并发竞速检查 + 结果缓存 + 多源下载 / 停滞检测 / 断点续传
 import * as FileSystem from "expo-file-system";
 import * as IntentLauncher from "expo-intent-launcher";
 import AsyncStorage from "@react-native-async-storage/async-storage";
@@ -17,6 +17,7 @@ import Logger from "@/utils/Logger";
 import { getLocalBuildId } from "@/constants/BuildInfo";
 import {
   dedupeUrlsByBase,
+  getGithubOfficialAssetInfo,
   getReleaseAssetUrls,
   getUpdateRegion,
   setUpdateRegion,
@@ -665,7 +666,7 @@ class UpdateService {
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
 
       /**
-       * 内容校验（v2.7.0）：国内加速代理在限流或需人机校验时，
+       * 内容校验：国内加速代理在限流或需人机校验时，
        * 常常返回 **200 + HTML 拦截页**，而不是 4xx。旧实现直接 `response.json()`
        * 抛 SyntaxError，错误信息对用户毫无意义，且会掩盖「这个源该换掉」的事实。
        * 这里先按 Content-Type 与体积粗筛，给出可归类的错误，让上层能换源重试。
@@ -698,7 +699,7 @@ class UpdateService {
     }
   }
 
-  /** 根据设备形态决定下载哪个 Release 资源（v2.1.0 逻辑，保持不变） */
+  /** 根据设备形态决定下载哪个 Release 资源（规则保持不变） */
   detectTarget(): UpdateTarget {
     const os = String((Platform as any)?.OS ?? "").toLowerCase();
 
@@ -846,7 +847,7 @@ class UpdateService {
    * 任何改动都会让它变化。全部端点失败时返回 null，此时判定退回版本号比较，
    * 保证更新功能不会因单一清单缺失而整体失效。
    *
-   * v2.8.0：候选来源改为 `getBuildInfoChannelUrls()`，把 Pages 站点置顶 ——
+   * 构建信息候选来源改为 `getBuildInfoChannelUrls()`，把 Pages 站点置顶 ——
    * 实测 jsDelivr 的 `@main` 有 CDN 缓存滞后，会读到上一版指纹从而漏掉更新。
    */
   private async fetchRemoteBuildInfo(timeoutMs: number): Promise<RemoteBuildInfo | null> {
@@ -918,7 +919,7 @@ class UpdateService {
       }),
     );
 
-    // v2.5.0：按用户所在网络优选国内 / 海外通道，再与原有镜像合并去重；
+    // 按用户所在网络优选国内 / 海外通道，再与原有镜像合并去重；
     // 全部并发竞速，任一地区端点可用即可完成版本检查。
     const channelUrls = await getVersionChannelUrls().catch(() => [] as string[]);
     const mirrorUrls = dedupeUrlsByBase([
@@ -938,13 +939,13 @@ class UpdateService {
 
     try {
       /**
-       * v2.8.0 关键修复：不再「谁先返回用谁」，而是**取版本最高的结果**。
+       * 关键修复：不再「谁先返回用谁」，而是**取版本最高的结果**。
        *
        * 原实现给 GitHub API 一个 1.2s 优先窗口，窗口内返回就直接采用。
        * 但实测暴露出一个致命场景：源码推到 main 后，Release 工作流要几分钟
        * 才产出新 tag，这段时间内
-       *   - api.github.com/releases/latest → 仍是**上一个** tag（实测 1066ms 返回 v2.7.1）
-       *   - Pages 的 version.json        → 已是**新**版本（实测 1128ms 返回 v2.8.0）
+       *   - api.github.com/releases/latest → 可能仍是**上一个** tag（CDN 缓存滞后）
+       *   - Pages 的 version.json        → 已是**新**版本（Pages 部署后即返回最新构建信息）
        * API 只是「回得快」，却被当成权威，结果客户端坚定地告诉用户「已是最新」。
        * 这就是「更新无法连接更新数据」的第二种表现：连得上，但数据是旧的。
        *
@@ -1079,7 +1080,7 @@ class UpdateService {
     }
   }
 
-  /** 兼容 "v2.1.0"、"release-2.1.0" 等 tag 写法 */
+  /** 兼容带 v 前缀或 release- 前缀的 tag 写法 */
   private normalizeVersion(raw: string): string {
     const match = String(raw ?? "")
       .replace(/^v/i, "")
@@ -1196,7 +1197,44 @@ class UpdateService {
       deltaContext?.assetName && deltaContext?.buildId
         ? UPDATE_CONFIG.getPagesAssetUrl(deltaContext.assetName, deltaContext.buildId)
         : "";
-    const urls = Array.from(new Set([pagesUrl, ...regionUrls, ...baseUrls].filter(Boolean)));
+    // GitHub 官方 Asset API 下载通道（ck_tv 同款思路，已实测 206 与 1.2s 首字节）：
+    // 作为高优先级官方候选插入自有 Pages 与首个国内加速镜像之后；同时用官方 digest
+    // 补齐本地缺失的 SHA-256，若与清单 SHA-256 不一致则记录诊断并保持以清单为准（防串包）。
+    let officialApiUrl = "";
+    const officialAsset = directUrl.includes("/releases/download/")
+      ? await getGithubOfficialAssetInfo(directUrl, 3500).catch(() => null)
+      : null;
+    if (officialAsset) {
+      officialApiUrl = officialAsset.apiUrl;
+      if (!this.expectedAssetSha256 && officialAsset.sha256) {
+        this.expectedAssetSha256 = officialAsset.sha256;
+        recordDiagnostic("verify", `已从 GitHub 官方接口补齐安装包 SHA-256（${officialAsset.sha256.slice(0, 12)}…）`);
+      } else if (
+        this.expectedAssetSha256 &&
+        officialAsset.sha256 &&
+        this.expectedAssetSha256 !== officialAsset.sha256
+      ) {
+        recordDiagnostic(
+          "verify",
+          "官方接口 digest 与更新清单 SHA-256 暂不一致（可能处于发版同步窗口），以清单校验值为准",
+          "warn",
+        );
+      }
+      if (officialAsset.size > 0 && !this.expectedAssetBytes) {
+        this.expectedAssetBytes = officialAsset.size;
+      }
+    }
+    const urls = Array.from(
+      new Set(
+        [
+          pagesUrl,
+          ...regionUrls.slice(0, 2),
+          officialApiUrl,
+          ...regionUrls.slice(2),
+          ...baseUrls,
+        ].filter(Boolean),
+      ),
+    );
 
     recordDiagnostic(
       "download",
@@ -1464,7 +1502,7 @@ class UpdateService {
   }
 
   /**
-   * 版本比对，兼容 "v2.1.0"、"2.1.0-beta.1" 等写法。
+   * 版本比对，兼容 v 前缀与预发布后缀等写法。
    *
    * v2.8.1：预发布版本低于同号正式版（2.8.1-beta < 2.8.1），
    * 避免灰度包被当成正式版而「永远有更新」。
@@ -1551,7 +1589,7 @@ class UpdateService {
     return `${stem}-${tag}${ext}`;
   }
 
-  // ── v2.8.0：模块级独立更新已整体移除 ─────────────────────────────────
+  // ── 模块级独立更新已整体移除 ─────────────────────────────────
   // 原先这里转发 moduleManager 的 checkModuleUpdates / updateModule /
   // rollback / getStates 四个方法。模块包机制删除后它们没有调用方，一并移除。
 

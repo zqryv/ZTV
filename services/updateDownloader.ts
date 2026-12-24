@@ -574,7 +574,7 @@ function createSourcePool(options: SourcePoolOptions): SourcePool {
     const baseTimeout = timeoutFor(expectedLen, src.speedBps);
     // 未证明源用更短超时：坏镜像 6 秒内判死，不拖住整轮下载
     const timeout = src.proven ? baseTimeout : Math.min(baseTimeout, 6000);
-    const req = blob.config({ timeout }).fetch("GET", src.url, { Range: `bytes=${start}-${end}` });
+    const req = blob.config({ timeout }).fetch("GET", src.url, { Range: `bytes=${start}-${end}`, Accept: "application/octet-stream" });
     activeRequests.add(req);
 
     let timer: ReturnType<typeof setTimeout> | null = null;
@@ -989,7 +989,7 @@ async function downloadWholeFromSources(
     try {
       logger.info(`[Download] ${hostOf(url)} 改为整包下载`);
       recordDiagnostic("download", `${hostOf(url)} 不支持分块，尝试整包下载`);
-      const req = blob.config({ timeout: 10 * 60 * 1000 }).fetch("GET", url, {});
+      const req = blob.config({ timeout: 10 * 60 * 1000 }).fetch("GET", url, { Accept: "application/octet-stream" });
       if (typeof req?.progress === "function") {
         req.progress((received: any, totalBytes: any) => {
           const receivedNum = Number(received) || 0;

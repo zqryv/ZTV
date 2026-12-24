@@ -11,6 +11,7 @@
 import { UPDATE_CONFIG, DOWNLOAD_MIRROR_PREFIXES } from "@/constants/UpdateConfig";
 import {
   DOWNLOAD_MIRROR_PREFIXES as CHANNEL_MIRROR_PREFIXES,
+  getGithubOfficialAssetInfo,
   getReleaseAssetUrls,
   getVersionChannelUrls,
   setUpdateRegion,
@@ -65,10 +66,11 @@ describe("getReleaseAssetUrls（按网络区域重排）", () => {
     delete mockStorage.ztv_update_preferred_base;
   });
 
-  it("国内通道：首选 gh-proxy.com，包含 ghproxy.net / ghfast.top，直连作为兜底保留", async () => {
+  it("国内通道：首选 edgeone.gh-proxy.com，包含 gh-proxy.com / ghproxy.net / ghfast.top，直连作为兜底保留", async () => {
     await setUpdateRegion("domestic");
     const urls = await getReleaseAssetUrls(DIRECT);
-    expect(urls[0]).toBe(`https://gh-proxy.com/${DIRECT}`);
+    expect(urls[0]).toBe(`https://edgeone.gh-proxy.com/${DIRECT}`);
+    expect(urls).toContain(`https://gh-proxy.com/${DIRECT}`);
     expect(urls).toContain(`https://ghfast.top/${DIRECT}`);
     expect(urls).toContain(`https://ghproxy.net/${DIRECT}`);
     expect(urls).toContain(DIRECT);
@@ -156,5 +158,73 @@ describe("统一更新清单与 Pages 托管安装包（v2.8.1 更新引擎 v3�
     expect(UPDATE_CONFIG.getPagesAssetUrl("ZTV-v2.8.1-android.apk", "")).toBe(
       "https://zqryv.github.io/ZTV/downloads/ZTV-v2.8.1-android.apk",
     );
+  });
+});
+
+describe("getGithubOfficialAssetInfo（GitHub 官方 Asset API 下载通道）", () => {
+  const originalFetch = global.fetch;
+  afterEach(() => {
+    global.fetch = originalFetch;
+    jest.restoreAllMocks();
+  });
+
+  it("按官方 asset.url 生成 API 下载地址并附带 sha256 digest，重复调用命中缓存", async () => {
+    const mockFetch = jest.fn(async () => ({
+      ok: true,
+      json: async () => ({
+        tag_name: "v2.8.1",
+        draft: false,
+        prerelease: false,
+        assets: [
+          {
+            id: 927599704,
+            name: "ZTV-v2.8.1-android-tv.apk",
+            state: "uploaded",
+            browser_download_url: DIRECT,
+            url: "https://api.github.com/repos/zqryv/ZTV/releases/assets/927599704",
+            digest: "sha256:404a0fd9d522ae8674975f524e1f71cac736b66e59809e1b1f8ee1907e2652d6",
+            size: 71279196,
+          },
+        ],
+      }),
+    }));
+    global.fetch = mockFetch as unknown as typeof fetch;
+
+    const first = await getGithubOfficialAssetInfo(DIRECT);
+    const second = await getGithubOfficialAssetInfo(DIRECT);
+    expect(first).not.toBeNull();
+    expect(first?.apiUrl).toBe("https://api.github.com/repos/zqryv/ZTV/releases/assets/927599704");
+    expect(first?.sha256).toBe("404a0fd9d522ae8674975f524e1f71cac736b66e59809e1b1f8ee1907e2652d6");
+    expect(second?.apiUrl).toBe(first?.apiUrl);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("非 Release 下载直链不查询 API；资产地址与标签不符时拒绝使用", async () => {
+    const mockFetch = jest.fn();
+    global.fetch = mockFetch as unknown as typeof fetch;
+    expect(await getGithubOfficialAssetInfo("https://example.com/a.apk")).toBeNull();
+    expect(mockFetch).not.toHaveBeenCalled();
+
+    const evilDirect = "https://github.com/zqryv/ZTV/releases/download/v2.8.1/evil-check.apk";
+    global.fetch = jest.fn(async () => ({
+      ok: true,
+      json: async () => ({
+        tag_name: "v2.8.1",
+        draft: false,
+        prerelease: false,
+        assets: [
+          {
+            id: 123,
+            name: "evil-check.apk",
+            state: "uploaded",
+            browser_download_url: "https://evil.example/evil-check.apk",
+            url: "https://api.github.com/repos/zqryv/ZTV/releases/assets/123",
+            digest: "sha256:" + "a".repeat(64),
+            size: 100,
+          },
+        ],
+      }),
+    })) as unknown as typeof fetch;
+    expect(await getGithubOfficialAssetInfo(evilDirect)).toBeNull();
   });
 });

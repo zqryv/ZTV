@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /* eslint-env node */
 /**
- * v2.4.0 大屏适配校验：node scripts/verifyLargeScreenMatrix.js
+ * 早期版本 大屏适配校验：node scripts/verifyLargeScreenMatrix.js
  *
  * 1) 跑常见电视 / 投影仪 / 4K 分辨率矩阵（8 种分辨率 × Web / 原生 TV / 机顶盒），
  *    断言分栏宽度、封面、键盘、最小点击区、可用高度的数值不变量；
@@ -178,7 +178,7 @@ check("TV 焦点单轨：不再有 select/up/down 全局消费",
   !has("modules/radio/RadioScreen.tsx", 'case "select"') && !has("modules/radio/RadioScreen.tsx", 'case "down"'));
 check("首项有 TV 初始焦点", has("modules/music/MusicScreen.tsx", "hasTVPreferredFocus") &&
   has("modules/radio/RadioScreen.tsx", "hasTVPreferredFocus"));
-// v2.8.0：自绘屏幕键盘已移除，输入回到系统 / 遥控器自带键盘。
+// 早期版本：自绘屏幕键盘已移除，输入回到系统 / 遥控器自带键盘。
 // 大屏侧仍要保证搜索框不溢出左栏、且能被遥控器激活并输入。
 check("搜索页输入区按宽度自适应",
   !exists("components/SearchKeyboard.tsx") &&

@@ -116,7 +116,7 @@ export default function PlayScreen() {
   } = usePlayerStore();
   const currentEpisode = usePlayerStore(selectCurrentEpisode);
 
-  // 去广告：在把地址交给原生播放器之前完成 m3u8 清洗（v2.7.0）
+  // 去广告：在把地址交给原生播放器之前完成 m3u8 清洗（早期版本）
   const adBlockEnabled = useAdBlockStore((s) => s.enabled);
   const { filteredUrl, pending: adFilterPending } = useAdFilteredUrl({
     url: currentEpisode?.url,

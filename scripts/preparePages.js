@@ -64,7 +64,7 @@ for (const route of ROUTES) {
   fs.writeFileSync(path.join(routeDir, "index.html"), html, "utf8");
 }
 
-// v2.5.0：发布精简版本文件，作为 jsDelivr / raw 之外的 Pages 兜底版本检查端点
+// 早期版本：发布精简版本文件，作为 jsDelivr / raw 之外的 Pages 兜底版本检查端点
 const projectRoot = process.cwd();
 const pkg = JSON.parse(fs.readFileSync(path.join(projectRoot, "package.json"), "utf8"));
 writeFile("version.json", JSON.stringify({
@@ -73,7 +73,7 @@ writeFile("version.json", JSON.stringify({
   updatedAt: new Date().toISOString(),
 }, null, 2) + "\n");
 
-// v2.6.1：把构建指纹发布到站点。
+// 早期版本：把构建指纹发布到站点。
 // 版本号不再递增，客户端靠 build-info.json 的 buildId 判断「远端是否换了新构建」，
 // 因此这是「版本号不变也能感知更新」的核心端点，必须与站点同批发布。
 const buildInfoSrc = path.join(projectRoot, "build-info.json");

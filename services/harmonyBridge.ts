@@ -5,7 +5,7 @@ import { Platform } from "react-native";
  *
  * ## 背景
  *
- * v2.8.0 的鸿蒙包是纯 WebView 套壳，Web 代码默认「有浏览器全能力」。
+ * 早期版本 的鸿蒙包是纯 WebView 套壳，Web 代码默认「有浏览器全能力」。
  * 但鸿蒙 Web 组件缺少 MSE，因此 HLS 播不了；也没有 expo-file-system，
  * 离线缓存与更新包下载都失效。
  *

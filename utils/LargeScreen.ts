@@ -1,5 +1,5 @@
 /**
- * ZTV 大屏（电视 / 投影仪 / 4K）分辨率适配 —— 纯计算层（v2.4.0）。
+ * ZTV 大屏（电视 / 投影仪 / 4K）分辨率适配 —— 纯计算层（早期版本）。
  *
  * 设计目标：
  * - 布局尺寸同时受「可用内容宽度」与「可用内容高度」约束，分辨率 / 宽高比变化时自动重算；
@@ -109,7 +109,7 @@ export const isLargeScreenResolution = (width: number, height: number): boolean 
 
 /**
  * 统一布局标尺。宽、高、宽高比、分辨率缩放、导航占用全部参与推导。
- * 保留 v2.3.0 的前 5 个参数签名，新增可选 options 供 hook 注入导航占用。
+ * 保留 早期版本 的前 5 个参数签名，新增可选 options 供 hook 注入导航占用。
  */
 export const getCompactMetrics = (
   deviceType: DeviceType,

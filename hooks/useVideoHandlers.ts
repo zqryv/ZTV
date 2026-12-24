@@ -13,7 +13,7 @@ interface UseVideoHandlersProps {
   deviceType: string;
   detail?: { poster?: string };
   /**
-   * 去广告改写后的播放地址（v2.7.0）。
+   * 去广告改写后的播放地址（早期版本）。
    *
    * 由 useAdFilteredUrl 产出：原始 m3u8 已被清洗并落到本地文件，
    * 播放器改播这份文件即可跳过广告分片。为空时回退到原始地址，

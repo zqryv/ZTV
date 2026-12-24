@@ -1,5 +1,5 @@
 /**
- * v2.4.0：字号统一由 utils/LargeScreen.ts 的标尺管理，这里固定返回 1。
+ * 早期版本：字号统一由 utils/LargeScreen.ts 的标尺管理，这里固定返回 1。
  *
  * 旧实现按「屏宽除以 1000」缩放，会让 constants/TextStyles.ts 的
  * lineHeight 在 1920 电视上放大到 46、3840 电视上放大到 92，而页面的

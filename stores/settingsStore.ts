@@ -45,6 +45,7 @@ interface SettingsState {
   addLiveSource: (name: string, url: string) => Promise<LiveSourcesConfig>;
   updateLiveSource: (id: string, patch: Partial<Pick<M3uSource, "name" | "url">>) => Promise<LiveSourcesConfig>;
   removeLiveSource: (id: string) => Promise<LiveSourcesConfig>;
+  restoreBuiltinLiveSources: () => Promise<LiveSourcesConfig>;
   bindLiveSource: (slot: LiveSourceSlot, sourceId: string | null) => Promise<LiveSourcesConfig>;
   getSourceForSlot: (slot: LiveSourceSlot) => M3uSource | null;
   loadSettings: () => Promise<void>;
@@ -92,6 +93,11 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
     set({ liveSources: config.sources, liveBindings: config.bindings });
     return config;
   },
+  restoreBuiltinLiveSources: async () => {
+    const config = await LiveSourcesManager.restoreBuiltin();
+    set({ liveSources: config.sources, liveBindings: config.bindings });
+    return config;
+  },
   bindLiveSource: async (slot, sourceId) => {
     const config = await LiveSourcesManager.bind(slot, sourceId);
     set({ liveSources: config.sources, liveBindings: config.bindings });
@@ -107,7 +113,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
 
   loadSettings: async () => {
     const settings = await SettingsManager.get();
-    // 加载用户多直播源；无本地配置时为空，不再回填内置源
+    // 加载多直播源：合并内置精选源与用户自定义源
     await get().loadLiveSources();
     set({
       apiBaseUrl: settings.apiBaseUrl,

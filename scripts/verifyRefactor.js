@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /* eslint-env node */
 /**
- * v2.3.0 重构静态校验：node scripts/verifyRefactor.js
+ * 早期版本 重构静态校验：node scripts/verifyRefactor.js
  *
  * 覆盖四组不变式：
  *  1) 三界面按新设计稿落地（统一紧凑标尺 + 大屏左右分栏 + 键盘独立面板）；
@@ -92,7 +92,7 @@ check("搜索页结果占据全宽主区域（无左右分栏）",
   has("modules/search/SearchScreen.tsx", "gridCardWidth") &&
   !has("modules/search/SearchScreen.tsx", "leftColumnWide") &&
   !has("modules/search/SearchScreen.tsx", "columnsWide"));
-// v2.8.0：自绘屏幕键盘与拼音 IME 已按 2.0 的方式移除，输入统一走系统 /
+// 早期版本：自绘屏幕键盘与拼音 IME 已按 2.0 的方式移除，输入统一走系统 /
 // 遥控器自带键盘。关键是「按一下就把焦点交给 TextInput」这条路径必须存在，
 // 否则电视端仍然打不出字。
 check("自绘屏幕键盘与拼音 IME 已移除",
@@ -178,7 +178,7 @@ check("自动检查等待初始化完成", has("app/_layout.tsx", "!initialized"
   has("stores/updateStore.ts", "initialized: true"));
 check("多下载源候选", has("constants/UpdateConfig.ts", "getDownloadCandidates") &&
   has("stores/updateStore.ts", "UPDATE_CONFIG.getDownloadCandidates"));
-// v2.7.0：下载改为 Range 分块续传；断言从「旧 resumeData / 停滞看门狗」
+// 早期版本：下载改为 Range 分块续传；断言从「旧 resumeData / 停滞看门狗」
 // 改为验证分块引擎、跨源一致性校验与完整性校验真实存在。
 check("下载分块续传与完整性校验",
   has("services/updateDownloader.ts", "CHUNK_SIZE") &&
@@ -323,9 +323,10 @@ check("在线曲库覆盖网易云 / 酷我 / QQ / JOOX",
     loadTs("services/musicApi.ts").MUSIC_PROVIDERS.some((p) => p.id === id)));
 check("电台地区检索码保持兼容", !!service.RADIO_COUNTRY_CODES["中国"] && !!service.RADIO_COUNTRY_CODES["欧美"]);
 
-check("内置曲目 / 电台 / 直播源均已清空",
+check("内置曲目 / 电台保持清空，电视源已移植 ck_tv 可用源并默认绑定",
   library.BUILTIN_TRACKS.length === 0 && library.BUILTIN_RADIO_STATIONS.length === 0 &&
-  loadTs("constants/LiveSources.ts").DEFAULT_LIVE_SOURCES.sources.length === 0);
+  loadTs("constants/LiveSources.ts").DEFAULT_LIVE_SOURCES.sources.length === 1 &&
+  loadTs("constants/LiveSources.ts").DEFAULT_LIVE_SOURCES.bindings.tv === "preset-tv-cktv");
 
 check("收音机保留失焦停止与资源释放", has("modules/radio/RadioScreen.tsx", "useFocusEffect") &&
   has("modules/radio/RadioScreen.tsx", "audioPlayer.stop()"));
@@ -504,6 +505,38 @@ check("更新 v3.1：清单旧缓存不抢先命中 + 增量清单对冲 + 网�
   has("utils/updateErrors.ts", "checksum") &&
   has("utils/updateErrors.ts", "no-source") &&
   has("components/UpdateModal.tsx", "失败原因"));
+
+// 当前版本 2.8.1 第十四轮：ck_tv 电视源移植 + 溯源链 + 更新通道吸收
+check("电视源移植：内置快照随包 + 60 台实测源 + 默认绑定电视入口",
+  has("constants/LiveChannelSources.ts", "LIVE_TV_CHANNELS") &&
+  has("constants/LiveChannelSources.ts", "upstreamCommit") &&
+  has("constants/LiveChannelSources.ts", "CKTV_REJECTED_SOURCES") &&
+  has("constants/LiveSources.ts", "preset-tv-cktv") &&
+  has("services/liveTv.ts", "builtin://tv-cktv") &&
+  has("services/liveTv.ts", "vdn.live.cntv.cn/api2/liveHtml5.do") &&
+  has("services/liveTv.ts", "Referer") &&
+  has("services/m3u.ts", "isBuiltinLiveUrl") &&
+  has("services/m3u.ts", "M3U_FETCH_TIMEOUT_MS"));
+check("电视播放多线路自动切换与央视 pa:// 动态兜底",
+  has("components/LivePlayer.tsx", "candidateUrls") &&
+  has("components/LivePlayer.tsx", "resolveDynamicUrls") &&
+  has("components/LivePlayer.tsx", "LINE_START_TIMEOUT") &&
+  has("components/LivePlayer.tsx", "重新连接") &&
+  has("app/live.tsx", "getStaticStreamCandidates") &&
+  has("app/live.tsx", "fetchCntvLiveUrls"));
+check("设置页展示电视源来源链路与恢复内置源入口",
+  has("components/settings/TVSourcesSection.tsx", "describeSourceProvenance") &&
+  has("components/settings/TVSourcesSection.tsx", "恢复内置精选源") &&
+  has("components/settings/TVSourcesSection.tsx", "provenanceBox") &&
+  has("services/storage.ts", "disabledBuiltinIds") &&
+  has("services/storage.ts", "restoreBuiltin"));
+check("更新通道吸收 ck_tv 有效部分：edgeone 镜像 + 官方 Asset API 通道 + 官方 SHA-256 核对",
+  has("constants/UpdateConfig.ts", "edgeone.gh-proxy.com") &&
+  has("services/updateChannels.ts", "getGithubOfficialAssetInfo") &&
+  has("services/updateChannels.ts", "application/vnd.github+json") &&
+  has("services/updateService.ts", "getGithubOfficialAssetInfo") &&
+  has("services/updateService.ts", "officialApiUrl") &&
+  has("services/updateDownloader.ts", 'Accept: "application/octet-stream"'));
 
 const passed = results.filter(Boolean).length;
 console.log(`\nRESULT ${passed}/${results.length}`);

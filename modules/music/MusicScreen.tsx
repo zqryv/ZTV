@@ -364,7 +364,7 @@ export default function MusicScreen() {
 
   /**
    * 播放一首歌：解析取流地址 → 播放 → 记录历史。
-   * 这是 2.8.0 缺失的关键一步（旧实现直接把空 url 交给播放器）。
+   * 这是 早期版本 缺失的关键一步（旧实现直接把空 url 交给播放器）。
    */
   const startTrack = useCallback(
     async (track: MusicTrack | null) => {
@@ -513,7 +513,7 @@ export default function MusicScreen() {
 
   /**
    * 首屏自动加载推荐内容。
-   * 2.8.0 首次进入音乐页是空白页，必须手动点「刷新」才有内容 ——
+   * 早期版本 首次进入音乐页是空白页，必须手动点「刷新」才有内容 ——
    * 用户的第一印象就是「在线音乐坏了」。这里改为进页面即加载。
    */
   const bootstrappedRef = useRef(false);

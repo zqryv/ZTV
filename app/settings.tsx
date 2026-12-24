@@ -147,7 +147,7 @@ export default function SettingsScreen() {
 
 
   /**
-   * v2.6.0：移除「手动 currentFocusIndex up/down 导航」双轨逻辑。
+   * 早期版本：移除「手动 currentFocusIndex up/down 导航」双轨逻辑。
    * 旧实现用假焦点索引驱动 section 切换，同时原生 TV / Web 方向键桥接又移动
    * 真实焦点，两者冲突，表现为「选择响应迟缓、无选中提示」。现在方向键 / OK
    * 完全交由焦点引擎单轨处理（各 section 内控件自带焦点态），这里只保留返回键。

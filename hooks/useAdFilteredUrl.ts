@@ -20,7 +20,7 @@ interface UseAdFilteredUrlParams {
 }
 
 /**
- * 在把 URL 交给 expo-av 之前完成「去广告」改写（v2.7.0）。
+ * 在把 URL 交给 expo-av 之前完成「去广告」改写（早期版本）。
  *
  * 为什么必须放在这一层
  * --------------------

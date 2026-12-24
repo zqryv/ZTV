@@ -1,5 +1,5 @@
 /**
- * v2.5.0 国内 / 海外双通道更新选址。
+ * 国内 / 海外双通道更新选址（版本 2.8.1）。
  *
  * 之前的做法是「一组固定镜像 + 竞速」，国内用户遇到 raw.githubusercontent.com
  * 不通时只能等超时，海外用户又会被代理拖慢。本层把端点按通道分组：
@@ -20,13 +20,13 @@ const GH_WEB_RAW = `https://github.com/${OWNER}/${REPO}/raw/refs/heads/main`;
 const GH_RELEASES = `https://github.com/${OWNER}/${REPO}/releases`;
 
 /**
- * v2.8.0 实测校准（2026-12，国内家宽 + 公司网络，共 9 个端点逐个 curl）：
+ * 实测校准（2026-12，国内家宽 + 公司网络，共 9 个端点逐个 curl）：
  *
  *   端点                                   结果
  *   -------------------------------------- ----------------------------------
  *   api.github.com/repos/.../releases/latest   200  17KB  ← 最快最稳
  *   zqryv.github.io/ZTV/version.json           200  137B  ← Pages，稳定
- *   fastly.jsdelivr.net                        200  3.5KB ← 但内容仍是旧的 2.7.0
+ *   fastly.jsdelivr.net                        200  3.5KB ← 但内容仍是旧的构建缓存
  *   gcore.jsdelivr.net                         200  3.5KB ← 同上，CDN 缓存滞后
  *   cdn.jsdelivr.net                          连接失败
  *   raw.githubusercontent.com                 连接失败
@@ -83,11 +83,12 @@ export const OVERSEAS_BASES = [GH_RAW, GH_WEB_RAW];
 /**
  * 安装包下载的 GitHub 加速前缀（只作用于 /releases/download/ 直链）。
  *
- * 顺序按 v2.7.0 实测吞吐排列（详见 `constants/UpdateConfig.ts` 的说明）：
+ * 初始顺序按近期实测吞吐排列（详见 `constants/UpdateConfig.ts` 的说明），并由健康分动态调整：
  * ghproxy.net 可用且较快，gh-proxy.com 可连但很慢，直连在受限网络下通常失败
  * ——但它仍是海外/企业网络下的最优路径，因此保留在末位。
  */
 export const DOWNLOAD_MIRROR_PREFIXES = [
+  "https://edgeone.gh-proxy.com/",
   "https://gh-proxy.com/",
   "https://ghproxy.net/",
   "https://ghfast.top/",
@@ -174,7 +175,7 @@ const preferLastFastest = async (urls: string[]): Promise<string[]> => {
 /**
  * 版本检查用候选地址。
  *
- * v2.8.0 关键修复：把「实测可达」的端点排前面。
+ * 关键修复：把「实测可达」的端点排前面。
  *
  * 旧实现是 `[...jsDelivr, ...Pages] ++ [...raw]` 交错并发，国内网络下
  * cdn.jsdelivr / raw / ghproxy 全部连接失败，每个都要等满 4.5s 超时；
@@ -251,7 +252,7 @@ export const getReleaseAssetUrls = async (directUrl: string): Promise<string[]> 
   const region = await getUpdateRegion();
   const overseas = [`${directUrl}`];
   /**
-   * 修正 v2.8.0 的 `slice(1)`：它把排在首位的 ghproxy.net 排除在「国内候选」之外，
+   * 修正旧实现的 `slice(1)`：它把排在首位的 ghproxy.net 排除在「国内候选」之外，
    * 导致国内通道重排后首选反而落到较慢的 gh-proxy.com。现在凡是非空前缀都算国内镜像，
    * 直连作为海外/兜底候选，由 orderByRegion 决定先后，全部保留并去重。
    */
@@ -291,5 +292,85 @@ export const getChannelHealth = async (): Promise<Record<string, number>> => {
     return JSON.parse((await AsyncStorage.getItem(LATENCY_KEY)) || "{}");
   } catch {
     return {};
+  }
+};
+
+
+/**
+ * GitHub 官方 Release 资产信息（借鉴 ck_tv update/release.rs 的官方通道核对方式）：
+ * 通过 api.github.com 的 release 元数据查到资产的 API 下载地址（asset.url），
+ * 下载时携带 Accept: application/octet-stream 即可 302 到官方文件存储并支持 206 Range，
+ * 可绕开 github.com 网页域名偶发的 DNS/TLS 受限；同时给出官方计算的 sha256 digest 供核对。
+ * 结果按 tag 缓存于内存，失败结果短缓存 30s，避免每轮分块重复查询浪费 API 配额。
+ */
+export interface GithubOfficialAssetInfo {
+  apiUrl: string;
+  sha256: string;
+  size: number;
+  tag: string;
+}
+
+const officialAssetCache = new Map<string, { value: GithubOfficialAssetInfo | null; at: number }>();
+const OFFICIAL_CACHE_TTL_OK = 30 * 60 * 1000;
+const OFFICIAL_CACHE_TTL_FAIL = 30 * 1000;
+
+export const getGithubOfficialAssetInfo = async (
+  directUrl: string,
+  timeoutMs = 3500,
+): Promise<GithubOfficialAssetInfo | null> => {
+  const prefix = "https://github.com/zqryv/ZTV/releases/download/";
+  const clean = (directUrl || "").split("?")[0];
+  if (!clean.startsWith(prefix)) return null;
+  const parts = clean.slice(prefix.length).split("/");
+  if (parts.length !== 2 || !parts[0] || !parts[1]) return null;
+  const tag = decodeURIComponent(parts[0]);
+  const name = decodeURIComponent(parts[1]);
+  const key = `${tag}/${name}`;
+  const hit = officialAssetCache.get(key);
+  if (hit && Date.now() - hit.at < (hit.value ? OFFICIAL_CACHE_TTL_OK : OFFICIAL_CACHE_TTL_FAIL)) {
+    return hit.value;
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const resp = await fetch(
+      `https://api.github.com/repos/zqryv/ZTV/releases/tags/${encodeURIComponent(tag)}`,
+      {
+        signal: controller.signal,
+        headers: {
+          Accept: "application/vnd.github+json",
+          "Cache-Control": "no-cache",
+        },
+      },
+    );
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const data: any = await resp.json();
+    if (data?.tag_name !== tag || data?.draft === true || data?.prerelease === true || !Array.isArray(data.assets)) {
+      throw new Error("非正式发布或标签不一致");
+    }
+    const asset = data.assets.find((a: any) => a && a.name === name);
+    const digestRaw = typeof asset?.digest === "string" ? asset.digest : "";
+    const sha256 = digestRaw.toLowerCase().startsWith("sha256:")
+      ? digestRaw.slice(7).toLowerCase()
+      : "";
+    const valid =
+      asset &&
+      asset.state === "uploaded" &&
+      Number.isSafeInteger(asset.id) &&
+      asset.id > 0 &&
+      asset.browser_download_url === `https://github.com/zqryv/ZTV/releases/download/${tag}/${name}` &&
+      typeof asset.url === "string" &&
+      asset.url === `https://api.github.com/repos/zqryv/ZTV/releases/assets/${asset.id}`;
+    const info: GithubOfficialAssetInfo | null =
+      valid && /^[0-9a-f]{64}$/.test(sha256)
+        ? { apiUrl: asset.url, sha256, size: Number(asset.size) || 0, tag }
+        : null;
+    officialAssetCache.set(key, { value: info, at: Date.now() });
+    return info;
+  } catch {
+    officialAssetCache.set(key, { value: null, at: Date.now() });
+    return null;
+  } finally {
+    clearTimeout(timer);
   }
 };

@@ -1,8 +1,8 @@
 /**
- * ZTV 自动更新配置（v2.3.0 稳定性重构）。
+ * ZTV 自动更新配置（更新稳定性重构）。
  *
- * v2.1.0 的更新链路（Releases API 优先 + 按设备形态选包 + 浏览器兜底）设计正确，
- * 但 v2.2.x 暴露出两个问题：
+ * 早期版本的更新链路（Releases API 优先 + 按设备形态选包 + 浏览器兜底）设计正确，
+ * 但 旧版暴露出两个问题：
  *  1) 版本检查是「API 8s → 镜像 6s × 3」的串行等待，最坏要等 26s 才出结果；
  *     且 raw 镜像路径写成了 /refs/heads/main/...（恒 404），时间戳在模块加载时就固定了；
  *  2) 下载大安装包时中断只能从头再来，重试仅 2 次，没有停滞检测与备用下载源。
@@ -71,7 +71,7 @@ export const TARGET_LABELS: Record<UpdateTarget, string> = {
 };
 
 /**
- * 版本清单候选（v2.8.0 实测重排）。
+ * 版本清单候选（实测重排）。
  *
  * 实测结论（国内家宽 / 公司网络）：raw.githubusercontent.com、
  * cdn.jsdelivr.net、ghproxy.net 均连接失败；能连的只有
@@ -113,24 +113,18 @@ for (let i = 0; i < Math.max(DOMESTIC_VERSION_MIRRORS.length, OVERSEAS_VERSION_M
 }
 
 /**
- * 安装包下载镜像：直连 + 国内加速代理。
+ * 安装包下载镜像：直连 + 国内加速代理（当前软件版本统一为 2.8.1）。
  *
- * v2.7.0 实测校准（2026-12，国内家宽）：对该仓库 2.7.0 APK 逐个 HEAD + 前 2MB 拉取，
- * 结果差异极大，因此**按实测吞吐排序**，而不是按「听说过」排序：
- *   - ghproxy.net       ≈ 75 KB/s  → 可用，放在首位
- *   - gh-proxy.com      ≈  7 KB/s  → 极慢，但能连上，作为次选（慢总比没有好）
- *   - ghfast.top        → 连接失败（DNS/TLS 不通），移除
- *   - hub.gitmirror.com → 连接失败，移除
- *   - 直连 github.com   → TLS 握手直接失败，但仍保留在末位：
- *                        海外用户或公司网络下这条才是最快的
- *
- * 注意：镜像可用性会随时间变化，这里的顺序只是「初始猜测」，
- * 真正的排序由 `updateChannels.getReleaseAssetUrls` 结合用户所在通道决定，
- * 且下载器会在失败时自动顺延到下一个源。
+ * 说明：镜像可用性随时间波动，初始顺序参考近期实测吞吐（edgeone.gh-proxy.com、
+ * gh-proxy.com 等前置），真正的排序由 `updateChannels.getReleaseAssetUrls`
+ * 按用户所在通道重排，且下载器按实测吞吐、健康分与失败冷却动态调整并发占比。
  */
+
 export const DOWNLOAD_MIRROR_PREFIXES = [
-  // v2.8.1 更新引擎 v3.1：把近期实测仍能返回有效内容的加速通道前置；
+  // 当前版本（2.8.1）更新引擎：把近期实测吞吐与连通性最好的加速通道前置；
+  // edgeone.gh-proxy.com 移植自 ck_tv PROXY_PREFIXES 思路并实测可达（腾讯 EdgeOne 节点），
   // 真正的排序仍由下载器按实测吞吐与失败冷却动态决定。
+  "https://edgeone.gh-proxy.com/",
   "https://gh-proxy.com/",
   "https://ghproxy.net/",
   "https://ghfast.top/",
@@ -166,10 +160,10 @@ export const UPDATE_CONFIG = {
   /** 检查成功后的内存缓存有效期，避免反复请求拖慢启动 */
   CACHE_TTL_MS: 5 * 60 * 1000,
 
-  /** 下载进度停滞多久判定为中断（v2.7.0 起由分块超时接管，保留供兼容） */
+  /** 下载进度停滞多久判定为中断（现由分块超时接管，保留供兼容） */
   DOWNLOAD_STALL_MS: 18000,
 
-  /** 下载最大尝试次数（含换源）；v2.7.0 由分块引擎逐源遍历，此值仅作参考 */
+  /** 下载最大尝试次数（含换源）；现由分块引擎逐源遍历，此值仅作参考 */
   DOWNLOAD_MAX_RETRIES: 4,
 
   /** 安装包最小合法体积（字节），用于识别代理返回的 HTML 错误页 */

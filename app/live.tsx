@@ -14,6 +14,11 @@ import { useSafeTVEventHandler } from "@/hooks/useSafeTVEventHandler";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import LivePlayer from "@/components/LivePlayer";
 import { fetchAndParseM3u, getPlayableUrl, Channel } from "@/services/m3u";
+import {
+  fetchCntvLiveUrls,
+  findChannelSourceEntry,
+  getStaticStreamCandidates,
+} from "@/services/liveTv";
 import { ThemedView } from "@/components/ThemedView";
 import { ThemedText } from "@/components/ThemedText";
 import { StyledButton } from "@/components/StyledButton";
@@ -57,7 +62,7 @@ export default function LiveScreen() {
     setActiveSlot(isLiveSourceSlot(params.slot) ? params.slot : "tv");
   }, [params.slot]);
 
-  // 确保多源配置已加载；无内置源时保持空列表，由用户在设置页添加
+  // 加载多源配置（自动合并内置精选电视源与用户自定义源）
   useEffect(() => {
     loadLiveSources();
   }, [loadLiveSources]);
@@ -70,7 +75,19 @@ export default function LiveScreen() {
 
   const m3uUrl = boundSource?.url || "";
 
-  const selectedChannelUrl = channels.length > 0 ? getPlayableUrl(channels[currentChannelIndex].url) : null;
+  const currentChannel = channels.length > 0 ? channels[currentChannelIndex] : null;
+  const selectedChannelUrl = currentChannel ? getPlayableUrl(currentChannel.url) : null;
+  const candidateUrls = React.useMemo(
+    () => (currentChannel ? getStaticStreamCandidates(currentChannel) : []),
+    [currentChannel]
+  );
+  const currentChannelCode = currentChannel
+    ? findChannelSourceEntry(currentChannel)?.code
+    : undefined;
+  const handleResolveDynamicUrls = React.useCallback(async (): Promise<string[]> => {
+    if (!currentChannelCode) return [];
+    return fetchCntvLiveUrls(currentChannelCode, 5000);
+  }, [currentChannelCode]);
 
   useEffect(() => {
     let cancelled = false;
@@ -193,7 +210,7 @@ export default function LiveScreen() {
       <ThemedText style={dynamicStyles.emptySubtitle}>
         {m3uUrl
           ? `当前源「${boundSource?.name || ""}」未解析到任何频道，请检查地址是否正确或在设置中测试连接。`
-          : `请先在设置中添加 M3U 源，并将它绑定到 ${LIVE_SLOT_LABELS[activeSlot]} 入口，之后即可在这里观看直播。`}
+          : `可在设置中添加 M3U 源、恢复内置精选源，并将它绑定到 ${LIVE_SLOT_LABELS[activeSlot]} 入口。`}
       </ThemedText>
 
       {/* 入口切换（TV / MUSIC） */}
@@ -225,6 +242,8 @@ export default function LiveScreen() {
     <>
       <LivePlayer
         streamUrl={selectedChannelUrl}
+        candidateUrls={candidateUrls}
+        resolveDynamicUrls={currentChannelCode ? handleResolveDynamicUrls : undefined}
         channelTitle={channelTitle}
         onPlaybackStatusUpdate={() => {}}
       />

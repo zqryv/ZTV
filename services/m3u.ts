@@ -1,5 +1,6 @@
 import Logger from '@/utils/Logger';
 import { M3uTestResult } from '@/constants/LiveSources';
+import { getBuiltinLiveM3u, isBuiltinLiveUrl } from './liveTv';
 
 const logger = Logger.withTag('M3U');
 
@@ -9,6 +10,8 @@ export interface Channel {
   url: string;
   logo: string;
   group: string;
+  /** M3U tvg-id（有则作为稳定 id 使用，便于匹配备用线路与溯源记录） */
+  tvgId?: string;
 }
 
 export const parseM3U = (m3uText: string): Channel[] => {
@@ -32,12 +35,16 @@ export const parseM3U = (m3uText: string): Channel[] => {
         if (groupMatch && groupMatch[1]) {
           currentChannelInfo.group = groupMatch[1];
         }
+        const tvgIdMatch = attributesPart.match(/tvg-id="([^"]*)"/i);
+        if (tvgIdMatch && tvgIdMatch[1]) {
+          currentChannelInfo.tvgId = tvgIdMatch[1];
+        }
       } else {
         currentChannelInfo.name = trimmedLine.substring(8).trim();
       }
     } else if (currentChannelInfo && trimmedLine && !trimmedLine.startsWith('#') && trimmedLine.includes('://')) {
       currentChannelInfo.url = trimmedLine;
-      currentChannelInfo.id = currentChannelInfo.url; // Use URL as ID
+      currentChannelInfo.id = currentChannelInfo.tvgId || currentChannelInfo.url;
       
       // Ensure all required fields are present, providing defaults if necessary
       const finalChannel: Channel = {
@@ -46,6 +53,7 @@ export const parseM3U = (m3uText: string): Channel[] => {
         name: currentChannelInfo.name || 'Unknown',
         logo: currentChannelInfo.logo || '',
         group: currentChannelInfo.group || 'Default',
+        ...(currentChannelInfo.tvgId ? { tvgId: currentChannelInfo.tvgId } : {}),
       };
       
       parsedChannels.push(finalChannel);
@@ -55,14 +63,33 @@ export const parseM3U = (m3uText: string): Channel[] => {
   return parsedChannels;
 };
 
+/** 远程 M3U 拉取超时：防止源服务器无响应导致直播页一直转圈 */
+export const M3U_FETCH_TIMEOUT_MS = 8000;
+
 export const fetchAndParseM3u = async (m3uUrl: string): Promise<Channel[]> => {
   try {
-    const response = await fetch(m3uUrl);
-    if (!response.ok) {
-      throw new Error(`Failed to fetch M3U: ${response.statusText}`);
+    // 内置快照源：本地生成，离线也可立即加载，不依赖远程清单托管
+    if (isBuiltinLiveUrl(m3uUrl)) {
+      const localText = getBuiltinLiveM3u(m3uUrl);
+      return localText ? parseM3U(localText) : [];
     }
-    const m3uText = await response.text();
-    return parseM3U(m3uText);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), M3U_FETCH_TIMEOUT_MS);
+    try {
+      const response = await fetch(m3uUrl, {
+        signal: controller.signal,
+        headers: {
+          Accept: "application/x-mpegURL, application/vnd.apple.mpegurl, text/plain, */*",
+        },
+      });
+      if (!response.ok) {
+        throw new Error(`Failed to fetch M3U: ${response.status} ${response.statusText || ''}`.trim());
+      }
+      const m3uText = await response.text();
+      return parseM3U(m3uText);
+    } finally {
+      clearTimeout(timer);
+    }
   } catch (error) {
     logger.info("Error fetching or parsing M3U:", error);
     return []; // Return empty array on error
@@ -70,7 +97,7 @@ export const fetchAndParseM3u = async (m3uUrl: string): Promise<Channel[]> => {
 };
 
 /**
- * 测试 M3U 地址可用性：带超时地拉取并解析，返回频道数量。
+ * 测试 M3U 地址可用性：内置源本地校验频道数；远程源带超时拉取并解析，返回频道数量。
  * 超时后主动 Abort，避免 Android TV 上长时间卡住 UI。
  */
 export const testM3uUrl = async (
@@ -81,6 +108,17 @@ export const testM3uUrl = async (
   const trimmed = (url || '').trim();
   if (!trimmed) {
     return { ok: false, channelCount: 0, error: 'M3U 地址不能为空', durationMs: 0 };
+  }
+
+  if (isBuiltinLiveUrl(trimmed)) {
+    const localText = getBuiltinLiveM3u(trimmed);
+    const channels = localText ? parseM3U(localText) : [];
+    return {
+      ok: channels.length > 0,
+      channelCount: channels.length,
+      error: channels.length > 0 ? undefined : '内置频道列表为空',
+      durationMs: Date.now() - startTime,
+    };
   }
 
   const controller = new AbortController();

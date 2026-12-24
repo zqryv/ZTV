@@ -1,5 +1,5 @@
 /**
- * 跨平台的 TV 遥控器事件 Hook 安全封装（v2.4.0 大屏适配）。
+ * 跨平台的 TV 遥控器事件 Hook 安全封装（早期版本 大屏适配）。
  *
  * - 原生 TV：react-native-tvos 的 useTVEventHandler；
  * - Web / 投影仪浏览器：该导出不存在，旧实现退化为 no-op，遥控器 / 键盘

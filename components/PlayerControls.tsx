@@ -48,7 +48,7 @@ export const PlayerControls: React.FC<PlayerControlsProps> = ({ showControls, se
   const { detail } = useDetailStore();
   const resources = useSources();
 
-  // 去广告开关（v2.7.0）：状态直接来自持久化 store，关掉后重新进播放页仍是关闭
+  // 去广告开关（早期版本）：状态直接来自持久化 store，关掉后重新进播放页仍是关闭
   const adBlockEnabled = useAdBlockStore((s) => s.enabled);
   const adBlockPreparing = useAdBlockStore((s) => s.preparing);
   const adBlockStats = useAdBlockStore((s) => s.lastStats);

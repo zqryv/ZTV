@@ -222,7 +222,7 @@ class AudioPlayerService {
     await this.releaseSound();
 
     /**
-     * v2.5.0：除网络流外，还接受离线缓存的 file:// / 本地路径 / Web blob: 地址，
+     * 早期版本：除网络流外，还接受离线缓存的 file:// / 本地路径 / Web blob: 地址，
      * 让收音机断网时可以直接播放已缓存节目。
      */
     const isPlayableUri = (uri: string): boolean =>

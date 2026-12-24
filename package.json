@@ -24,7 +24,9 @@
     "verify:harmony-version": "node scripts/syncHarmonyVersion.js --check",
     "verify:matrix": "node scripts/verifyLargeScreenMatrix.js",
     "verify:modules": "node scripts/verifyModules.js",
-    "verify:refactor": "node scripts/verifyRefactor.js"
+    "verify:refactor": "node scripts/verifyRefactor.js",
+    "verify:live-tv": "node scripts/verifyLiveTvSources.js",
+    "verify:version": "node scripts/verifyAppVersion.js"
   },
   "jest": {
     "preset": "jest-expo"

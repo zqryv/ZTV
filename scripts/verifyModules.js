@@ -5,7 +5,7 @@
  * 数值部分直接加载项目里的真实纯计算模块（不另写一套实现），
  * 静态部分检查关键改造是否落到真实文件上。
  *
- * v2.8.0：模块独立升级机制（module-registry.json / module-packs / ModuleManager）
+ * 早期版本：模块独立升级机制（module-registry.json / module-packs / ModuleManager）
  * 已整体删除，本脚本相应去掉那部分断言，改为验证
  * 「配置已固化为本地常量」「更新通道优先走实测可达端点」。
  */
@@ -67,7 +67,7 @@ const hasCode = (rel, text) => exists(rel) && stripComments(read(rel)).includes(
 const codeOf = (rel) => stripComments(read(rel));
 
 // ── 1. 输入方式：系统键盘 + 显式 focus ───────────────────────────────────
-// v2.8.0：自绘屏幕键盘与拼音 IME 按 2.0 的方式移除。
+// 早期版本：自绘屏幕键盘与拼音 IME 按 2.0 的方式移除。
 check("自绘屏幕键盘与拼音 IME 已删除",
   !exists("components/SearchKeyboard.tsx") && !exists("utils/pinyinIme.ts"));
 check("搜索框按 OK 显式 focus 到 TextInput",
@@ -129,7 +129,7 @@ check("关键词记忆与榜单雷达接入页面",
   has("modules/music/MusicScreen.tsx", "restoreMusicQuery") &&
   has("modules/music/musicCore.ts", "buildRadar"));
 
-// ── 4. 模块配置已固化为本地常量（v2.8.0）─────────────────────────────────
+// ── 4. 模块配置已固化为本地常量（早期版本）─────────────────────────────────
 const config = loadTs("constants/ModuleConfig.ts");
 check("搜索配置为编译期常量",
   config.SEARCH_MODULE_CONFIG.maxKeywordLength === 40 &&
@@ -144,7 +144,7 @@ check("配置不再经远端模块包读取",
   !hasCode("modules/radio/offlineCatalog.ts", "moduleManager") &&
   !hasCode("modules/search/SearchScreen.tsx", "moduleManager"));
 
-// ── 5. 模块独立升级机制已彻底删除（v2.8.0）───────────────────────────────
+// ── 5. 模块独立升级机制已彻底删除（早期版本）───────────────────────────────
 check("模块升级管理器与注册表已删除",
   !exists("modules/ModuleManager.ts") &&
   !exists("modules/ModuleRegistry.ts") &&
@@ -179,7 +179,7 @@ check("页面提供离线筛选与预缓存",
   has("modules/radio/RadioScreen.tsx", "setOfflineOnly"));
 
 // ── 7. 更新通道：实测可达端点优先 ────────────────────────────────────────
-// v2.8.0 实测：raw.githubusercontent / cdn.jsdelivr / ghproxy 在国内多数网络
+// 早期版本 实测：raw.githubusercontent / cdn.jsdelivr / ghproxy 在国内多数网络
 // 下连接失败，jsDelivr 边缘又对 @main 有 CDN 缓存滞后（返回旧版本号）。
 // 因此自有 Pages 端点必须排在候选表最前面。
 const channels = read("services/updateChannels.ts");
