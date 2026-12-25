@@ -26,6 +26,8 @@
     "verify:modules": "node scripts/verifyModules.js",
     "verify:refactor": "node scripts/verifyRefactor.js",
     "verify:live-tv": "node scripts/verifyLiveTvSources.js",
+    "verify:karaoke": "node scripts/verifyKaraokeSources.js",
+    "verify:karaoke:online": "node scripts/verifyKaraokeSources.js --online",
     "verify:version": "node scripts/verifyAppVersion.js"
   },
   "jest": {

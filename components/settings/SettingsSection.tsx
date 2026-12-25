@@ -39,7 +39,10 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({ children, onFo
       <Pressable
         android_ripple={Platform.isTV||deviceType !=='tv'? {color:'transparent'}:{color:Colors.dark.link}}
         style={styles.sectionPressable}
-        // {...(Platform.isTV ? {onFocus: handleFocus, onBlur: handleBlur} : {onPress: onPress})}
+        // 外层容器本身不参与 TV 焦点竞争，避免抢走内部输入框 / 按钮的焦点
+        focusable={false}
+        accessible={false}
+        tabIndex={-1}
         onFocus={handleFocus}
         onBlur={handleBlur}
         onPress={handlePress}

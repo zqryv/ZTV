@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useRef } from "react";
+import React, { useState, useEffect, useCallback } from "react";
 import {
   View,
   FlatList,
@@ -11,6 +11,7 @@ import {
 import { useSafeTVEventHandler } from "@/hooks/useSafeTVEventHandler";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import LivePlayer from "@/components/LivePlayer";
+import KaraokeScreen from "@/components/karaoke/KaraokeScreen";
 import { fetchAndParseM3u, getPlayableUrl, Channel } from "@/services/m3u";
 import {
   fetchCntvLiveUrls,
@@ -32,7 +33,7 @@ import { LIVE_SLOT_LABELS, isLiveSourceSlot, LiveSourceSlot } from "@/constants/
 export default function LiveScreen() {
   const router = useRouter();
   const params = useLocalSearchParams<{ slot?: string }>();
-  // 当前入口槽位，默认 TV；上键在 TV / MUSIC 之间切换
+  // 当前入口槽位：tv 为纯电视直播，mtv 为卡拉OK「ok台」
   const [activeSlot, setActiveSlot] = useState<LiveSourceSlot>(() =>
     isLiveSourceSlot(params.slot) ? params.slot : "tv"
   );
@@ -52,8 +53,6 @@ export default function LiveScreen() {
   const [currentChannelIndex, setCurrentChannelIndex] = useState(0);
   const [isLoading, setIsLoading] = useState(false);
   const [isChannelListVisible, setIsChannelListVisible] = useState(false);
-  const [channelTitle, setChannelTitle] = useState<string | null>(null);
-  const titleTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // 路由参数变化时同步槽位（例如从首页重新进入）
   useEffect(() => {
@@ -71,7 +70,7 @@ export default function LiveScreen() {
     return liveSources.find((s) => s.id === id) || null;
   }, [activeSlot, liveBindings, liveSources]);
 
-  const m3uUrl = boundSource?.url || "";
+  const m3uUrl = activeSlot === "tv" ? boundSource?.url || "" : "";
 
   const currentChannel = channels.length > 0 ? channels[currentChannelIndex] : null;
   const selectedChannelUrl = currentChannel ? getPlayableUrl(currentChannel.url) : null;
@@ -120,35 +119,18 @@ export default function LiveScreen() {
       setChannelGroups(groupNames);
       setSelectedGroup(groupNames[0] || "");
 
-      if (parsedChannels.length > 0) {
-        showChannelTitle(parsedChannels[0].name);
-      }
       setIsLoading(false);
     };
     loadChannels();
     return () => {
       cancelled = true;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [m3uUrl]);
-
-  useEffect(() => {
-    return () => {
-      if (titleTimer.current) clearTimeout(titleTimer.current);
-    };
-  }, []);
-
-  const showChannelTitle = (title: string) => {
-    setChannelTitle(title);
-    if (titleTimer.current) clearTimeout(titleTimer.current);
-    titleTimer.current = setTimeout(() => setChannelTitle(null), 3000);
-  };
 
   const handleSelectChannel = (channel: Channel) => {
     const globalIndex = channels.findIndex((c) => c.id === channel.id);
     if (globalIndex !== -1) {
       setCurrentChannelIndex(globalIndex);
-      showChannelTitle(channel.name);
       setIsChannelListVisible(false);
     }
   };
@@ -161,34 +143,23 @@ export default function LiveScreen() {
           ? (currentChannelIndex + 1) % channels.length
           : (currentChannelIndex - 1 + channels.length) % channels.length;
       setCurrentChannelIndex(newIndex);
-      showChannelTitle(channels[newIndex].name);
     },
     [channels, currentChannelIndex]
   );
 
-  // 上键：在 TV / MUSIC 之间切换
-  const switchSlot = useCallback(() => {
-    const next: LiveSourceSlot = activeSlot === "tv" ? "mtv" : "tv";
-    setActiveSlot(next);
-    setIsChannelListVisible(false);
-    // 同步路由参数，便于返回时保持入口状态
-    router.setParams({ slot: next });
-  }, [activeSlot, router]);
-
+  // 电视直播仅处理换台与频道列表：不劫持频道名浮层，不干扰 ok台 内部遥控器操作
   const handleTVEvent = useCallback(
     (event: HWEvent) => {
-      if (deviceType !== 'tv') return;
+      if (deviceType !== 'tv' || activeSlot !== 'tv') return;
       if (isChannelListVisible) {
-        // 频道列表打开时，back 关闭列表
         if (event.eventType === "back") setIsChannelListVisible(false);
         return;
       }
       if (event.eventType === "down") setIsChannelListVisible(true);
       else if (event.eventType === "left") changeChannel("prev");
       else if (event.eventType === "right") changeChannel("next");
-      else if (event.eventType === "up") switchSlot();
     },
-    [changeChannel, isChannelListVisible, deviceType, switchSlot]
+    [changeChannel, isChannelListVisible, deviceType, activeSlot]
   );
 
   useSafeTVEventHandler(deviceType === 'tv' ? handleTVEvent : () => {});
@@ -231,7 +202,7 @@ export default function LiveScreen() {
         style={dynamicStyles.emptyButton}
       />
       <ThemedText style={dynamicStyles.emptyHint}>
-        遥控器：左右换台 · 下键频道列表 · 上键切换 电视 / 音乐台
+        遥控器：左右换台 · 下键打开频道列表
       </ThemedText>
     </View>
   );
@@ -242,16 +213,10 @@ export default function LiveScreen() {
         streamUrl={selectedChannelUrl}
         candidateUrls={candidateUrls}
         resolveDynamicUrls={currentChannelCode ? handleResolveDynamicUrls : undefined}
-        channelTitle={channelTitle}
         onPlaybackStatusUpdate={() => {}}
       />
 
-      {/*
-        播放画面左上角不再常驻「电视 / 音乐台」入口胶囊与源名称：
-        进入即纯播放画面，保持两个入口的视觉结构完全一致。
-        电视遥控器仍可用：左右换台、下键打开频道列表、上键切换入口；
-        非电视端通过返回键回首页切换入口。
-      */}
+      {/* 直播播放画面左上角保持完全纯净：无任何槽位胶囊、源名、频道名或多余文字浮层。 */}
       {isLoading && channels.length === 0 ? (
         <View style={dynamicStyles.centerLoading}>
           <ActivityIndicator size="large" color={Colors.dark.primary} />
@@ -311,6 +276,22 @@ export default function LiveScreen() {
       </Modal>
     </>
   );
+
+  // ok台：进入即渲染卡拉OK点歌与播放界面，不走 M3U 空状态引导
+  if (activeSlot === "mtv") {
+    const okContent = (
+      <ThemedView style={[commonStyles.container, dynamicStyles.container]}>
+        <KaraokeScreen />
+      </ThemedView>
+    );
+    if (deviceType === 'tv') return okContent;
+    return (
+      <ResponsiveNavigation>
+        <ResponsiveHeader title="ok台" showBackButton />
+        {okContent}
+      </ResponsiveNavigation>
+    );
+  }
 
   const content = (
     <ThemedView style={[commonStyles.container, dynamicStyles.container]}>

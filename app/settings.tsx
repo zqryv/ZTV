@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from "react";
-import { View, StyleSheet, Alert } from "react-native";
+import { View, StyleSheet, Alert, Keyboard } from "react-native";
 import { useRouter } from "expo-router";
 import { useSafeTVEventHandler } from "@/hooks/useSafeTVEventHandler";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -121,7 +121,7 @@ export default function SettingsScreen() {
       ),
       key: "api",
     },
-    deviceType !== "mobile" && {
+    {
       component: (
         <TVSourcesSection
           ref={tvSourcesSectionRef}
@@ -155,6 +155,11 @@ export default function SettingsScreen() {
   const handleTVEvent = React.useCallback(
     (event: any) => {
       if (event?.eventType !== "back") return;
+      // 输入过程中按返回先收起键盘，而不是直接退出设置页造成输入丢失
+      if (Keyboard.isVisible()) {
+        Keyboard.dismiss();
+        return;
+      }
       if (typeof router.back === "function") router.back();
     },
     [router]
@@ -168,8 +173,8 @@ export default function SettingsScreen() {
   const renderSettingsContent = () => (
     // <KeyboardAvoidingView style={{ flex: 1, backgroundColor }} behavior={Platform.OS === "ios" ? "padding" : "height"}>
     <KeyboardAwareScrollView
-      enableOnAndroid={true}
-      extraScrollHeight={20}
+      enableOnAndroid={deviceType !== "tv"}
+      extraScrollHeight={deviceType === "tv" ? 0 : 20}
       keyboardOpeningTime={0}
       keyboardShouldPersistTaps="always"
       scrollEnabled={true}

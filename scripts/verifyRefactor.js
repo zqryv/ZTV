@@ -540,12 +540,27 @@ check("更新通道吸收 ck_tv 有效部分：edgeone 镜像 + 官方 Asset API
   has("services/updateService.ts", "officialApiUrl") &&
   has("services/updateDownloader.ts", 'Accept: "application/octet-stream"'));
 
-// 当前版本 2.8.1 第十五轮：电视/音乐台界面去左上角杂项 + 更新提速与进度/回退/版本统一
-check("电视/音乐台播放画面左上角无槽位胶囊与源名，标题统一简洁",
+// 当前版本 2.8.1 第十六轮：彻底清空直播左上角浮层、修复添加视频源焦点、音乐台更名 ok台卡拉OK
+check("电视直播画面左上角无任何文字浮层（无槽位胶囊/源名/频道名）",
   !has("app/live.tsx", "slotChip") &&
   !has("app/live.tsx", "sourceName") &&
-  has("app/live.tsx", 'title="直播"') &&
+  !hasCode("app/live.tsx", "channelTitle") &&
+  !hasCode("components/LivePlayer.tsx", "channelTitle") &&
+  !has("components/LivePlayer.tsx", "overlay") &&
   has("app/live.tsx", ">选择频道</Text>"));
+check("音乐台更名为 ok台并接入卡拉OK界面与播放器",
+  loadTs("constants/LiveSources.ts").LIVE_SLOT_LABELS.mtv === "ok台" &&
+  has("stores/homeStore.ts", 'title: "ok台"') &&
+  has("app/live.tsx", "KaraokeScreen") &&
+  has("components/karaoke/KaraokeScreen.tsx", "ok台 · 卡拉OK") &&
+  has("components/karaoke/KaraokePlayer.tsx", "Audio.Sound") &&
+  has("components/karaoke/KaraokePlayer.tsx", "<Video"));
+check("添加视频源不再劫持遥控器焦点，完成与添加按钮可保存",
+  !hasCode("components/settings/TVSourcesSection.tsx", "useSafeTVEventHandler") &&
+  has("components/settings/TVSourcesSection.tsx", 'testID="live-source-add-button"') &&
+  has("components/settings/TVSourcesSection.tsx", 'testID="live-source-finish-button"') &&
+  has("components/settings/TVSourcesSection.tsx", "Keyboard.dismiss()") &&
+  has("components/settings/TVSourcesSection.tsx", "<SettingsSection focusable={false}>"));
 check("国内更新源清理失效镜像并保留 206 实测可用镜像",
   has("constants/UpdateConfig.ts", "https://ghproxy.monkeyray.net/") &&
   !has("constants/UpdateConfig.ts", "https://ghproxy.cn/") &&

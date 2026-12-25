@@ -28,7 +28,6 @@ describe("LivePlayer 多线路故障切换", () => {
           streamUrl={urls[0]}
           candidateUrls={urls}
           resolveDynamicUrls={resolveDynamicUrls}
-          channelTitle="测试频道"
           onPlaybackStatusUpdate={() => {}}
         />,
       );
@@ -57,6 +56,40 @@ describe("LivePlayer 多线路故障切换", () => {
     await act(async () => {
       tree.unmount();
     });
+  });
+
+  it("正常播放时左上角不渲染任何频道名或槽位文字浮层（含 3 秒后时段）", async () => {
+    jest.useFakeTimers();
+    try {
+      const url = "https://only.example/live.m3u8";
+      let tree!: renderer.ReactTestRenderer;
+      await act(async () => {
+        tree = renderer.create(
+          <LivePlayer
+            streamUrl={url}
+            onPlaybackStatusUpdate={() => {}}
+            {...({ channelTitle: "不应出现的频道名" } as Record<string, unknown>)}
+          />,
+        );
+      });
+      // 模拟起播成功，进入纯画面播放状态
+      await act(async () => {
+        tree.root.findByProps({ testID: "live-video" }).props.onPlaybackStatusUpdate({
+          isLoaded: true,
+          isPlaying: true,
+          positionMillis: 1000,
+        });
+        jest.advanceTimersByTime(5000);
+      });
+      const { Text } = require("react-native");
+      expect(tree.root.findAllByType(Text)).toHaveLength(0);
+      expect(JSON.stringify(tree.toJSON())).not.toContain("不应出现的频道名");
+      await act(async () => {
+        tree.unmount();
+      });
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it("所有线路均失败时显示明确失败说明与「重新连接」按钮，点击后从头重试", async () => {

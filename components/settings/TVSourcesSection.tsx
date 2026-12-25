@@ -6,8 +6,8 @@ import {
   ScrollView,
   Platform,
   Alert,
+  Keyboard,
 } from "react-native";
-import { useSafeTVEventHandler } from "@/hooks/useSafeTVEventHandler";
 import Toast from "react-native-toast-message";
 import { ThemedText } from "@/components/ThemedText";
 import { StyledButton } from "@/components/StyledButton";
@@ -80,59 +80,51 @@ export const TVSourcesSection = forwardRef<TVSourcesSectionRef, TVSourcesSection
     const { deviceType } = useResponsiveLayout();
     const { serverUrl } = useRemoteControlStore();
 
-    const [isSectionFocused, setIsSectionFocused] = useState(false);
-    const [focusedInput, setFocusedInput] = useState<"name" | "url">("url");
+    const [focusedInput, setFocusedInput] = useState<"name" | "url" | null>(null);
     const [editingId, setEditingId] = useState<string | null>(null);
     const [nameInput, setNameInput] = useState("");
-    /** 地址可编辑部分（不含固定 https:// 前缀） */
+    /** 完整地址（保留用户输入的 http:// 或 https://，不再拆固定前缀） */
     const [urlInput, setUrlInput] = useState("");
+    const [saving, setSaving] = useState(false);
     const [testingId, setTestingId] = useState<string | null>(null);
     const [testResults, setTestResults] = useState<Record<string, M3uTestResult>>({});
     const nameInputRef = useRef<TextInput>(null);
     const urlInputRef = useRef<TextInput>(null);
+    const focusedFieldRef = useRef<"name" | "url" | null>(null);
+    const savingRef = useRef(false);
 
-    /** 固定协议头：地址输入框永久显示该前缀，用户只需填写后半段 */
-    const URL_SCHEME = "https://";
-    /** 组合出完整地址；若用户粘贴了完整 URL 也兼容 */
-    const buildFullUrl = (suffix: string): string => {
-      const raw = suffix.trim();
+    /** 组合完整地址：允许直接写 http/https，或只填域名自动补 https:// */
+    const buildFullUrl = (rawText: string): string => {
+      const raw = rawText.trim();
       if (!raw) return "";
-      return /^https?:\/\//i.test(raw) ? raw : `${URL_SCHEME}${raw}`;
+      return /^[a-z][a-z0-9+.-]*:\/\//i.test(raw) ? raw : `https://${raw}`;
     };
-    /** 编辑已有源时拆掉协议头，只把后半段放进输入框 */
-    const stripScheme = (url: string): string => url.replace(/^https?:\/\//i, "");
 
     useImperativeHandle(ref, () => ({
       setInputValue: (value: string) => {
         // 写入当前聚焦的输入框；TV 上可先用遥控器聚焦名称或地址框再远程输入
-        if (focusedInput === "name") setNameInput(value);
-        else setUrlInput(stripScheme(value));
+        if (focusedFieldRef.current === "name") setNameInput(value);
+        else setUrlInput(value);
         onChanged();
       },
     }));
 
     const markChanged = () => onChanged();
 
-    // TV 遥控器：本区块获得焦点时，左右键在「名称 / 地址」两个输入框间切换聚焦，
-    // OK/select 进入当前选中的输入框，方便用手机远程输入名称或地址。
-    const handleTVEvent = React.useCallback(
-      (event: any) => {
-        if (!isSectionFocused) return;
-        if (event.eventType === "left" || event.eventType === "right") {
-          const next = focusedInput === "name" ? "url" : "name";
-          setFocusedInput(next);
-          if (next === "name") nameInputRef.current?.focus();
-          else urlInputRef.current?.focus();
-          return;
-        }
-        if (event.eventType === "select") {
-          if (focusedInput === "url") urlInputRef.current?.focus();
-          else nameInputRef.current?.focus();
-        }
-      },
-      [isSectionFocused, focusedInput]
-    );
-    useSafeTVEventHandler(handleTVEvent);
+    /** 收起系统键盘并释放输入框焦点（不修改已输入内容，不抢其它控件焦点） */
+    const dismissInputs = () => {
+      nameInputRef.current?.blur();
+      urlInputRef.current?.blur();
+      Keyboard.dismiss();
+      focusedFieldRef.current = null;
+      setFocusedInput(null);
+    };
+
+    /**
+     * 说明：早期版本在这里用全局 TV handler 把 left/right/select 强行切回输入框，
+     * 导致用户在地址框输入后按方向键永远跳回输入框、按 OK 也落在输入框上，
+     * 「完成」「添加源」按钮无法选中。方向键与 OK 现完全交回系统焦点引擎处理。
+     */
 
     const resetForm = () => {
       setEditingId(null);
@@ -141,32 +133,52 @@ export const TVSourcesSection = forwardRef<TVSourcesSectionRef, TVSourcesSection
     };
 
     const handleSaveSource = async () => {
+      if (savingRef.current) return;
       const url = buildFullUrl(urlInput);
-      if (!urlInput.trim()) {
-        Toast.show({ type: "error", text1: "请输入 M3U 地址" });
+      if (!url) {
+        Toast.show({ type: "error", text1: "请输入视频源地址" });
         return;
       }
+      if (!/^https?:\/\/[^\s/]+/i.test(url) && !url.startsWith("builtin://")) {
+        Toast.show({ type: "error", text1: "地址格式不正确，请输入 http:// 或 https:// 开头的地址" });
+        return;
+      }
+      savingRef.current = true;
+      setSaving(true);
       try {
         if (editingId) {
           await updateLiveSource(editingId, { name: nameInput, url });
-          Toast.show({ type: "success", text1: "已更新直播源" });
+          Toast.show({ type: "success", text1: "已更新视频源", text2: url });
         } else {
           await addLiveSource(nameInput, url);
-          Toast.show({ type: "success", text1: "已添加直播源" });
+          Toast.show({ type: "success", text1: "已添加视频源", text2: url });
         }
+        dismissInputs();
         resetForm();
         setTestResults({});
         markChanged();
       } catch {
-        Toast.show({ type: "error", text1: "保存直播源失败" });
+        Toast.show({ type: "error", text1: "保存视频源失败，请稍后重试" });
+      } finally {
+        savingRef.current = false;
+        setSaving(false);
+      }
+    };
+
+    /** 点击「完成」：先收起键盘；若名称与地址都已填写，顺手完成保存，方便电视用户一键完成 */
+    const handleFinish = () => {
+      const hasCompleteInput = nameInput.trim().length > 0 && urlInput.trim().length > 0;
+      if (hasCompleteInput && !savingRef.current) {
+        void handleSaveSource();
+      } else {
+        dismissInputs();
       }
     };
 
     const handleEdit = (source: M3uSource) => {
       setEditingId(source.id);
       setNameInput(source.name);
-      setUrlInput(stripScheme(source.url));
-      setFocusedInput("url");
+      setUrlInput(source.url);
       setTimeout(() => urlInputRef.current?.focus(), 0);
     };
 
@@ -212,29 +224,22 @@ export const TVSourcesSection = forwardRef<TVSourcesSectionRef, TVSourcesSection
     const showRemoteHint = deviceType !== "mobile" && remoteInputEnabled && serverUrl;
 
     return (
-      <SettingsSection
-        focusable
-        onFocus={() => {
-          setIsSectionFocused(true);
-          onFocus?.();
-        }}
-        onBlur={() => setIsSectionFocused(false)}
-      >
-        <ThemedText style={[styles.sectionTitle, isSectionFocused && styles.sectionTitleFocused]}>
-          TV 源设置
+      <SettingsSection focusable={false}>
+        <ThemedText style={[styles.sectionTitle, focusedInput !== null && styles.sectionTitleFocused]}>
+          视频源设置（电视 M3U）
         </ThemedText>
         <ThemedText style={styles.hint}>
-          管理内置精选源与自定义 M3U 源，并分别为首页「电视」/「音乐台」入口指定要加载的源。
+          管理内置精选源与自定义视频源，为首页「电视」入口指定要加载的源；「ok台」为卡拉OK栏目，使用内置卡拉OK曲库。
         </ThemedText>
         {showRemoteHint && (
           <ThemedText style={styles.remoteHint}>
-            遥控器无法直接输入时，用手机访问 {serverUrl} 远程输入地址。
+            遥控器无法直接输入时，用手机访问 {serverUrl} 远程输入地址（写入最近聚焦的输入框）。
           </ThemedText>
         )}
 
         {/* 入口绑定区 */}
         <View style={styles.bindBlock}>
-          {LIVE_SOURCE_SLOTS.map((slot) => {
+          {LIVE_SOURCE_SLOTS.filter((slot) => slot === "tv").map((slot) => {
             const bound = liveSources.find((s) => s.id === liveBindings[slot]);
             return (
               <View key={slot} style={styles.bindRow}>
@@ -248,7 +253,7 @@ export const TVSourcesSection = forwardRef<TVSourcesSectionRef, TVSourcesSection
                   onPress={() => {
                     // 在已有源之间循环切换；没有源时提示先添加
                     if (liveSources.length === 0) {
-                      Toast.show({ type: "info", text1: "请先添加一个直播源" });
+                      Toast.show({ type: "info", text1: "请先添加一个视频源" });
                       return;
                     }
                     const currentIndex = liveSources.findIndex((s) => s.id === liveBindings[slot]);
@@ -270,6 +275,10 @@ export const TVSourcesSection = forwardRef<TVSourcesSectionRef, TVSourcesSection
               </View>
             );
           })}
+          <View style={styles.bindRow}>
+            <ThemedText style={styles.bindLabel}>ok台 入口</ThemedText>
+            <ThemedText style={styles.bindValue}>卡拉OK曲库（内置多源自动维护）</ThemedText>
+          </View>
         </View>
 
         {/* 来源链路与防封说明 */}
@@ -312,7 +321,7 @@ export const TVSourcesSection = forwardRef<TVSourcesSectionRef, TVSourcesSection
             <ScrollView style={styles.listScroll} nestedScrollEnabled>
               {liveSources.map((source) => {
                 const result = testResults[source.id];
-                const boundTo = LIVE_SOURCE_SLOTS.filter((slot) => isBindingTarget(slot, source))
+                const boundTo = LIVE_SOURCE_SLOTS.filter((slot) => slot === "tv" && isBindingTarget(slot, source))
                   .map((slot) => LIVE_SLOT_LABELS[slot])
                   .join(" / ");
                 return (
@@ -361,13 +370,6 @@ export const TVSourcesSection = forwardRef<TVSourcesSectionRef, TVSourcesSection
                         style={styles.smallButton}
                         textStyle={styles.smallButtonText}
                       />
-                      <StyledButton
-                        text="绑定 音乐台"
-                        variant="ghost"
-                        onPress={() => handleBind("mtv", source.id)}
-                        style={styles.smallButton}
-                        textStyle={styles.smallButtonText}
-                      />
                       {!isPresetLiveSourceId(source.id) && source.url !== BUILTIN_TV_M3U_URL ? (
                         <StyledButton
                           text="编辑"
@@ -392,17 +394,15 @@ export const TVSourcesSection = forwardRef<TVSourcesSectionRef, TVSourcesSection
           )}
         </View>
 
-        {/* 新增 / 编辑表单 */}
+        {/* 新增 / 编辑视频源表单 */}
         <View style={styles.formBlock}>
           <View style={styles.formTitleRow}>
-            <ThemedText style={styles.subTitle}>{editingId ? "编辑直播源" : "新增直播源"}</ThemedText>
+            <ThemedText style={styles.subTitle}>{editingId ? "编辑视频源" : "添加视频源"}</ThemedText>
             {/* 遥控器/触屏都可直接跳到名称框，确保「源名称」随时可输入、可编辑 */}
             <StyledButton
               text="输入/修改名称"
               variant="ghost"
               onPress={() => {
-                setFocusedInput("name");
-                setIsSectionFocused(true);
                 nameInputRef.current?.focus();
               }}
               style={styles.smallButton}
@@ -411,63 +411,91 @@ export const TVSourcesSection = forwardRef<TVSourcesSectionRef, TVSourcesSection
           </View>
           <TextInput
             ref={nameInputRef}
-            style={[styles.input, focusedInput === "name" && isSectionFocused && styles.inputFocused]}
+            testID="live-source-name-input"
+            accessibilityLabel="视频源名称输入框"
+            style={[styles.input, focusedInput === "name" && styles.inputFocused]}
             value={nameInput}
             onChangeText={(text) => {
               setNameInput(text);
               markChanged();
             }}
             onFocus={() => {
+              focusedFieldRef.current = "name";
               setFocusedInput("name");
-              setIsSectionFocused(true);
               onFocus?.();
             }}
-            placeholder="源名称（如：央视源、我的私人源）"
+            onBlur={() => {
+              if (focusedFieldRef.current === "name") focusedFieldRef.current = null;
+              setFocusedInput((cur) => (cur === "name" ? null : cur));
+            }}
+            placeholder="视频源名称（如：我的私人源）"
             placeholderTextColor="#888"
             autoCorrect={false}
+            showSoftInputOnFocus
             returnKeyType="next"
+            blurOnSubmit={false}
             onSubmitEditing={() => urlInputRef.current?.focus()}
           />
-          {/* 地址输入框：https:// 作为固定前缀常驻显示，仅后半段可编辑 */}
-          <View style={[styles.urlInputRow, focusedInput === "url" && isSectionFocused && styles.inputFocused]}>
-            <ThemedText style={styles.urlPrefix}>{URL_SCHEME}</ThemedText>
-            <TextInput
-              ref={urlInputRef}
-              style={styles.urlTextInput}
-              value={urlInput}
-              onChangeText={(text) => {
-                setUrlInput(stripScheme(text));
-                markChanged();
-              }}
-              onFocus={() => {
-                setFocusedInput("url");
-                setIsSectionFocused(true);
-                onFocus?.();
-              }}
-              placeholder="example.com/live.m3u8"
-              placeholderTextColor="#888"
-              autoCapitalize="none"
-              autoCorrect={false}
-              keyboardType="url"
-              returnKeyType="done"
-              onSubmitEditing={handleSaveSource}
-            />
-          </View>
+          <TextInput
+            ref={urlInputRef}
+            testID="live-source-url-input"
+            accessibilityLabel="视频源地址输入框"
+            style={[styles.input, focusedInput === "url" && styles.inputFocused]}
+            value={urlInput}
+            onChangeText={(text) => {
+              setUrlInput(text);
+              markChanged();
+            }}
+            onFocus={() => {
+              focusedFieldRef.current = "url";
+              setFocusedInput("url");
+              onFocus?.();
+            }}
+            onBlur={() => {
+              if (focusedFieldRef.current === "url") focusedFieldRef.current = null;
+              setFocusedInput((cur) => (cur === "url" ? null : cur));
+            }}
+            placeholder="https://example.com/live.m3u8（也支持 http://）"
+            placeholderTextColor="#888"
+            autoCapitalize="none"
+            autoCorrect={false}
+            keyboardType="url"
+            showSoftInputOnFocus
+            returnKeyType="done"
+            blurOnSubmit={true}
+            onSubmitEditing={() => dismissInputs()}
+          />
           <ThemedText style={styles.formHint}>
-            名称与地址均可编辑；地址固定以 {URL_SCHEME} 开头，只需填写后面的域名与路径。
+            名称与地址均可直接编辑；地址支持 http:// 与 https:// 完整地址，仅填域名时自动补 https://。
+            输入完成后可按「完成」收起键盘（或一键保存），再点「添加源」保存视频源。
           </ThemedText>
           <View style={styles.formActions}>
             <StyledButton
-              text={editingId ? "保存修改" : "添加源"}
+              text={saving ? "保存中..." : editingId ? "保存修改" : "添加源"}
+              accessibilityLabel={editingId ? "保存视频源修改" : "添加视频源"}
+              testID="live-source-add-button"
               variant="primary"
-              onPress={handleSaveSource}
+              disabled={saving}
+              onPress={() => void handleSaveSource()}
+              style={styles.actionButton}
+            />
+            <StyledButton
+              text="完成"
+              accessibilityLabel="完成视频源输入"
+              testID="live-source-finish-button"
+              variant="ghost"
+              disabled={saving}
+              onPress={handleFinish}
               style={styles.actionButton}
             />
             {editingId ? (
               <StyledButton
                 text="取消"
                 variant="ghost"
-                onPress={resetForm}
+                onPress={() => {
+                  dismissInputs();
+                  resetForm();
+                }}
                 style={styles.actionButton}
               />
             ) : null}
@@ -629,35 +657,6 @@ const styles = StyleSheet.create({
     color: "white",
     marginBottom: 8,
   },
-  urlInputRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    height: 46,
-    borderWidth: 1,
-    borderColor: "#444",
-    borderRadius: 8,
-    backgroundColor: "#2a2a2c",
-    marginBottom: 8,
-    overflow: "hidden",
-  },
-  urlPrefix: {
-    fontSize: 14,
-    fontWeight: "600",
-    color: Colors.dark.primary,
-    paddingHorizontal: 12,
-    height: "100%",
-    textAlignVertical: "center",
-    borderRightWidth: 1,
-    borderRightColor: "#444",
-    backgroundColor: "rgba(0,230,168,0.08)",
-  },
-  urlTextInput: {
-    flex: 1,
-    height: "100%",
-    paddingHorizontal: 10,
-    fontSize: 14,
-    color: "white",
-  },
   formHint: {
     fontSize: 11,
     color: "#9BA1A6",
@@ -668,6 +667,7 @@ const styles = StyleSheet.create({
   },
   formActions: {
     flexDirection: "row",
+    flexWrap: "wrap",
     gap: 10,
     marginTop: 2,
   },

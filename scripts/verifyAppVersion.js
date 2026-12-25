@@ -50,6 +50,10 @@ const updateFiles = [
   "components/UpdateModal.tsx",
   "components/settings/UpdateSection.tsx",
   "app/update.tsx",
+  "constants/KaraokeConfig.ts",
+  "services/karaoke.ts",
+  "components/karaoke/KaraokePlayer.tsx",
+  "components/karaoke/KaraokeScreen.tsx",
 ];
 for (const rel of updateFiles) {
   const text = read(rel);

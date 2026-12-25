@@ -1,0 +1,265 @@
+{
+  "version": "2.8.1",
+  "name": "ZTV ok台卡拉OK精选曲库",
+  "upstream": [
+    "ktv668899/maidong-ktv",
+    "Mrtangji/junyao-ktv",
+    "baiji6/baiji-music",
+    "Zencok/baka-plugins"
+  ],
+  "songs": [
+    {
+      "id": "kw-440613",
+      "title": "稻香",
+      "singer": "周杰伦",
+      "category": "流行金曲",
+      "kind": "mv",
+      "kuwoRid": "440613",
+      "vid": "8162870",
+      "duration": 223,
+      "url": ""
+    },
+    {
+      "id": "kw-acc-504612977",
+      "title": "稻香 (伴奏)",
+      "singer": "周杰伦",
+      "category": "流行金曲",
+      "kind": "accompaniment",
+      "kuwoRid": "504612977",
+      "vid": "",
+      "duration": 223,
+      "url": ""
+    },
+    {
+      "id": "kw-96765035",
+      "title": "后来",
+      "singer": "刘若英",
+      "category": "经典老歌",
+      "kind": "mv",
+      "kuwoRid": "96765035",
+      "vid": "8587255",
+      "duration": 329,
+      "url": ""
+    },
+    {
+      "id": "kw-acc-500722933",
+      "title": "后来 (伴奏)",
+      "singer": "刘若英",
+      "category": "经典老歌",
+      "kind": "accompaniment",
+      "kuwoRid": "500722933",
+      "vid": "",
+      "duration": 329,
+      "url": ""
+    },
+    {
+      "id": "kw-157908",
+      "title": "吻别",
+      "singer": "张学友",
+      "category": "经典老歌",
+      "kind": "mv",
+      "kuwoRid": "157908",
+      "vid": "8246433",
+      "duration": 296,
+      "url": ""
+    },
+    {
+      "id": "kw-acc-510373883",
+      "title": "吻别 (伴奏)",
+      "singer": "张学友",
+      "category": "经典老歌",
+      "kind": "accompaniment",
+      "kuwoRid": "510373883",
+      "vid": "",
+      "duration": 296,
+      "url": ""
+    },
+    {
+      "id": "kw-80403",
+      "title": "十年",
+      "singer": "陈奕迅",
+      "category": "经典老歌",
+      "kind": "mv",
+      "kuwoRid": "80403",
+      "vid": "17494603",
+      "duration": 209,
+      "url": ""
+    },
+    {
+      "id": "kw-acc-505606898",
+      "title": "十年 (伴奏)",
+      "singer": "陈奕迅",
+      "category": "经典老歌",
+      "kind": "accompaniment",
+      "kuwoRid": "505606898",
+      "vid": "",
+      "duration": 209,
+      "url": ""
+    },
+    {
+      "id": "kw-198554068",
+      "title": "孤勇者",
+      "singer": "陈奕迅",
+      "category": "热门精选",
+      "kind": "mv",
+      "kuwoRid": "198554068",
+      "vid": "11493918",
+      "duration": 261,
+      "url": ""
+    },
+    {
+      "id": "kw-228908",
+      "title": "晴天",
+      "singer": "周杰伦",
+      "category": "流行金曲",
+      "kind": "mv",
+      "kuwoRid": "228908",
+      "vid": "8132306",
+      "duration": 269,
+      "url": ""
+    },
+    {
+      "id": "kw-94237",
+      "title": "七里香",
+      "singer": "周杰伦",
+      "category": "流行金曲",
+      "kind": "mv",
+      "kuwoRid": "94237",
+      "vid": "7884575",
+      "duration": 299,
+      "url": ""
+    },
+    {
+      "id": "kw-892063",
+      "title": "传奇",
+      "singer": "王菲",
+      "category": "经典老歌",
+      "kind": "mv",
+      "kuwoRid": "892063",
+      "vid": "251425",
+      "duration": 302,
+      "url": ""
+    },
+    {
+      "id": "kw-acc-380652160",
+      "title": "传奇 (伴奏)",
+      "singer": "王菲",
+      "category": "经典老歌",
+      "kind": "accompaniment",
+      "kuwoRid": "380652160",
+      "vid": "",
+      "duration": 302,
+      "url": ""
+    },
+    {
+      "id": "kw-326890",
+      "title": "红豆",
+      "singer": "王菲",
+      "category": "经典老歌",
+      "kind": "mv",
+      "kuwoRid": "326890",
+      "vid": "8140971",
+      "duration": 258,
+      "url": ""
+    },
+    {
+      "id": "kw-acc-400485091",
+      "title": "红豆 (伴奏)",
+      "singer": "王菲",
+      "category": "经典老歌",
+      "kind": "accompaniment",
+      "kuwoRid": "400485091",
+      "vid": "",
+      "duration": 258,
+      "url": ""
+    },
+    {
+      "id": "kw-6468891",
+      "title": "演员",
+      "singer": "薛之谦",
+      "category": "热门精选",
+      "kind": "mv",
+      "kuwoRid": "6468891",
+      "vid": "8078350",
+      "duration": 262,
+      "url": ""
+    },
+    {
+      "id": "kw-5960811",
+      "title": "平凡之路",
+      "singer": "朴树",
+      "category": "流行金曲",
+      "kind": "mv",
+      "kuwoRid": "5960811",
+      "vid": "328192",
+      "duration": 304,
+      "url": ""
+    },
+    {
+      "id": "kw-5886682",
+      "title": "海阔天空",
+      "singer": "BEYOND",
+      "category": "粤语经典",
+      "kind": "mv",
+      "kuwoRid": "5886682",
+      "vid": "3951953",
+      "duration": 326,
+      "url": ""
+    },
+    {
+      "id": "kw-acc-152799803",
+      "title": "海阔天空 (伴奏)",
+      "singer": "BEYOND",
+      "category": "粤语经典",
+      "kind": "accompaniment",
+      "kuwoRid": "152799803",
+      "vid": "",
+      "duration": 326,
+      "url": ""
+    },
+    {
+      "id": "kw-325771",
+      "title": "忘情水",
+      "singer": "刘德华",
+      "category": "经典老歌",
+      "kind": "mv",
+      "kuwoRid": "325771",
+      "vid": "17670654",
+      "duration": 233,
+      "url": ""
+    },
+    {
+      "id": "kw-161705",
+      "title": "月亮代表我的心",
+      "singer": "邓丽君",
+      "category": "经典老歌",
+      "kind": "mv",
+      "kuwoRid": "161705",
+      "vid": "98605",
+      "duration": 214,
+      "url": ""
+    },
+    {
+      "id": "kw-6717048",
+      "title": "小幸运",
+      "singer": "田馥甄",
+      "category": "流行金曲",
+      "kind": "mv",
+      "kuwoRid": "6717048",
+      "vid": "7755650",
+      "duration": 268,
+      "url": ""
+    },
+    {
+      "id": "kw-acc-504714547",
+      "title": "小幸运 (伴奏)",
+      "singer": "田馥甄",
+      "category": "流行金曲",
+      "kind": "accompaniment",
+      "kuwoRid": "504714547",
+      "vid": "",
+      "duration": 268,
+      "url": ""
+    }
+  ]
+}

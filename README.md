@@ -4,7 +4,24 @@
 
 ## ✨ ZTV 功能
 
-### 本轮优化（v2.8.1 · 电视/音乐台界面精简统一 + 更新提速根因修复与国内加速）
+### 本轮优化（v2.8.1 · 直播画面彻底无杂字 + 添加视频源焦点修复 + ok台卡拉OK）
+
+- **电视直播画面左上角彻底纯净（`components/LivePlayer.tsx`、`app/live.tsx`）**
+  - 彻底移除播放器内残留的 `channelTitle` 左上角浮层（含样式与传参）与页面层的 3 秒切台标题定时器，播放直播画面时左上角不再出现「电视」「音乐台」、源名称或频道名等任何文字；仅保留右下角多线路时的线路小角标。
+- **设置「添加视频源」焦点与按钮修复（`components/settings/TVSourcesSection.tsx`、`SettingsSection.tsx`、`app/settings.tsx`）**
+  - 删除全局 TV 按键拦截器（旧实现把所有 left/right/select 强行抢回输入框，导致方向键移不开、OK 键落到输入框）。
+  - 外层容器不再参与 TV 焦点竞争（`SettingsSection focusable={false}`，内层 Pressable `focusable={false}`）。
+  - 地址框改为完整 URL 输入（保留 `http://` 与 `https://`，仅纯域名自动补 `https://`），不再拆固定前缀引发光标抖动；键盘「完成」只收起键盘，`onSubmitEditing` 不误触保存。
+  - 提供明确的「完成」与「添加源」两个按钮：「完成」收起键盘并在信息完整时一键保存，「添加源」直接保存并清空重置表单；TV 端不再强制 `KeyboardAwareScrollView` 自动滚动。
+- **「音乐台」更名为「ok台」并升级为卡拉OK点唱栏目（`constants/KaraokeConfig.ts`、`services/karaoke.ts`、`components/karaoke/*`）**
+  - 内部槽位键仍为 `mtv` 以兼容既有存储，所有展示名称（首页胶囊 `homeStore`、槽位标签 `LIVE_SLOT_LABELS`、非 TV 头部标题）统一为 **ok台**；`/live?slot=mtv` 直接渲染卡拉OK界面。
+  - **GitHub 开源卡拉OK项目调研与溯源**：借鉴 `ktv668899/maidong-ktv` 的曲库 JSON 目录与原唱/伴唱切换交互、`Mrtangji/junyao-ktv` 的曲库热更新缓存与 `/search`+`/resolve` 接口协议及节点健康维护策略、`baiji6/baiji-music` 的酷我 MV 双通道取流协议（固定 commit 链接记录在 `KARAOKE_UPSTREAM`）。剔除了实测 412 风控（B站搜索）、Joken JWT 挑战（mv.wogg.link）、域名停服或 502/超时的源。
+  - **卡拉OK曲源**：酷我主 JSON 搜索（按伴奏/MV 偏好排序，惩罚 DJ/剪辑版）+ `search.kuwo.cn` 备用搜索 + 远程曲库 `public/karaoke/catalog.json`（多镜像）+ 可选自定义兼容 API。伴奏 MP3 三层取流兜底并统一 https；原唱 MV 双通道（playUrl + anymatch KV）取流，MV 下线自动退伴奏并提示。
+  - **卡拉OK专用播放器**：MV 用 `expo-av` Video 全屏播放；伴奏用独立 `Audio.Sound` 实例播放并配大屏滚动 LRC 歌词（酷我 LRC + 网易云原唱歌词兜底），支持原唱MV ↔ 伴奏切换、重唱、上一首/下一首、快进/快退 10s、签名失效自动换线与 MV 播放失败自动退伴奏。
+  - **源地址自动维护机制**：启动立即检测 + 每 5 分钟周期检测 + 应用回前台检测 + 手动「检测/维护源」按钮；主/备搜索自动切换、曲库镜像多地址热更新并自动把可用镜像置顶替换失效地址、主机健康分与 90 秒冷却到期自愈、播放直链带稳定 rid 现取新签名避免过期；支持界面配置自定义 `catalog.json` 与兼容 API 地址。
+- **版本号统一 2.8.1**：应用版本字段、界面版本显示及新增卡拉OK文件均纳入 `verifyAppVersion.js` 守卫，不含任何其它应用版本号。
+
+### 上一轮优化（v2.8.1 · 电视/音乐台界面精简统一 + 更新提速根因修复与国内加速）
 
 版本号全端显示统一为 **2.8.1**（自动发版的 `v2.8.1-N` 序号标签在版本归一后也只显示 `2.8.1`，`verifyAppVersion.js` 扩展至更新状态与界面文件）。
 
@@ -26,7 +43,7 @@
   - 新增「加速直链下载」兜底按钮（通过置顶加速前缀直接交给浏览器/系统下载器下载安装包），失败提示明确列出已执行的自动回退与分块保留情况；回滚按钮在失败或已下载状态下可见，并说明已保留旧安装包。
 - **版本号统一 2.8.1**：`normalizeVersion` 修复此前把自动发版标签 `v2.8.1-N` 提取为 `2.8.1-N`（既显示错误版本号又会被预发布比较误判为低于 2.8.1）的问题；更新弹窗、设置页更新面板、检查更新页统一做核心版本号归一。
 
-### 上一轮优化（v2.8.1 · ck_tv 电视源移植与逐项溯源 + 更新通道对比吸收）
+### 历史优化（v2.8.1 · ck_tv 电视源移植与逐项溯源 + 更新通道对比吸收）
 
 版本号统一保持 **2.8.1**（`package.json`、`app.json`、`desktop/package.json`、鸿蒙全部 `oh-package.json5` 与 `AppScope/app.json5`、构建信息与更新逻辑均一致，`yarn verify:version` 守卫）。
 

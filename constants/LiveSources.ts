@@ -53,15 +53,15 @@ const LEGACY_BUILTIN_IDS = new Set(["builtin-tv-cn", "builtin-mtv-intl"]);
 const isLegacyOrOldBuiltinLiveSourceId = (id: string): boolean =>
   LEGACY_BUILTIN_IDS.has(id) || id.startsWith("builtin-");
 
-/** 槽位显示名 */
+/** 槽位显示名（内部键仍为 mtv 以兼容既有存储；展示名已更名为 ok台） */
 export const LIVE_SLOT_LABELS: Record<LiveSourceSlot, string> = {
   tv: "电视",
-  mtv: "音乐台",
+  mtv: "ok台",
 };
 
 export const LIVE_SLOT_DESCRIPTIONS: Record<LiveSourceSlot, string> = {
   tv: "首页「电视」入口使用的直播源",
-  mtv: "首页「音乐台」入口使用的直播源",
+  mtv: "首页「ok台」卡拉OK入口（内置卡拉OK曲源与自动维护，无需绑定 M3U）",
 };
 
 /** 内置精选电视源（快照随包、60 台实测可播，含 25 个官方动态取流频道） */
@@ -75,7 +75,7 @@ export const BUILTIN_TV_PRESET_SOURCE: M3uSource = {
 export const PRESET_LIVE_SOURCES: M3uSource[] = [BUILTIN_TV_PRESET_SOURCE];
 const PRESET_IDS = new Set(PRESET_LIVE_SOURCES.map((s) => s.id));
 
-/** 默认配置：内置精选源绑定电视入口；音乐台保持未绑定，由用户按需选择 */
+/** 默认配置：内置精选源绑定电视入口；mtv 槽位已升级为卡拉OK「ok台」（无需 M3U 绑定） */
 export const DEFAULT_LIVE_SOURCES: LiveSourcesConfig = {
   version: 1,
   sources: [BUILTIN_TV_PRESET_SOURCE],

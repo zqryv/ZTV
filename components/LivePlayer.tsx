@@ -9,7 +9,6 @@ interface LivePlayerProps {
   candidateUrls?: string[];
   /** 静态线路全部失败后的动态取流兜底（如央视网 pa:// 现取最新 HLS） */
   resolveDynamicUrls?: () => Promise<string[]>;
-  channelTitle?: string | null;
   onPlaybackStatusUpdate: (status: AVPlaybackStatus) => void;
 }
 
@@ -30,7 +29,6 @@ export default function LivePlayer({
   streamUrl,
   candidateUrls,
   resolveDynamicUrls,
-  channelTitle,
   onPlaybackStatusUpdate,
 }: LivePlayerProps) {
   const video = useRef<Video>(null);
@@ -236,11 +234,7 @@ export default function LivePlayer({
           )}
         </View>
       )}
-      {channelTitle && !s.loading && (
-        <View style={styles.overlay}>
-          <Text style={styles.title}>{channelTitle}</Text>
-        </View>
-      )}
+      {/* 播放画面左上角保持纯净：不再渲染频道名、槽位名或任何无关文字浮层 */}
       {!s.loading && s.urls.length > 1 && (
         <View style={styles.lineBadge}>
           <Text style={styles.lineBadgeText}>
@@ -262,18 +256,6 @@ const styles = StyleSheet.create({
   video: {
     flex: 1,
     alignSelf: "stretch",
-  },
-  overlay: {
-    position: "absolute",
-    top: 20,
-    left: 20,
-    backgroundColor: "rgba(0, 0, 0, 0.5)",
-    padding: 10,
-    borderRadius: 5,
-  },
-  title: {
-    color: "#fff",
-    fontSize: 18,
   },
   lineBadge: {
     position: "absolute",
