@@ -11,6 +11,7 @@ import {
   TARGET_LABELS,
   UPDATE_CONFIG,
   UpdateTarget,
+  normalizeAppVersion,
 } from "../constants/UpdateConfig";
 import { DeviceUtils } from "@/utils/DeviceUtils";
 import Logger from "@/utils/Logger";
@@ -43,6 +44,7 @@ import {
   loadDiagnostics,
   recordDiagnostic,
 } from "@/services/updateDiagnostics";
+import { getSourceHealthSnapshot, rankUrlsByHealth } from "@/services/updateSources";
 import { HarmonyBridge } from "@/services/harmonyBridge";
 import {
   classifyUpdateFailure,
@@ -450,14 +452,15 @@ class UpdateService {
     if (!manifest) return null;
 
     const asset = pickManifestAsset(manifest, target);
-    const assetName = asset?.name ?? UPDATE_CONFIG.getAssetName(target, manifest.version);
+    const manifestVersion = this.normalizeVersion(manifest.version) || currentVersion;
+    const assetName = asset?.name ?? UPDATE_CONFIG.getAssetName(target, manifestVersion);
     const downloadUrl = asset
-      ? `https://github.com/zqryv/ZTV/releases/download/v${manifest.version}/${asset.name}`
-      : UPDATE_CONFIG.getDownloadUrl(manifest.version, target);
+      ? `https://github.com/zqryv/ZTV/releases/download/v${manifestVersion}/${asset.name}`
+      : UPDATE_CONFIG.getDownloadUrl(manifestVersion, target);
     const info: VersionInfo = {
-      version: manifest.version,
+      version: manifestVersion,
       downloadUrl,
-      releasePageUrl: UPDATE_CONFIG.getReleasePageUrl(manifest.version),
+      releasePageUrl: UPDATE_CONFIG.getReleasePageUrl(manifestVersion),
       assetName,
       releaseNotes: "",
       target,
@@ -819,7 +822,9 @@ class UpdateService {
     for (let attempt = 1; attempt <= 2; attempt += 1) {
       try {
         const info = await this.checkViaManifest();
-        if (info) return info;
+        if (info) {
+          return { ...info, version: this.normalizeVersion(info.version) || currentVersion };
+        }
         recordDiagnostic("manifest", `第 ${attempt}/2 轮未取到有效统一清单`, "warn");
       } catch (error) {
         lastError = error;
@@ -830,7 +835,8 @@ class UpdateService {
 
     recordDiagnostic("check", "统一清单不可用，回退旧版版本检查链路", "warn");
     try {
-      return await this.raceVersionInfo();
+      const raced = await this.raceVersionInfo();
+      return { ...raced, version: this.normalizeVersion(raced.version) || currentVersion };
     } catch (error) {
       lastError = error;
     }
@@ -1074,7 +1080,11 @@ class UpdateService {
       if (!raw) return null;
       const parsed = JSON.parse(raw) as VersionInfo & { checkedAt?: number };
       if (!parsed?.version) return null;
-      return { ...parsed, checkedAt: Number(parsed.checkedAt) || 0 };
+      return {
+        ...parsed,
+        version: normalizeAppVersion(parsed.version) || currentVersion,
+        checkedAt: Number(parsed.checkedAt) || 0,
+      };
     } catch {
       return null;
     }
@@ -1082,10 +1092,9 @@ class UpdateService {
 
   /** 兼容带 v 前缀或 release- 前缀的 tag 写法 */
   private normalizeVersion(raw: string): string {
-    const match = String(raw ?? "")
-      .replace(/^v/i, "")
-      .match(/\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?/);
-    return match ? match[0] : "";
+    // 统一归一为核心三段版本号：自动发版标签形如 v2.8.1-N，不能显示成 2.8.1-N，
+    // 否则既破坏「版本号恒为 2.8.1」，又会被 compareVersions 误判为预发布版而漏更新。
+    return normalizeAppVersion(raw);
   }
 
   /** 清理旧的下载包，避免长期占用存储空间 */
@@ -1160,6 +1169,17 @@ class UpdateService {
   ): Promise<string> {
     const baseUrls = (candidates?.length ? candidates : [url]).filter(Boolean);
     this.lastDeltaStats = null;
+    // 立即把「正在准备线路与校验信息」反馈给界面，避免请求官方 API / 增量清单期间界面像卡住
+    onProgress?.(0, {
+      percent: 0,
+      receivedBytes: 0,
+      totalBytes: this.expectedAssetBytes || 0,
+      sourceHost: "",
+      speedBps: 0,
+      etaSeconds: 0,
+      stage: "preparing",
+      statusText: "正在核对官方安装包信息、增量清单与可用下载线路…",
+    });
 
     /**
      * 鸿蒙 App 分支：Web 容器里没有 expo-file-system 与原生 blob 实现，
@@ -1224,17 +1244,26 @@ class UpdateService {
         this.expectedAssetBytes = officialAsset.size;
       }
     }
-    const urls = Array.from(
+    // 国内通道优先把前 4 个国内加速镜像、官方 Asset API 与自有 Pages 放进第一梯队，
+    // 8 路并发可同时对它们并行探测首块；随后用跨会话健康档案（实测吞吐）重排，
+    // 让上一次实测快的源优先开下，避免每次都在慢源上重新交学费。
+    const region = await getUpdateRegion().catch(() => "auto" as UpdateRegion);
+    const domesticFirst = region !== "overseas";
+    const rawOrdered = Array.from(
       new Set(
-        [
-          pagesUrl,
-          ...regionUrls.slice(0, 2),
-          officialApiUrl,
-          ...regionUrls.slice(2),
-          ...baseUrls,
-        ].filter(Boolean),
+        (domesticFirst
+          ? [
+              ...regionUrls.slice(0, 4),
+              officialApiUrl,
+              pagesUrl,
+              ...regionUrls.slice(4),
+              ...baseUrls,
+            ]
+          : [pagesUrl, officialApiUrl, ...regionUrls, ...baseUrls]
+        ).filter(Boolean),
       ),
     );
+    const urls = rankUrlsByHealth(rawOrdered, getSourceHealthSnapshot());
 
     recordDiagnostic(
       "download",
@@ -1287,6 +1316,16 @@ class UpdateService {
           size: this.expectedAssetBytes,
         });
         if (manifest) {
+          onProgress?.(0, {
+            percent: 0,
+            receivedBytes: 0,
+            totalBytes: manifest.size || this.expectedAssetBytes || 0,
+            sourceHost: "",
+            speedBps: 0,
+            etaSeconds: 0,
+            stage: "preparing",
+            statusText: "已获取增量清单，正在计算可复用的本地分块…",
+          });
           const storedBase = await this.loadDeltaBase(deltaContext.assetName);
           if (storedBase && storedBase.manifest && storedBase.manifest.asset === manifest.asset) {
             try {
@@ -1332,8 +1371,9 @@ class UpdateService {
 
     const expectedSha256 = this.expectedAssetSha256 || pendingBase?.manifest.sha256 || "";
     let attemptUrls = urls;
-    let networkRetried = false;
-    for (let attempt = 0; attempt < 3; attempt += 1) {
+    let networkRetries = 0;
+    let verifyRetried = false;
+    for (let attempt = 0; attempt < 4; attempt += 1) {
       try {
         const result = await downloadAsset({
           urls: attemptUrls,
@@ -1358,10 +1398,21 @@ class UpdateService {
       } catch (error) {
         const rawMessage = String(error instanceof Error ? error.message : error);
         if (/已取消/.test(rawMessage)) throw error;
-        // 哈希校验失败：清掉残留、轮换候选源顺序再试一次（可能是某个镜像返回了坏数据）
-        if ((error as any)?.verifyFailed && attempt === 0) {
+        // 哈希校验失败：清掉残留、换源重试（可能是某个镜像返回了坏数据）
+        if ((error as any)?.verifyFailed && !verifyRetried) {
+          verifyRetried = true;
           logger.warn("[Update] 安装包校验未通过，清理残留并换源重试一次");
           recordDiagnostic("verify", "安装包校验未通过，清理残留并换源重试一次", "warn");
+          onProgress?.(0, {
+            percent: 0,
+            receivedBytes: 0,
+            totalBytes: this.expectedAssetBytes || 0,
+            sourceHost: "",
+            speedBps: 0,
+            etaSeconds: 0,
+            stage: "retrying",
+            statusText: "安装包校验未通过，正在清理残留并自动换源重新下载…",
+          });
           await cleanupPartial(fileUri);
           this.resetDownloadSignal();
           attemptUrls = [...urls.slice(1), ...urls.slice(0, 1)];
@@ -1371,22 +1422,35 @@ class UpdateService {
         const effective = failures.length ? failures : [classifyUpdateFailure(error, "download")];
         /**
          * 网络瞬断（三大运营商晚高峰丢包、DNS 抖动）时，分块仍在磁盘上。
-         * 等待 1.2 秒后自动再来一轮，已下分块直接续传，用户不必手动点重试。
+         * 最多自动续传 2 轮（退避 1.2s / 2.5s），并按最新健康档案重排源顺序；
+         * 已下分块保留，用户不必手动点重试。
          */
         const transientOnly = effective.every(
-          (f) => f.kind === "network-unreachable" || f.kind === "stalled",
+          (f) => f.kind === "network-unreachable" || f.kind === "stalled" || f.kind === "http-status",
         );
-        if (transientOnly && !networkRetried) {
-          networkRetried = true;
+        if (transientOnly && networkRetries < 2) {
+          networkRetries += 1;
+          const delayMs = networkRetries === 1 ? 1200 : 2500;
           this.lastDownloadFailures = effective;
+          onProgress?.(0, {
+            percent: 0,
+            receivedBytes: 0,
+            totalBytes: this.expectedAssetBytes || 0,
+            sourceHost: "",
+            speedBps: 0,
+            etaSeconds: 0,
+            stage: "retrying",
+            statusText: `网络波动（${effective[0]?.text1 ?? "连接中断"}），${Math.round(delayMs / 100) / 10} 秒后自动续传（第 ${networkRetries}/2 次）…`,
+          });
           recordDiagnostic(
             "retry",
-            `网络瞬断（${effective[0]?.text1 ?? "连接中断"}），1.2 秒后自动重试，已下分块保留`,
+            `网络瞬断（${effective[0]?.text1 ?? "连接中断"}），${delayMs / 1000} 秒后自动续传第 ${networkRetries}/2 轮，已下分块保留`,
             "warn"
           );
-          await new Promise((resolve) => setTimeout(resolve, 1200));
+          await new Promise((resolve) => setTimeout(resolve, delayMs));
+          if (this.downloadSignal.aborted) throw new Error("已取消");
           this.resetDownloadSignal();
-          attemptUrls = urls;
+          attemptUrls = rankUrlsByHealth(urls, getSourceHealthSnapshot());
           continue;
         }
         this.lastDownloadFailures = effective;

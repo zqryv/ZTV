@@ -93,10 +93,7 @@ const DOMESTIC_VERSION_MIRRORS: Array<() => string> = [
   () => `https://ghproxy.cc/${GITHUB_RAW_BASE}/main/package.json?t=${Date.now()}`,
   () => `https://gh-proxy.net/${GITHUB_RAW_BASE}/main/package.json?t=${Date.now()}`,
   () => `https://github.moeyy.xyz/${GITHUB_RAW_BASE}/main/package.json?t=${Date.now()}`,
-  () => `https://gh.llkk.cc/${GITHUB_RAW_BASE}/main/package.json?t=${Date.now()}`,
-  () => `https://ghproxy.cn/${GITHUB_RAW_BASE}/main/package.json?t=${Date.now()}`,
   () => `https://hub.gitmirror.com/${GITHUB_RAW_BASE}/main/package.json?t=${Date.now()}`,
-  () => `https://gitproxy.click/${GITHUB_RAW_BASE}/main/package.json?t=${Date.now()}`,
 ];
 
 const OVERSEAS_VERSION_MIRRORS: Array<() => string> = [
@@ -121,22 +118,39 @@ for (let i = 0; i < Math.max(DOMESTIC_VERSION_MIRRORS.length, OVERSEAS_VERSION_M
  */
 
 export const DOWNLOAD_MIRROR_PREFIXES = [
-  // 当前版本（2.8.1）更新引擎：把近期实测吞吐与连通性最好的加速通道前置；
-  // edgeone.gh-proxy.com 移植自 ck_tv PROXY_PREFIXES 思路并实测可达（腾讯 EdgeOne 节点），
-  // 真正的排序仍由下载器按实测吞吐与失败冷却动态决定。
+  // 当前版本（2.8.1）更新引擎：前置实测支持 206 Range 且返回真实 APK 分片的加速通道；
+  // 已剔除实测返回 HTML 落地页的 ghproxy.cn、401 未授权的 gitproxy.click、TLS 握手失败的 gh.llkk.cc，
+  // 补充实测 206 可用的 ghproxy.monkeyray.net 参与多连接带宽聚合。
   "https://edgeone.gh-proxy.com/",
   "https://gh-proxy.com/",
   "https://ghproxy.net/",
   "https://ghfast.top/",
   "https://ghproxy.cc/",
   "https://gh-proxy.net/",
+  "https://ghproxy.monkeyray.net/",
   "https://github.moeyy.xyz/",
-  "https://gh.llkk.cc/",
-  "https://ghproxy.cn/",
   "https://hub.gitmirror.com/",
-  "https://gitproxy.click/",
   "",
 ];
+
+/** 应用唯一展示版本号（全端固定 2.8.1） */
+export const APP_DISPLAY_VERSION = "2.8.1";
+
+/**
+ * 把远端标签（如自动发版序号标签 v2.8.1-5）或带前缀版本字符串归一为核心三段版本号。
+ * 展示给用户时只显示 `2.8.1`，绝不出现 `2.8.1-5` 之类的序号后缀。
+ */
+export function normalizeAppVersion(value: unknown): string {
+  const match = String(value ?? "").trim().replace(/^v/i, "").match(/\d+\.\d+\.\d+/);
+  return match ? match[0] : "";
+}
+
+/** 面向国内用户的浏览器直链加速地址（国内打不开 GitHub 网页时可直接下载安装包） */
+export function getAcceleratedBrowserDownloadUrl(directDownloadUrl: string): string {
+  const clean = String(directDownloadUrl || "").trim();
+  if (!clean.includes("github.com/") || !clean.includes("/releases/download/")) return clean;
+  return `${DOWNLOAD_MIRROR_PREFIXES[0]}${clean}`;
+}
 
 export const UPDATE_CONFIG = {
   AUTO_CHECK: true,
@@ -197,10 +211,7 @@ export const UPDATE_CONFIG = {
       `https://ghproxy.cc/${GITHUB_RAW_BASE}/main/${file}?t=${stamp}`,
       `https://gh-proxy.net/${GITHUB_RAW_BASE}/main/${file}?t=${stamp}`,
       `https://github.moeyy.xyz/${GITHUB_RAW_BASE}/main/${file}?t=${stamp}`,
-      `https://gh.llkk.cc/${GITHUB_RAW_BASE}/main/${file}?t=${stamp}`,
-      `https://ghproxy.cn/${GITHUB_RAW_BASE}/main/${file}?t=${stamp}`,
       `https://hub.gitmirror.com/${GITHUB_RAW_BASE}/main/${file}?t=${stamp}`,
-      `https://gitproxy.click/${GITHUB_RAW_BASE}/main/${file}?t=${stamp}`,
       `${GITHUB_RAW_BASE}/main/${file}?t=${stamp}`,
     ];
   },

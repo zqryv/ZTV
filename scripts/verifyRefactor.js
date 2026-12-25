@@ -495,13 +495,15 @@ check("更新 v3.1：已证明源优先 + 未证明源单路探测（不被死�
   has("services/updateDownloader.ts", "proven: boolean") &&
   has("services/updateDownloader.ts", "unprovenInFlight") &&
   has("services/updateDownloader.ts", "src.proven = true") &&
-  has("services/updateDownloader.ts", "src.proven ? baseTimeout : Math.min(baseTimeout, 6000)"));
+  // 2.8.1 第十五轮：未证明源超时上限由 6s 硬截断放宽为 15s（UNPROVEN_TIMEOUT_CAP_MS），
+  // 避免把单连接 15~35KB/s 的真实可用镜像误判超时；上限仍在 MIN(基础超时) 内快速判死。
+  has("services/updateDownloader.ts", "src.proven ? baseTimeout : Math.min(baseTimeout, UNPROVEN_TIMEOUT_CAP_MS)"));
 check("更新 v3.1：清单旧缓存不抢先命中 + 增量清单对冲 + 网络瞬断自动重试",
   has("services/updateService.ts", "staleFallback") &&
   has("services/updateService.ts", "sameLocalBuild") &&
   has("services/updateService.ts", "600)") &&
   has("services/updateService.ts", "网络瞬断") &&
-  has("services/updateService.ts", "networkRetried") &&
+  has("services/updateService.ts", "networkRetries") &&
   has("utils/updateErrors.ts", "checksum") &&
   has("utils/updateErrors.ts", "no-source") &&
   has("components/UpdateModal.tsx", "失败原因"));
@@ -537,6 +539,31 @@ check("更新通道吸收 ck_tv 有效部分：edgeone 镜像 + 官方 Asset API
   has("services/updateService.ts", "getGithubOfficialAssetInfo") &&
   has("services/updateService.ts", "officialApiUrl") &&
   has("services/updateDownloader.ts", 'Accept: "application/octet-stream"'));
+
+// 当前版本 2.8.1 第十五轮：电视/音乐台界面去左上角杂项 + 更新提速与进度/回退/版本统一
+check("电视/音乐台播放画面左上角无槽位胶囊与源名，标题统一简洁",
+  !has("app/live.tsx", "slotChip") &&
+  !has("app/live.tsx", "sourceName") &&
+  has("app/live.tsx", 'title="直播"') &&
+  has("app/live.tsx", ">选择频道</Text>"));
+check("国内更新源清理失效镜像并保留 206 实测可用镜像",
+  has("constants/UpdateConfig.ts", "https://ghproxy.monkeyray.net/") &&
+  !has("constants/UpdateConfig.ts", "https://ghproxy.cn/") &&
+  !has("services/updateChannels.ts", "gitproxy.click") &&
+  has("services/updateChannels.ts", "https://ghproxy.monkeyray.net/"));
+check("下载引擎修复未证明源误杀根因并支持池内短冷却自愈",
+  has("services/updateDownloader.ts", "export const CHUNK_SIZE = 128 * 1024") &&
+  has("services/updateDownloader.ts", "UNPROVEN_TIMEOUT_CAP_MS") &&
+  has("services/updateDownloader.ts", "isFirstUnprovenTimeout") &&
+  has("services/updateDownloader.ts", "unprovenLocalCooldownMs") &&
+  has("services/updateDownloader.ts", "activeSources"));
+check("更新进度分阶段状态、自动续传与加速直链兜底、版本号显示统一 2.8.1",
+  has("services/updateService.ts", "normalizeAppVersion") &&
+  has("services/updateService.ts", "rankUrlsByHealth") &&
+  has("constants/UpdateConfig.ts", "getAcceleratedBrowserDownloadUrl") &&
+  has("components/UpdateModal.tsx", "加速直链下载") &&
+  has("stores/updateStore.ts", "openBrowserDownload") &&
+  has("stores/updateStore.ts", "normalizeAppVersion"));
 
 const passed = results.filter(Boolean).length;
 console.log(`\nRESULT ${passed}/${results.length}`);

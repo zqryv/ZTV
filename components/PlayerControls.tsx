@@ -135,7 +135,7 @@ export const PlayerControls: React.FC<PlayerControlsProps> = ({ showControls, se
           </MediaButton>
 
           {/*
-            去广告按钮（v2.7.0）
+            去广告按钮
             状态必须一眼可辨：
               - 开启：翡翠绿实底 + 文字「去广告·开」，与 10-foot 设计系统主色一致；
               - 关闭：灰底 + 文字「去广告·关」，明确表示「现在没在过滤」；

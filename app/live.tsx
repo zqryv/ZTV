@@ -7,8 +7,6 @@ import {
   Modal,
   HWEvent,
   Text,
-  Pressable,
-  Platform,
 } from "react-native";
 import { useSafeTVEventHandler } from "@/hooks/useSafeTVEventHandler";
 import { useLocalSearchParams, useRouter } from "expo-router";
@@ -248,35 +246,17 @@ export default function LiveScreen() {
         onPlaybackStatusUpdate={() => {}}
       />
 
-      {/* 顶部：入口标识与 TV / MUSIC 切换 */}
-      <View style={dynamicStyles.topBar}>
-        <View style={dynamicStyles.slotSwitcher}>
-          {(['tv', 'mtv'] as LiveSourceSlot[]).map((slot) => (
-            <Pressable
-              key={slot}
-              android_ripple={{ color: "transparent" }}
-              onPress={() => setActiveSlot(slot)}
-              style={[
-                dynamicStyles.slotChip,
-                activeSlot === slot && dynamicStyles.slotChipActive,
-              ]}
-            >
-              <Text
-                style={[
-                  dynamicStyles.slotChipText,
-                  activeSlot === slot && dynamicStyles.slotChipTextActive,
-                ]}
-              >
-                {LIVE_SLOT_LABELS[slot]}
-              </Text>
-            </Pressable>
-          ))}
-          <ThemedText style={dynamicStyles.sourceName} numberOfLines={1}>
-            {boundSource ? boundSource.name : ""}
-          </ThemedText>
+      {/*
+        播放画面左上角不再常驻「电视 / 音乐台」入口胶囊与源名称：
+        进入即纯播放画面，保持两个入口的视觉结构完全一致。
+        电视遥控器仍可用：左右换台、下键打开频道列表、上键切换入口；
+        非电视端通过返回键回首页切换入口。
+      */}
+      {isLoading && channels.length === 0 ? (
+        <View style={dynamicStyles.centerLoading}>
+          <ActivityIndicator size="large" color={Colors.dark.primary} />
         </View>
-        {isLoading ? <ActivityIndicator size="small" color={Colors.dark.primary} /> : null}
-      </View>
+      ) : null}
 
       {channels.length === 0 && !isLoading ? renderEmptyState() : null}
 
@@ -288,7 +268,7 @@ export default function LiveScreen() {
       >
         <View style={dynamicStyles.modalContainer}>
           <View style={dynamicStyles.modalContent}>
-            <Text style={dynamicStyles.modalTitle}>选择频道 · {LIVE_SLOT_LABELS[activeSlot]}</Text>
+            <Text style={dynamicStyles.modalTitle}>选择频道</Text>
             <View style={dynamicStyles.listContainer}>
               <View style={dynamicStyles.groupColumn}>
                 <FlatList
@@ -345,7 +325,7 @@ export default function LiveScreen() {
 
   return (
     <ResponsiveNavigation>
-      <ResponsiveHeader title={`直播 · ${LIVE_SLOT_LABELS[activeSlot]}`} showBackButton />
+      <ResponsiveHeader title="直播" showBackButton />
       {content}
     </ResponsiveNavigation>
   );
@@ -360,46 +340,21 @@ const createResponsiveStyles = (deviceType: string, spacing: number) => {
     container: {
       flex: 1,
     },
-    topBar: {
+    centerLoading: {
       position: "absolute",
-      top: Platform.isTV ? 24 : 8,
-      left: spacing,
-      right: spacing,
-      flexDirection: "row",
+      top: 0,
+      left: 0,
+      right: 0,
+      bottom: 0,
       alignItems: "center",
-      justifyContent: "space-between",
-      zIndex: 5,
+      justifyContent: "center",
+      zIndex: 4,
     },
     slotSwitcher: {
       flexDirection: "row",
       alignItems: "center",
+      justifyContent: "center",
       gap: 8,
-    },
-    slotChip: {
-      paddingHorizontal: 14,
-      paddingVertical: 6,
-      borderRadius: 16,
-      borderWidth: 1,
-      borderColor: "#666",
-      backgroundColor: "rgba(0,0,0,0.45)",
-    },
-    slotChipActive: {
-      borderColor: Colors.dark.primary,
-      backgroundColor: Colors.dark.primary,
-    },
-    slotChipText: {
-      color: "#ccc",
-      fontSize: 13,
-      fontWeight: "600",
-    },
-    slotChipTextActive: {
-      color: "#fff",
-    },
-    sourceName: {
-      color: "#9BA1A6",
-      fontSize: 12,
-      maxWidth: 160,
-      marginLeft: 8,
     },
     emptyContainer: {
       position: "absolute",

@@ -1,12 +1,18 @@
 import { create } from "zustand";
-import { AppState, AppStateStatus } from "react-native";
+import { AppState, AppStateStatus, Linking } from "react-native";
 import updateService from "../services/updateService";
-import { UPDATE_CONFIG, UpdateTarget } from "../constants/UpdateConfig";
+import {
+  getAcceleratedBrowserDownloadUrl,
+  normalizeAppVersion,
+  UPDATE_CONFIG,
+  UpdateTarget,
+} from "../constants/UpdateConfig";
 import type { DeltaDownloadStats, DownloadProgressDetail } from "../services/updateDownloader";
 import {
   formatDiagnostics,
   getDiagnostics,
   loadDiagnostics,
+  recordDiagnostic,
 } from "../services/updateDiagnostics";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import Toast from "react-native-toast-message";
@@ -51,8 +57,15 @@ interface UpdateState {
   downloadEtaSeconds: number;
   /** 当前实际使用的下载源主机名 */
   downloadSourceHost: string;
-  /** 下载阶段：idle / preparing / downloading / verifying / done */
+  /** 下载阶段：idle / preparing / downloading / retrying / verifying / done */
   downloadStage: string;
+  /** 当前阶段的具体说明（如「正在自动续传」「正在拼装校验」） */
+  downloadStatusText: string;
+  /** 当前未被致命错误淘汰的可用下载线路数 */
+  downloadActiveSources: number;
+  /** 已接收字节数与期望总字节数（用于「已下 x / 共 y MB」展示） */
+  downloadReceivedBytes: number;
+  downloadTotalBytes: number;
   /** 最近若干条诊断日志（更新失败时展示，便于用户反馈） */
   diagnostics: string[];
   /** 是否存在可回滚的上一版本安装包 */
@@ -84,6 +97,8 @@ interface UpdateState {
   /** 刷新诊断日志快照（供界面展示） */
   refreshDiagnostics: () => void;
   openReleasePage: () => Promise<void>;
+  /** 浏览器/系统下载器兜底：优先打开国内加速直链，失败再回退 Release 页面 */
+  openBrowserDownload: () => Promise<void>;
   setShowUpdateModal: (show: boolean) => void;
   skipThisVersion: () => Promise<void>;
   /** 打开 / 关闭自动检查，并同步启停常驻自动更新循环 */
@@ -129,6 +144,10 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
   downloadEtaSeconds: 0,
   downloadSourceHost: "",
   downloadStage: "idle",
+  downloadStatusText: "",
+  downloadActiveSources: 0,
+  downloadReceivedBytes: 0,
+  downloadTotalBytes: 0,
   diagnostics: [],
   rollbackAvailable: false,
   deltaInfo: null,
@@ -148,14 +167,16 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
       ]);
       // 自动静默检查复用 5 分钟缓存；用户手动点「检查更新」强制走网络
       const info = await updateService.checkVersion(!silent);
+      // 展示与判定版本统一为核心版本号（如 v2.8.1-N 标签统一显示 2.8.1）
+      const versionLabel = normalizeAppVersion(info.version) || updateService.getCurrentVersion();
       // 版本号相同但构建指纹不同，同样算「有新版本」
-      const updateAvailable = updateService.isUpdateAvailable(info.version, info.buildId);
+      const updateAvailable = updateService.isUpdateAvailable(versionLabel, info.buildId);
       const now = Date.now();
 
       // 用于去重的「本次更新标识」：优先构建指纹，缺失时退回版本号，
       // 保证旧包（无 buildId）也不会每次启动都重复提示。
-      const updateKey = info.buildId || info.version;
-      const skipped = skipVersion === info.version || skipVersion === updateKey;
+      const updateKey = info.buildId || versionLabel;
+      const skipped = skipVersion === versionLabel || skipVersion === updateKey;
       const alreadyNotified = !!notifiedBuildId && notifiedBuildId === updateKey;
 
       // 关键修复：静默检查发现更新时也要弹窗，否则用户永远收不到提示。
@@ -163,7 +184,7 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
       const shouldShow = updateAvailable && !skipped && (!silent || !alreadyNotified);
 
       set({
-        remoteVersion: info.version,
+        remoteVersion: versionLabel,
         remoteBuildId: info.buildId,
         remoteBuiltAt: info.builtAt,
         downloadUrl: info.downloadUrl,
@@ -177,7 +198,7 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
         updateAvailable,
         skipVersion,
         lastCheckTime: now,
-        lastKnownVersion: info.version,
+        lastKnownVersion: versionLabel,
         isLatestVersion: !updateAvailable,
         showUpdateModal: shouldShow,
         diagnostics: formatDiagnostics(getDiagnostics(8)),
@@ -192,7 +213,7 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
         Toast.show({
           type: "success",
           text1: "已是最新版本",
-          text2: `当前版本 v${info.version} 已是最新版本`,
+          text2: `当前版本 v${versionLabel} 已是最新版本`,
           visibilityTime: 2500,
         });
       }
@@ -200,7 +221,7 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
         Toast.show({
           type: "info",
           text1: "发现新版本",
-          text2: `v${info.version} 已跳过，可在更新弹窗中重新选择`,
+          text2: `v${versionLabel} 已跳过，可在更新弹窗中重新选择`,
           visibilityTime: 2500,
         });
       }
@@ -212,12 +233,15 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
        * 而不是一片空白 + 一句「检查失败」。
        */
       const snapshot = await updateService.getCachedVersionInfo().catch(() => null);
+      const snapshotVersion = snapshot?.version
+        ? normalizeAppVersion(snapshot.version)
+        : "";
       set({
         error: message,
         updateAvailable: false,
         isLatestVersion: false,
-        lastKnownVersion: snapshot?.version ?? get().lastKnownVersion,
-        remoteVersion: snapshot?.version ?? get().remoteVersion,
+        lastKnownVersion: snapshotVersion || get().lastKnownVersion,
+        remoteVersion: snapshotVersion || get().remoteVersion,
         releasePageUrl: snapshot?.releasePageUrl ?? get().releasePageUrl,
         diagnostics: formatDiagnostics(getDiagnostics(8)),
       });
@@ -272,6 +296,10 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
         downloadEtaSeconds: 0,
         downloadSourceHost: "",
         downloadStage: "preparing",
+        downloadStatusText: "正在准备下载线路与校验信息…",
+        downloadActiveSources: 0,
+        downloadReceivedBytes: 0,
+        downloadTotalBytes: assetSize,
       });
       lastPercent = 0;
       /**
@@ -291,12 +319,28 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
           // 但用户看到的进度条绝不应该倒着走。
           const next = Math.max(lastPercent, Math.min(100, progress));
           lastPercent = next;
+          const detailStage = detail?.stage;
           set({
             downloadProgress: next,
             downloadSpeedBps: detail?.speedBps ?? 0,
             downloadEtaSeconds: detail?.etaSeconds ?? 0,
-            downloadSourceHost: detail?.sourceHost ?? get().downloadSourceHost,
-            downloadStage: next >= 100 ? "verifying" : "downloading",
+            downloadSourceHost: detail?.sourceHost || get().downloadSourceHost,
+            downloadStage:
+              detailStage && detailStage !== "retrying"
+                ? detailStage
+                : detailStage === "retrying"
+                  ? "retrying"
+                  : next >= 100
+                    ? "verifying"
+                    : "downloading",
+            downloadStatusText: detail?.statusText ?? get().downloadStatusText,
+            downloadActiveSources: detail?.activeSources ?? get().downloadActiveSources,
+            downloadReceivedBytes:
+              detail && detail.receivedBytes > 0
+                ? detail.receivedBytes
+                : get().downloadReceivedBytes,
+            downloadTotalBytes:
+              detail && detail.totalBytes > 0 ? detail.totalBytes : get().downloadTotalBytes,
           });
         },
         UPDATE_CONFIG.getDownloadCandidates(remoteVersion, target),
@@ -318,6 +362,7 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
         cancelled: false,
         deltaInfo: deltaStats,
         downloadStage: "done",
+        downloadStatusText: "安装包下载完成，已通过完整性校验",
         downloadSpeedBps: 0,
         downloadEtaSeconds: 0,
         rollbackAvailable: !!rollbackInfo,
@@ -334,6 +379,7 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
           cancelled: true,
           error: null,
           downloadStage: "idle",
+          downloadStatusText: "已暂停下载，已下载分块已保留",
           downloadSpeedBps: 0,
           downloadEtaSeconds: 0,
           diagnostics: formatDiagnostics(getDiagnostics(8)),
@@ -357,6 +403,7 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
         cancelled: false,
         error: detail ? `${message}（${detail}）` : message,
         downloadStage: "idle",
+        downloadStatusText: "下载未完成：已下载的分块已保留，可直接续传或使用加速直链兜底",
         downloadSpeedBps: 0,
         downloadEtaSeconds: 0,
         rollbackAvailable: !!rollbackInfo,
@@ -383,6 +430,7 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
       cancelled: true,
       error: null,
       downloadStage: "idle",
+      downloadStatusText: "已暂停下载，已下载分块已保留",
       downloadSpeedBps: 0,
       downloadEtaSeconds: 0,
     });
@@ -457,6 +505,21 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
     }
   },
 
+  openBrowserDownload: async () => {
+    const { downloadUrl } = get();
+    const accelerated = getAcceleratedBrowserDownloadUrl(downloadUrl);
+    if (accelerated) {
+      try {
+        await Linking.openURL(accelerated);
+        recordDiagnostic("download", `已通过浏览器打开加速直链：${accelerated.split("/")[2]}`);
+        return;
+      } catch (error) {
+        logger.warn("加速直链打开失败，回退到 Release 页面", error);
+      }
+    }
+    await get().openReleasePage();
+  },
+
   setShowUpdateModal: (show) => set({ showUpdateModal: show }),
 
   skipThisVersion: async () => {
@@ -517,6 +580,10 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
       downloadEtaSeconds: 0,
       downloadSourceHost: "",
       downloadStage: "idle",
+      downloadStatusText: "",
+      downloadActiveSources: 0,
+      downloadReceivedBytes: 0,
+      downloadTotalBytes: 0,
       rollbackAvailable: false,
     }),
 }));
@@ -538,7 +605,7 @@ export const initUpdateStore = async () => {
       lastCheckTime: lastCheckTime ? parseInt(lastCheckTime, 10) : 0,
       skipVersion: skipVersion || null,
       notifiedBuildId: notifiedBuildId || null,
-      lastKnownVersion: snapshot?.version ?? "",
+      lastKnownVersion: snapshot?.version ? normalizeAppVersion(snapshot.version) : "",
       autoCheckEnabled,
       rollbackAvailable: !!rollbackInfo,
       diagnostics: formatDiagnostics(getDiagnostics(8)),

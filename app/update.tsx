@@ -19,7 +19,7 @@ import { useResponsiveLayout } from "@/hooks/useResponsiveLayout";
 import ResponsiveNavigation from "@/components/navigation/ResponsiveNavigation";
 import ResponsiveHeader from "@/components/navigation/ResponsiveHeader";
 import { Colors } from "@/constants/Colors";
-import { TARGET_LABELS } from "@/constants/UpdateConfig";
+import { APP_DISPLAY_VERSION, TARGET_LABELS, normalizeAppVersion } from "@/constants/UpdateConfig";
 import { useUpdateStore } from "@/stores/updateStore";
 
 export default function UpdateScreen() {
@@ -55,10 +55,10 @@ export default function UpdateScreen() {
       <View style={styles.card}>
         <ThemedText style={styles.title}>检查更新</ThemedText>
         <ThemedText style={styles.row}>
-          {`当前版本：v${currentVersion} · 当前设备：${TARGET_LABELS[target]}`}
+          {`当前版本：v${normalizeAppVersion(currentVersion) || APP_DISPLAY_VERSION} · 当前设备：${TARGET_LABELS[target]}`}
         </ThemedText>
         {!!remoteVersion && (
-          <ThemedText style={styles.row}>{`检测结果：v${remoteVersion}${updateAvailable ? "（可更新）" : ""}`}</ThemedText>
+          <ThemedText style={styles.row}>{`检测结果：v${normalizeAppVersion(remoteVersion) || APP_DISPLAY_VERSION}${updateAvailable ? "（可更新）" : ""}`}</ThemedText>
         )}
         {/* 构建号：版本号不变时，用户靠它判断远端确实换了新构建 */}
         {!!currentBuildId && (

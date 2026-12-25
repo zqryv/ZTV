@@ -101,7 +101,14 @@ class MemFS {
   }
 }
 
-type SourceMode = "ok" | "html" | "always-fail" | "fail-second-block" | "ignore-range" | "hang";
+type SourceMode =
+  | "ok"
+  | "html"
+  | "always-fail"
+  | "fail-second-block"
+  | "ignore-range"
+  | "hang"
+  | "hang-once";
 
 interface FakeBlobOptions {
   totalBytes: number;
@@ -149,8 +156,9 @@ function makeFakeBlob(opts: FakeBlobOptions) {
       return Promise.reject(new Error("Connection reset"));
     }
 
-    if (mode === "hang") {
-      // 模拟「连上了但永远不回数据」的慢源/死连接：可被 cancel() 中止
+    if (mode === "hang" || (mode === "hang-once" && !failedOnce.has(url))) {
+      if (mode === "hang-once") failedOnce.add(url);
+      // 模拟「连上了但暂时不回数据」：可被 cancel() 中止；hang-once 仅第一次超时，之后恢复正常
       let rejectFn: (err: Error) => void = () => undefined;
       const pending: any = new Promise((_, reject) => {
         rejectFn = reject;
@@ -799,6 +807,38 @@ describe("分块续传下载", () => {
     expect(fs.files.get(TARGET_PATH)).toEqual(
       Array.from({ length: TEST_TOTAL }, (_, i) => i % 251)
     );
+  });
+
+  it("未证明源首次超时只做本地短避让，不写 90 秒持久冷却、能重探成功完成整包", async () => {
+    const { blob } = makeFakeBlob({
+      totalBytes: TEST_TOTAL,
+      behavior: { "u://slow-start": "hang-once" },
+      fs,
+    });
+    const { downloadAsset } = loadDownloader(blob);
+
+    const startedAt = Date.now();
+    const result = await downloadAsset({
+      urls: ["u://slow-start"],
+      targetUri: TARGET,
+      expectedBytes: TEST_TOTAL,
+      chunkSize: TEST_CHUNK,
+      chunkTimeoutMs: 100,
+      concurrency: 2,
+    });
+    const { getSourceHealthSnapshot } = require("@/services/updateSources");
+
+    // 首探超时后该源没有被持久冷却 90 秒，短暂本地避让后即被重新尝试并成功
+    expect(result.bytes).toBe(TEST_TOTAL);
+    expect(result.usedUrl).toBe("u://slow-start");
+    expect(getSourceHealthSnapshot()["slow-start"]?.cooldownUntil ?? 0).toBe(0);
+    expect(Date.now() - startedAt).toBeLessThan(8000);
+  });
+
+  it("默认分块与并发配置适配国内 15~35KB/s 单连接镜像", () => {
+    const mod = loadDownloader({});
+    expect(mod.CHUNK_SIZE).toBe(128 * 1024);
+    expect(mod.DOWNLOAD_CONCURRENCY).toBeGreaterThanOrEqual(8);
   });
 
   it("SHA-256 校验通过后才原子落盘", async () => {

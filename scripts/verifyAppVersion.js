@@ -46,12 +46,16 @@ const updateFiles = [
   "services/updateService.ts",
   "services/updateChannels.ts",
   "services/updateDownloader.ts",
+  "stores/updateStore.ts",
+  "components/UpdateModal.tsx",
+  "components/settings/UpdateSection.tsx",
+  "app/update.tsx",
 ];
 for (const rel of updateFiles) {
   const text = read(rel);
   // 匹配语义化版本字面量 x.y.z（忽略第三方组件版本不存在于这些文件）
   const versions = Array.from(new Set(text.match(/\b\d+\.\d+\.\d+\b/g) || []));
-  check(`更新逻辑 ${rel} 中出现的版本号仅为 2.8.1`,
+  check(`更新逻辑与界面 ${rel} 中出现的版本号仅为 2.8.1`,
     versions.every((v) => v === EXPECTED),
     versions.join(", ") || "无字面量");
 }

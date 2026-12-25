@@ -7,7 +7,7 @@ import React from "react";
 import { Modal, View, StyleSheet, Platform, ScrollView } from "react-native";
 import { useUpdateStore } from "../stores/updateStore";
 import { Colors } from "../constants/Colors";
-import { TARGET_LABELS } from "../constants/UpdateConfig";
+import { APP_DISPLAY_VERSION, TARGET_LABELS, normalizeAppVersion } from "../constants/UpdateConfig";
 import { formatDeltaBytes } from "../services/updateDelta";
 import { formatEta, formatSpeed } from "../services/updateDiagnostics";
 import { FocusablePressable } from "./FocusablePressable";
@@ -24,12 +24,17 @@ export function UpdateModal() {
     downloadEtaSeconds,
     downloadSourceHost,
     downloadStage,
+    downloadStatusText,
+    downloadActiveSources,
+    downloadReceivedBytes,
+    downloadTotalBytes,
     error,
     setShowUpdateModal,
     startDownload,
     installUpdate,
     rollbackUpdate,
     openReleasePage,
+    openBrowserDownload,
     skipThisVersion,
     cancelDownload,
     inAppInstall,
@@ -79,26 +84,44 @@ export function UpdateModal() {
     if (downloading) return `下载中 ${downloadProgress}%`;
     if (downloadedPath) return "立即安装";
     if (cancelled) return `继续下载${downloadProgress > 0 ? `（${downloadProgress}%）` : ""}`;
-    if (hasPartialOrError) return "重试下载";
+    if (hasPartialOrError) {
+      return downloadProgress > 0 ? `继续下载（${downloadProgress}%）` : "重试下载";
+    }
     return "立即更新";
   };
 
-  /** 安装包体积，用于在弹窗里给出「还要下多少」的预期 */
-  const sizeText = assetSize > 0 ? `${(assetSize / 1048576).toFixed(1)} MB` : "";
+  // 版本号展示强制归一为核心版本号（任何情况下界面只显示 2.8.1）
+  const shownCurrentVersion = normalizeAppVersion(currentVersion) || APP_DISPLAY_VERSION;
+  const shownRemoteVersion = normalizeAppVersion(remoteVersion) || APP_DISPLAY_VERSION;
 
-  /** 下载阶段文案（v3：区分选源 / 下载 / 校验，避免用户误以为卡住） */
+  /** 安装包体积与已下载体积，用于给出「已下多少 / 总共多少」的明确预期 */
+  const effectiveTotal = downloadTotalBytes > 0 ? downloadTotalBytes : assetSize;
+  const sizeText = effectiveTotal > 0 ? `${(effectiveTotal / 1048576).toFixed(1)} MB` : "";
+  const receivedText =
+    downloadReceivedBytes > 0 ? `${(downloadReceivedBytes / 1048576).toFixed(1)} MB` : "";
+
+  /** 下载阶段文案：区分准备线路 / 并行下载 / 自动重试换线 / 拼装校验 */
   const stageText =
     downloadStage === "preparing"
-      ? "正在选择下载线路…"
-      : downloadStage === "verifying"
-        ? "下载完成，正在校验安装包…"
-        : "正在多源并行下载";
+      ? downloadStatusText || "正在选择下载线路…"
+      : downloadStage === "retrying"
+        ? downloadStatusText || "网络波动，正在自动换线续传…"
+        : downloadStage === "verifying"
+          ? downloadStatusText || "下载完成，正在校验安装包…"
+          : downloadStatusText || "正在多源并行下载";
 
-  /** 速度 / 剩余时间 / 当前源，拼成一行状态信息 */
+  /** 速度 / 剩余时间 / 当前源 / 可用线路数，拼成状态信息 */
   const speedParts: string[] = [];
-  if (downloading && downloadSpeedBps > 0) speedParts.push(formatSpeed(downloadSpeedBps));
-  if (downloading && downloadEtaSeconds > 0) speedParts.push(`剩余约 ${formatEta(downloadEtaSeconds)}`);
-  if (downloading && downloadSourceHost) speedParts.push(`源 ${downloadSourceHost}`);
+  if (downloading && downloadStage !== "verifying" && downloadSpeedBps > 0) {
+    speedParts.push(`速度 ${formatSpeed(downloadSpeedBps)}`);
+  }
+  if (downloading && downloadStage !== "verifying" && downloadEtaSeconds > 0) {
+    speedParts.push(`剩余约 ${formatEta(downloadEtaSeconds)}`);
+  }
+  if (downloading && downloadSourceHost) speedParts.push(`当前源 ${downloadSourceHost}`);
+  if (downloading && downloadStage !== "verifying" && downloadActiveSources > 0) {
+    speedParts.push(`候选线路 ${downloadActiveSources} 条`);
+  }
   const speedText = speedParts.join(" · ");
 
   return (
@@ -108,13 +131,13 @@ export function UpdateModal() {
           <ThemedText style={styles.title}>发现新版本</ThemedText>
 
           <View style={styles.versionInfo}>
-            <ThemedText style={styles.versionText}>当前版本: v{currentVersion}</ThemedText>
+            <ThemedText style={styles.versionText}>当前版本: v{shownCurrentVersion}</ThemedText>
             <ThemedText style={styles.arrow}>→</ThemedText>
-            <ThemedText style={[styles.versionText, styles.newVersion]}>新版本: v{remoteVersion}</ThemedText>
+            <ThemedText style={[styles.versionText, styles.newVersion]}>新版本: v{shownRemoteVersion}</ThemedText>
           </View>
 
           {/* 版本号一致但构建指纹不同（代码/数据已更新）时，明确告知用户原因 */}
-          {remoteBuildId && remoteBuildId !== currentBuildId && remoteVersion === currentVersion && (
+          {remoteBuildId && remoteBuildId !== currentBuildId && shownRemoteVersion === shownCurrentVersion && (
             <ThemedText style={styles.targetText}>
               版本号未变，但内容已更新（构建 {remoteBuildId.slice(0, 8)}）
             </ThemedText>
@@ -126,7 +149,7 @@ export function UpdateModal() {
           </ThemedText>
 
           {/* v2.8.1：版本号一致时说明将走增量更新，只下载变化的分块 */}
-          {inAppInstall && remoteVersion === currentVersion && !downloadedPath && (
+          {inAppInstall && shownRemoteVersion === shownCurrentVersion && !downloadedPath && (
             <ThemedText style={styles.deltaText}>
               版本号一致：优先增量更新，只下载并替换发生变化的分块（首次建立本地基包时为整包下载，之后自动复用未变分块）。
             </ThemedText>
@@ -153,7 +176,11 @@ export function UpdateModal() {
               </View>
               <ThemedText style={styles.progressText}>
                 {downloadProgress}%
-                {sizeText ? ` · 共 ${sizeText}` : ""}
+                {sizeText
+                  ? receivedText
+                    ? ` · 已下 ${receivedText} / 共 ${sizeText}`
+                    : ` · 共 ${sizeText}`
+                  : ""}
               </ThemedText>
               {!!speedText && <ThemedText style={styles.speedText}>{speedText}</ThemedText>}
               {/*
@@ -187,10 +214,16 @@ export function UpdateModal() {
             </View>
           )}
 
-          {/* 失败时给出明确的下一步，而不是只显示红字 */}
+          {/* 失败时给出明确的下一步与已执行过的自动回退措施 */}
           {!!error && inAppInstall && !downloading && (
             <ThemedText style={styles.hintText}>
-              已自动尝试自有 Pages 源、GitHub 直连与国内加速镜像，并按实测速度多源并行下载：失败分块自动换源、网络瞬断自动重试一次、换源与重试都不清空已下载分块，安装包通过 SHA-256 校验后才会安装。可点「重试下载」继续；若仍失败，请用下方「浏览器下载」。
+              已自动回退与保护：已切换自有 Pages、官方接口与国内加速镜像多源下载，网络波动自动续传 2 轮；已下载分块不会清空，旧安装包不会被覆盖，安装前必须通过 SHA-256 校验。可点「继续/重试下载」接着下，或点「加速直链下载」交给浏览器直接下载。
+            </ThemedText>
+          )}
+
+          {rollbackAvailable && !downloading && (
+            <ThemedText style={styles.hintText}>
+              已保留更新前的可用安装包，如安装异常可点击下方「回滚到上一版本」（版本号不变，覆盖安装即可）。
             </ThemedText>
           )}
 
@@ -237,18 +270,28 @@ export function UpdateModal() {
             )}
 
             {!downloading && inAppInstall && (
-              <FocusablePressable
-                onPress={() => void openReleasePage()}
-                accessibilityLabel="浏览器下载"
-                style={styles.button}
-                focusStyle={styles.buttonFocused}
-              >
-                <ThemedText style={styles.buttonText}>浏览器下载</ThemedText>
-              </FocusablePressable>
+              <>
+                <FocusablePressable
+                  onPress={() => void openBrowserDownload()}
+                  accessibilityLabel="加速直链下载"
+                  style={styles.button}
+                  focusStyle={styles.buttonFocused}
+                >
+                  <ThemedText style={styles.buttonText}>加速直链下载</ThemedText>
+                </FocusablePressable>
+                <FocusablePressable
+                  onPress={() => void openReleasePage()}
+                  accessibilityLabel="浏览器打开发布页"
+                  style={styles.button}
+                  focusStyle={styles.buttonFocused}
+                >
+                  <ThemedText style={styles.buttonText}>打开发布页</ThemedText>
+                </FocusablePressable>
+              </>
             )}
 
             {/* 新包安装失败且保留了上一版本时，提供一键回滚 */}
-            {!downloading && !!error && rollbackAvailable && (
+            {!downloading && ( !!error || !!downloadedPath ) && rollbackAvailable && (
               <FocusablePressable
                 onPress={() => void rollbackUpdate()}
                 accessibilityLabel="回滚到上一版本"

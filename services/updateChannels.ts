@@ -71,10 +71,7 @@ export const DOMESTIC_BASES = [
   `https://ghproxy.cc/${GH_RAW}`,
   `https://gh-proxy.net/${GH_RAW}`,
   `https://github.moeyy.xyz/${GH_RAW}`,
-  `https://gh.llkk.cc/${GH_RAW}`,
-  `https://ghproxy.cn/${GH_RAW}`,
   `https://hub.gitmirror.com/${GH_RAW}`,
-  `https://gitproxy.click/${GH_RAW}`,
 ];
 
 /** GitHub 直连：海外 / 企业网络最优，国内常被阻断，放末位兜底 */
@@ -94,11 +91,9 @@ export const DOWNLOAD_MIRROR_PREFIXES = [
   "https://ghfast.top/",
   "https://ghproxy.cc/",
   "https://gh-proxy.net/",
+  "https://ghproxy.monkeyray.net/",
   "https://github.moeyy.xyz/",
-  "https://gh.llkk.cc/",
-  "https://ghproxy.cn/",
   "https://hub.gitmirror.com/",
-  "https://gitproxy.click/",
   "",
 ];
 

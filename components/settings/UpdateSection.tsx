@@ -2,7 +2,7 @@
  * 设置页 · 应用更新面板（v2.8.1 重做）。
  *
  * ── 为什么要重做 ──────────────────────────────────────────────────────────
- * 更新链路（版本竞速、构建指纹、分块续传下载）本身在 v2.7/v2.8 已经做完了，
+ * 更新链路（版本竞速、构建指纹、分块续传下载）在更新引擎中已经具备，
  * 但**用户看不到入口**：这个面板从来没有被挂进 `app/settings.tsx`，
  * 而且「自动检查更新」是一条写死的常量 `UPDATE_CONFIG.AUTO_CHECK = true`，
  * 既没有状态行也没有开关。结果就是「功能有实现、体验上等于没有」。
@@ -26,7 +26,7 @@ import { View, StyleSheet, ActivityIndicator } from "react-native";
 import { ThemedText } from "../ThemedText";
 import { FocusablePressable } from "../FocusablePressable";
 import { useUpdateStore } from "@/stores/updateStore";
-import { TARGET_LABELS, UPDATE_CONFIG } from "@/constants/UpdateConfig";
+import { APP_DISPLAY_VERSION, TARGET_LABELS, UPDATE_CONFIG, normalizeAppVersion } from "@/constants/UpdateConfig";
 import { Colors } from "@/constants/Colors";
 import { useCompactLayout, CompactMetrics } from "@/utils/DesignTokens";
 import { useResponsiveLayout } from "@/hooks/useResponsiveLayout";
@@ -48,6 +48,10 @@ export function UpdateSection() {
     downloadEtaSeconds,
     downloadSourceHost,
     downloadStage,
+    downloadStatusText,
+    downloadActiveSources,
+    downloadReceivedBytes,
+    downloadTotalBytes,
     diagnostics,
     checkForUpdate,
     startDownload,
@@ -72,12 +76,16 @@ export function UpdateSection() {
     [metrics, responsive.deviceType],
   );
 
+  const shownCurrentVersion = normalizeAppVersion(currentVersion) || APP_DISPLAY_VERSION;
+  const shownRemoteVersion =
+    normalizeAppVersion(remoteVersion || lastKnownVersion) || shownCurrentVersion;
+
   const statusText = describeCheckResult({
     checking,
     error,
     updateAvailable,
     isLatestVersion,
-    remoteVersion: remoteVersion || lastKnownVersion,
+    remoteVersion: shownRemoteVersion,
   });
 
   const toggleAutoCheck = () => {
@@ -90,7 +98,7 @@ export function UpdateSection() {
         <ThemedText style={dyn.sectionTitle}>应用更新</ThemedText>
         <View style={[dyn.badge, updateAvailable ? dyn.badgeNew : dyn.badgeOk]}>
           <ThemedText style={[dyn.badgeText, updateAvailable ? dyn.badgeTextNew : dyn.badgeTextOk]}>
-            {updateAvailable ? `可更新 v${remoteVersion}` : `v${currentVersion}`}
+            {updateAvailable ? `可更新 v${shownRemoteVersion}` : `v${shownCurrentVersion}`}
           </ThemedText>
         </View>
       </View>
@@ -119,7 +127,7 @@ export function UpdateSection() {
 
       {/* ── 版本 / 构建信息 ───────────────────────────────────────────── */}
       <View style={dyn.infoBox}>
-        <Row metrics={metrics} label="当前版本" value={`v${currentVersion}`} />
+        <Row metrics={metrics} label="当前版本" value={`v${shownCurrentVersion}`} />
         <Row metrics={metrics} label="本机构建" value={currentBuildId || "旧版本安装包，无指纹"} muted={!currentBuildId} />
         <Row metrics={metrics} label="当前设备" value={TARGET_LABELS[target]} />
 
@@ -129,7 +137,7 @@ export function UpdateSection() {
             <Row
               metrics={metrics}
               label="最新版本"
-              value={`v${remoteVersion}`}
+              value={`v${shownRemoteVersion}`}
               highlight
             />
             {!!remoteBuildId && (
@@ -166,24 +174,35 @@ export function UpdateSection() {
       {downloading && (
         <View style={dyn.progressBox}>
           <View style={dyn.progressHead}>
-            <ThemedText style={dyn.progressLabel}>
-              {downloadStage === "preparing"
-                ? "正在选择下载线路…"
-                : downloadStage === "verifying"
-                  ? "正在校验安装包…"
-                  : "正在多源并行下载安装包"}
+            <ThemedText style={dyn.progressLabel} numberOfLines={2}>
+              {downloadStatusText ||
+                (downloadStage === "preparing"
+                  ? "正在选择下载线路…"
+                  : downloadStage === "retrying"
+                    ? "网络波动，正在自动换线续传…"
+                    : downloadStage === "verifying"
+                      ? "正在校验安装包…"
+                      : "正在多源并行下载安装包")}
             </ThemedText>
             <ThemedText style={dyn.progressValue}>{`${downloadProgress}%`}</ThemedText>
           </View>
           <View style={dyn.progressTrack}>
             <View style={[dyn.progressFill, { width: `${Math.max(2, downloadProgress)}%` }]} />
           </View>
-          {(downloadSpeedBps > 0 || downloadEtaSeconds > 0 || !!downloadSourceHost) && (
+          {(downloadSpeedBps > 0 || downloadEtaSeconds > 0 || !!downloadSourceHost || downloadTotalBytes > 0) && (
             <ThemedText style={dyn.progressMeta}>
               {[
-                downloadSpeedBps > 0 ? formatSpeed(downloadSpeedBps) : "",
-                downloadEtaSeconds > 0 ? `剩余约 ${formatEta(downloadEtaSeconds)}` : "",
+                downloadTotalBytes > 0
+                  ? `${(Math.max(0, downloadReceivedBytes) / 1048576).toFixed(1)}/${(downloadTotalBytes / 1048576).toFixed(1)} MB`
+                  : "",
+                downloadStage !== "verifying" && downloadSpeedBps > 0 ? formatSpeed(downloadSpeedBps) : "",
+                downloadStage !== "verifying" && downloadEtaSeconds > 0
+                  ? `剩余约 ${formatEta(downloadEtaSeconds)}`
+                  : "",
                 downloadSourceHost ? `源 ${downloadSourceHost}` : "",
+                downloadStage !== "verifying" && downloadActiveSources > 0
+                  ? `线路 ${downloadActiveSources} 条`
+                  : "",
               ]
                 .filter(Boolean)
                 .join(" · ")}

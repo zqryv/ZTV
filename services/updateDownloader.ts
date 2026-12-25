@@ -63,12 +63,14 @@ import { recordDiagnostic } from "@/services/updateDiagnostics";
 const logger = Logger.withTag("UpdateDownloader");
 
 /**
- * 分块大小 256KB（v3 从 512KB 减半）。
+ * 分块大小 128KB（本轮由 256KB 下调）。
  *
- * 多源并发调度下，分块越小：调度粒度越细、慢源超时的尾部损失越小、
- * 失败重传代价越低；70MB 约 280 次请求，相对传输量可忽略。
+ * 实测国内可用镜像单连接吞吐普遍只有 15~35KB/s：256KB 首块需要 >43KB/s
+ * 才能在旧的 6 秒未证明源超时内完成，导致大量真实可用的慢镜像首块必超时。
+ * 下调到 128KB 后，10KB/s 以上的源都能在默认超时内完成首块并成为「已证明源」，
+ * 再由 8 路并发与多源聚合把单连接限速的带宽叠加起来。
  */
-export const CHUNK_SIZE = 256 * 1024;
+export const CHUNK_SIZE = 128 * 1024;
 
 /** 单块超时的下限（毫秒）；真正生效的超时按块大小与实测速度动态推算 */
 export const CHUNK_TIMEOUT_MS = 12000;
@@ -76,16 +78,25 @@ export const CHUNK_TIMEOUT_MS = 12000;
 /** 单块超时上限（毫秒）：再慢也不会让用户等超过这个时间 */
 const CHUNK_TIMEOUT_MAX_MS = 45000;
 
+/** 未证明源首块探测的超时上限（毫秒）：取代旧的 6s 硬截断，避免误杀 15~35KB/s 镜像 */
+const UNPROVEN_TIMEOUT_CAP_MS = 15000;
+
+/** 未证明源首次超时的本地短避让（毫秒），不写入跨会话持久冷却 */
+const UNPROVEN_LOCAL_COOLDOWN_MS = 3000;
+
+/** 全部非致命源都在短冷却时，池内最多原地等待这么久（毫秒） */
+const ALL_COOLING_WAIT_CAP_MS = 6000;
+
 /** 低于该速度的源不再值得等待，超时按此速度估算，尽快换源 */
-const MIN_EFFECTIVE_SPEED_BPS = 48 * 1024;
+const MIN_EFFECTIVE_SPEED_BPS = 32 * 1024;
 
 /**
- * 并发下载的分块数（v3 从 4 提到 6）。
+ * 并发下载的分块数（本轮从 6 提到 8）。
  *
- * 配合「单源在途上限」，6 路 worker 会分散到 3~6 个可用镜像上，
- * 在单连接限速的镜像上也能把多个镜像的带宽叠加起来。
+ * 配合「单源在途上限」，8 路 worker 会分散到多个可用镜像上，
+ * 在单连接限速（20~30KB/s）的国内网络下叠加多镜像、多连接的带宽。
  */
-export const DOWNLOAD_CONCURRENCY = 6;
+export const DOWNLOAD_CONCURRENCY = 8;
 
 /** 整包最大合法体积：超过它基本可以判定下的是错误内容 */
 export const MAX_ASSET_BYTES = 2 * 1024 * 1024 * 1024;
@@ -125,6 +136,12 @@ export interface DownloadProgressDetail {
   speedBps?: number;
   /** 预计剩余秒数（未知为 0） */
   etaSeconds?: number;
+  /** 细分阶段：线路准备 / 下载中 / 自动重试切换中 / 拼装校验中 */
+  stage?: "preparing" | "downloading" | "retrying" | "verifying";
+  /** 面向用户的一行状态补充说明（如「正在自动换线，已下分块保留」） */
+  statusText?: string;
+  /** 当前未被致命错误淘汰的候选线路数（供界面展示可用线路规模） */
+  activeSources?: number;
 }
 
 export interface DownloadOptions {
@@ -392,6 +409,7 @@ interface SourcePool {
   isAborted(): boolean;
   abort(): void;
   activeCount(): number;
+  getAvailableCount(): number;
 }
 
 interface SourcePoolOptions {
@@ -400,6 +418,8 @@ interface SourcePoolOptions {
   signal?: { aborted: boolean };
   concurrency: number;
   timeoutFor: (bytes: number, speedBps: number) => number;
+  /** 未证明源首次超时的本地短避让毫秒数（默认 3s；测试用短超时自动缩短） */
+  unprovenLocalCooldownMs?: number;
 }
 
 /**
@@ -411,6 +431,10 @@ interface SourcePoolOptions {
  */
 function createSourcePool(options: SourcePoolOptions): SourcePool {
   const { blob, signal, concurrency, timeoutFor } = options;
+  const unprovenLocalCooldownMs = Math.max(
+    50,
+    options.unprovenLocalCooldownMs ?? UNPROVEN_LOCAL_COOLDOWN_MS,
+  );
   const now = Date.now();
   const health = getSourceHealthSnapshot();
 
@@ -497,7 +521,21 @@ function createSourcePool(options: SourcePoolOptions): SourcePool {
       }
       const alive = sources.filter((s) => !s.dead && s.cooldownUntil === 0);
       if (alive.length === 0) {
-        if (inFlightTotal() === 0) return null;
+        const nonDead = sources.filter((s) => !s.dead);
+        if (nonDead.length === 0) {
+          // 全部为致命错误（403/404/HTML/忽略 Range）：无恢复价值，立即退出
+          if (inFlightTotal() === 0) return null;
+          await waitForSlot();
+          continue;
+        }
+        const earliest = Math.min(...nonDead.map((s) => Math.max(t, s.cooldownUntil)));
+        const waitMs = Math.max(0, earliest - t);
+        if (inFlightTotal() === 0) {
+          if (waitMs > ALL_COOLING_WAIT_CAP_MS) return null;
+          // 非致命源只是短暂冷却（如首探超时）：原地等到冷却结束再试，不直接判死整轮下载
+          await delay(Math.min(ALL_COOLING_WAIT_CAP_MS, Math.max(50, waitMs + 20)));
+          continue;
+        }
         await waitForSlot();
         continue;
       }
@@ -507,11 +545,11 @@ function createSourcePool(options: SourcePoolOptions): SourcePool {
       const unprovenInFlight = unproven.reduce((sum, s) => sum + s.inFlight, 0);
 
       if (proven.length > 0) {
-        // 已证明源之间按健康分分配：单源上限至少 2 路，可用源不足 3 个时放宽
+        // 已证明源之间按健康分分配：单源上限至少 3 路，可用源不足 3 个时放宽
         const cap =
           proven.length <= 1
             ? concurrency
-            : Math.max(2, Math.ceil(concurrency / Math.min(proven.length, 3)));
+            : Math.max(3, Math.ceil(concurrency / Math.min(proven.length, 3)));
         const eligible = proven.filter((s) => s.inFlight < cap);
 
         // 留 1 路空闲槽给待探测源做小流量探测，成功后可参与多源带宽聚合；
@@ -572,8 +610,8 @@ function createSourcePool(options: SourcePoolOptions): SourcePool {
     label: string
   ): Promise<void> => {
     const baseTimeout = timeoutFor(expectedLen, src.speedBps);
-    // 未证明源用更短超时：坏镜像 6 秒内判死，不拖住整轮下载
-    const timeout = src.proven ? baseTimeout : Math.min(baseTimeout, 6000);
+    // 未证明源超时上限 15s（同时受 baseTimeout 约束）：128KB 块至少给到 ~10KB/s 的完成窗口
+    const timeout = src.proven ? baseTimeout : Math.min(baseTimeout, UNPROVEN_TIMEOUT_CAP_MS);
     const req = blob.config({ timeout }).fetch("GET", src.url, { Range: `bytes=${start}-${end}`, Accept: "application/octet-stream" });
     activeRequests.add(req);
 
@@ -649,20 +687,35 @@ function createSourcePool(options: SourcePoolOptions): SourcePool {
     const fatal = !!(err as any)?.sourceFatal || /HTTP (401|403|404|410|416)/.test(msg);
     const timeout = !fatal && isTimeoutError(err);
     const kind: "fatal" | "timeout" | "transient" = fatal ? "fatal" : timeout ? "timeout" : "transient";
-    noteSourceFailure(src.url, kind, msg);
-    const h = getSourceHealthSnapshot()[src.host];
-    if (h) {
-      src.speedBps = h.speedBps;
-      src.failStreak = h.failStreak;
-      src.cooldownUntil = h.cooldownUntil;
+    const isFirstUnprovenTimeout = kind === "timeout" && !src.proven && src.failStreak === 0;
+    if (isFirstUnprovenTimeout) {
+      /**
+       * 关键修复：未证明源首探超时不再写入持久化的 90 秒冷却。
+       * 旧逻辑首探超时一次就持久冷却 90 秒，6~8 个 worker 几分钟内就会把
+       * 所有国内镜像（尤其单连接 15~35KB/s 的慢镜像）全部打进冷却黑名单，
+       * 随后池内「全部冷却且无在途」立即返回 null 中止整轮下载。
+       * 现在只给本地短避让（默认 3 秒）并按轻量瞬断记一次，稍后可自动重探。
+       */
+      noteSourceFailure(src.url, "transient", msg);
+      src.failStreak = Math.min(src.failStreak + 1, 3);
+      src.cooldownUntil = Date.now() + unprovenLocalCooldownMs;
+      src.speedBps = Math.round(Math.max(src.speedBps, 24 * 1024) * 0.8);
     } else {
-      const next = nextHealthOnFailure(
-        { speedBps: src.speedBps, failStreak: src.failStreak, cooldownUntil: src.cooldownUntil, lastOkAt: 0 },
-        { kind, message: msg }
-      );
-      src.speedBps = next.speedBps;
-      src.failStreak = next.failStreak;
-      src.cooldownUntil = next.cooldownUntil;
+      noteSourceFailure(src.url, kind, msg);
+      const h = getSourceHealthSnapshot()[src.host];
+      if (h) {
+        src.speedBps = h.speedBps;
+        src.failStreak = h.failStreak;
+        src.cooldownUntil = h.cooldownUntil;
+      } else {
+        const next = nextHealthOnFailure(
+          { speedBps: src.speedBps, failStreak: src.failStreak, cooldownUntil: src.cooldownUntil, lastOkAt: 0 },
+          { kind, message: msg }
+        );
+        src.speedBps = next.speedBps;
+        src.failStreak = next.failStreak;
+        src.cooldownUntil = next.cooldownUntil;
+      }
     }
     if (kind === "fatal") {
       src.dead = true;
@@ -671,7 +724,13 @@ function createSourcePool(options: SourcePoolOptions): SourcePool {
     if (!failureByUrl.has(src.url)) {
       failureByUrl.set(src.url, classifyUpdateFailure(err, "download"));
     }
-    const reason = fatal ? "已停用该源" : timeout ? "超时，冷却该源" : "暂时失败";
+    const reason = fatal
+      ? "已停用该源"
+      : isFirstUnprovenTimeout
+        ? "首探超时，短暂避让后重试"
+        : timeout
+          ? "超时，冷却该源"
+          : "暂时失败";
     logger.warn(`[Download] 源 ${src.host} ${label} 失败（${reason}）：${msg}`);
     recordDiagnostic("source", `${src.host} ${label} 失败（${reason}）：${msg.slice(0, 80)}`, "warn");
     return kind;
@@ -759,6 +818,7 @@ function createSourcePool(options: SourcePoolOptions): SourcePool {
       wakeAll();
     },
     activeCount: () => inFlightTotal(),
+    getAvailableCount: () => sources.filter((s) => !s.dead).length,
   };
 }
 
@@ -870,7 +930,14 @@ async function downloadWithRange(
   let doneBytes = done;
   const startedAt = Date.now();
 
-  const emitProgress = (host: string, percentCap = 99): void => {
+  let currentHost = hostOf(urls[0] ?? "");
+  const emitProgress = (
+    host: string,
+    percentCap = 99,
+    stage: "downloading" | "verifying" = "downloading",
+    statusText?: string,
+  ): void => {
+    if (host) currentHost = host;
     const elapsed = Math.max(0.2, (Date.now() - startedAt) / 1000);
     const speedBps = Math.max(0, Math.round((doneBytes - initialDone) / elapsed));
     const remaining = Math.max(0, total - doneBytes);
@@ -878,17 +945,39 @@ async function downloadWithRange(
       percent: percentCap === 100 ? 100 : Math.min(99, Math.floor((doneBytes / total) * 100)),
       receivedBytes: doneBytes,
       totalBytes: total,
-      sourceHost: host || hostOf(urls[0] ?? ""),
-      speedBps,
-      etaSeconds: speedBps > 0 ? remaining / speedBps : 0,
+      sourceHost: currentHost,
+      speedBps: stage === "downloading" ? speedBps : 0,
+      etaSeconds: stage === "downloading" && speedBps > 0 ? remaining / speedBps : 0,
+      stage,
+      statusText,
+      activeSources: poolRef?.getAvailableCount(),
     });
   };
 
-  emitProgress(hostOf(urls[0] ?? ""));
+  let poolRef: SourcePool | null = null;
+  emitProgress(currentHost);
 
-  const pool = createSourcePool({ blob, urls, signal, concurrency, timeoutFor });
+  const pool = createSourcePool({
+    blob,
+    urls,
+    signal,
+    concurrency,
+    timeoutFor,
+    unprovenLocalCooldownMs:
+      options.chunkTimeoutMs && options.chunkTimeoutMs > 0
+        ? Math.min(2000, Math.max(80, options.chunkTimeoutMs * 2))
+        : undefined,
+  });
+  poolRef = pool;
   let nextChunkIndex = 0;
   let firstError: unknown = null;
+
+  // 心跳进度：即使某一块正在慢源上等待完成，界面上的速度/线路数也每 2 秒刷新一次
+  const heartbeat = setInterval(() => {
+    if (pool.isAborted() || signal?.aborted || firstError) return;
+    emitProgress(currentHost);
+  }, 2000);
+  (heartbeat as any)?.unref?.();
 
   const downloadChunk = async (index: number): Promise<void> => {
     const start = index * CHUNK;
@@ -923,7 +1012,11 @@ async function downloadWithRange(
     }
   };
 
-  await Promise.all(Array.from({ length: Math.max(1, Math.min(concurrency, chunkCount)) }, () => worker()));
+  try {
+    await Promise.all(Array.from({ length: Math.max(1, Math.min(concurrency, chunkCount)) }, () => worker()));
+  } finally {
+    clearInterval(heartbeat);
+  }
 
   if (signal?.aborted) throw new Error("已取消");
   if (firstError) {
@@ -943,6 +1036,17 @@ async function downloadWithRange(
   }
 
   recordDiagnostic("verify", `分块下载完成，开始拼装并校验（${chunkCount} 块 / ${total} 字节）`);
+  onProgress?.({
+    percent: 99,
+    receivedBytes: total,
+    totalBytes: total,
+    sourceHost: currentHost,
+    speedBps: 0,
+    etaSeconds: 0,
+    stage: "verifying",
+    statusText: "分块已全部下载，正在拼装并校验安装包完整性…",
+    activeSources: pool.getAvailableCount(),
+  });
   const finalSize = await assembleAndVerify(blob, {
     parts: chunks.map((name: string) => `${chunkDir}/${name}`),
     targetPath,
@@ -960,6 +1064,7 @@ async function downloadWithRange(
     receivedBytes: finalSize,
     totalBytes: finalSize,
     sourceHost: hostOf(usedUrl),
+    stage: "verifying",
   });
   logger.info(`[Download] 完成 ${finalSize} 字节，来源 ${hostOf(usedUrl)}`);
   recordDiagnostic("download", `整包下载完成 ${finalSize} 字节，来源 ${hostOf(usedUrl)}`);
@@ -989,22 +1094,53 @@ async function downloadWholeFromSources(
     try {
       logger.info(`[Download] ${hostOf(url)} 改为整包下载`);
       recordDiagnostic("download", `${hostOf(url)} 不支持分块，尝试整包下载`);
-      const req = blob.config({ timeout: 10 * 60 * 1000 }).fetch("GET", url, { Accept: "application/octet-stream" });
+      const req = blob.config({ timeout: 2 * 60 * 60 * 1000 }).fetch("GET", url, { Accept: "application/octet-stream" });
+      let lastReceived = 0;
+      let lastProgressAt = Date.now();
+      const wholeStartedAt = Date.now();
       if (typeof req?.progress === "function") {
         req.progress((received: any, totalBytes: any) => {
           const receivedNum = Number(received) || 0;
           const totalNum = Number(totalBytes) || total || 0;
+          if (receivedNum > lastReceived) {
+            lastReceived = receivedNum;
+            lastProgressAt = Date.now();
+          }
           if (totalNum > 0) {
+            const elapsed = Math.max(0.2, (Date.now() - wholeStartedAt) / 1000);
+            const speedBps = Math.round(receivedNum / elapsed);
             onProgress?.({
               percent: Math.min(99, Math.floor((receivedNum / totalNum) * 100)),
               receivedBytes: receivedNum,
               totalBytes: totalNum,
               sourceHost: hostOf(url),
+              speedBps,
+              etaSeconds: speedBps > 0 ? Math.max(0, totalNum - receivedNum) / speedBps : 0,
+              stage: "downloading",
+              statusText: "分块不可用，已自动切换整包直连下载",
             });
           }
         });
       }
-      const res = await req;
+      // 停滞看门狗：只在没有字节增长的 30 秒窗口判死，慢速但持续在动的线路不会被误杀
+      let stallTimer: ReturnType<typeof setInterval> | null = null;
+      const stallGuard = new Promise<never>((_, reject) => {
+        stallTimer = setInterval(() => {
+          if (Date.now() - lastProgressAt > 30 * 1000) {
+            try { req?.cancel?.(); } catch { /* ignore */ }
+            const err = new Error("整包下载停滞超过 30 秒无数据，自动切换线路");
+            (err as any).timedOut = true;
+            reject(err);
+          }
+        }, 1000);
+        (stallTimer as any)?.unref?.();
+      });
+      let res: any;
+      try {
+        res = await Promise.race([req, stallGuard]);
+      } finally {
+        if (stallTimer) clearInterval(stallTimer);
+      }
       const info: any = res.info();
       const status = Number(info?.status ?? 0);
       if (status < 200 || status >= 300) {
@@ -1030,7 +1166,7 @@ async function downloadWholeFromSources(
       }
       await verifyFileSha256(blob, assemblingPath, expectedSha256);
       await replaceFileAtomically(blob, assemblingPath, targetPath);
-      onProgress?.({ percent: 100, receivedBytes: size, totalBytes: size, sourceHost: hostOf(url) });
+      onProgress?.({ percent: 100, receivedBytes: size, totalBytes: size, sourceHost: hostOf(url), stage: "verifying" });
       logger.info(`[Download] 整包下载完成 ${size} 字节，来源 ${hostOf(url)}`);
       recordDiagnostic("download", `整包下载完成 ${size} 字节，来源 ${hostOf(url)}`);
       return { uri: toFileUri(targetPath), bytes: size, usedUrl: url };
@@ -1138,6 +1274,7 @@ export async function downloadDeltaAsset(
 
   const initialDone = doneBytes;
   const startedAt = Date.now();
+  let pool: SourcePool | null = null;
   const emitProgress = (host: string): void => {
     const elapsed = Math.max(0.2, (Date.now() - startedAt) / 1000);
     const networkBytes = Math.max(0, doneBytes - initialDone);
@@ -1150,13 +1287,14 @@ export async function downloadDeltaAsset(
       sourceHost: host,
       speedBps,
       etaSeconds: speedBps > 0 ? remaining / speedBps : 0,
+      stage: "downloading",
+      activeSources: pool?.getAvailableCount(),
     });
   };
 
   emitProgress(baseInfo ? "本地缓存" : hostOf(urls[0] ?? ""));
 
   // 网络池按需初始化：若所有分块都能本地复用，连一个网络请求都不用发
-  let pool: SourcePool | null = null;
   const ensurePool = (): SourcePool | null => {
     if (pool) return pool;
     if (!urls.length) return null;
@@ -1402,6 +1540,9 @@ async function downloadSingleFile(
   for (const url of urls) {
     if (signal?.aborted) throw new Error("已取消");
     try {
+      let lastWritten = 0;
+      let lastProgressAt = Date.now();
+      const singleStartedAt = Date.now();
       const task = (FileSystem as any).createDownloadResumable(
         url,
         targetUri,
@@ -1409,31 +1550,45 @@ async function downloadSingleFile(
         (progress: any) => {
           const received = Number(progress?.totalBytesWritten ?? 0);
           const total = Number(progress?.totalBytesExpectedToWrite ?? expectedBytes ?? 0);
+          if (received > lastWritten) {
+            lastWritten = received;
+            lastProgressAt = Date.now();
+          }
           if (!onProgress) return;
+          const elapsed = Math.max(0.2, (Date.now() - singleStartedAt) / 1000);
+          const speedBps = Math.round(received / elapsed);
           onProgress({
             percent: total > 0 ? Math.min(99, Math.floor((received / total) * 100)) : 0,
             receivedBytes: received,
             totalBytes: total,
             sourceHost: hostOf(url),
+            speedBps,
+            etaSeconds: speedBps > 0 && total > 0 ? Math.max(0, total - received) / speedBps : 0,
+            stage: "downloading",
           });
         }
       );
-      const timeoutMs = 10 * 60 * 1000;
+      // 停滞超时（30 秒无新增字节即换源），取代原先固定 10 分钟干等
+      let stallTimer: ReturnType<typeof setInterval> | null = null;
+      const stallGuard = new Promise<never>((_, reject) => {
+        stallTimer = setInterval(() => {
+          if (Date.now() - lastProgressAt > 30 * 1000) {
+            try { void task.cancelAsync?.(); } catch { /* ignore */ }
+            const err = new Error("单文件下载停滞超过 30 秒无数据，切换下一源");
+            (err as any).timedOut = true;
+            reject(err);
+          }
+        }, 1000);
+        (stallTimer as any)?.unref?.();
+      });
       const download = task.downloadAsync();
       void download.catch(() => undefined);
-      const result: any = await Promise.race([
-        download,
-        new Promise((_, reject) =>
-          setTimeout(() => {
-            try {
-              task.cancelAsync?.();
-            } catch {
-              // ignore
-            }
-            reject(new Error("下载超时（单文件下载 10 分钟未完成）"));
-          }, timeoutMs)
-        ),
-      ]);
+      let result: any;
+      try {
+        result = await Promise.race([download, stallGuard]);
+      } finally {
+        if (stallTimer) clearInterval(stallTimer);
+      }
       const info = await FileSystem.getInfoAsync(result?.uri ?? targetUri);
       const size = Number((info as any)?.size ?? 0);
       if (!info.exists || size < MIN_ASSET_BYTES) {
@@ -1447,7 +1602,7 @@ async function downloadSingleFile(
         const blob = await getBlobUtil();
         if (blob) await verifyFileSha256(blob, toFsPath(result?.uri ?? targetUri), expectedSha256);
       }
-      onProgress?.({ percent: 100, receivedBytes: size, totalBytes: size, sourceHost: hostOf(url) });
+      onProgress?.({ percent: 100, receivedBytes: size, totalBytes: size, sourceHost: hostOf(url), stage: "verifying" });
       return { uri: result?.uri ?? targetUri, bytes: size, usedUrl: url };
     } catch (error) {
       lastError = error;
