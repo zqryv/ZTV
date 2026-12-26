@@ -209,4 +209,24 @@ describe("UpdateSection 真实渲染", () => {
     expect(text).toContain("已是最新版本");
     expect(text).not.toContain("立即更新");
   });
+
+  it("「国内更新」开关可渲染、有 switch 角色且开 / 关文案正确", () => {
+    useUpdateStore.setState({ domesticUpdateEnabled: true });
+    const { text } = renderSection();
+    expect(text).toContain("国内更新");
+    expect(text).toContain("已开启：只走自有 Pages 与国内加速镜像");
+
+    useUpdateStore.setState({ domesticUpdateEnabled: false });
+    const off = renderSection();
+    expect(off.text).toContain("自动选择线路");
+
+    const tree = off.tree;
+    const switches = tree.root.findAll(
+      (node: any) =>
+        node.props?.accessibilityRole === "switch" && typeof node.props?.onPress === "function",
+    );
+    expect(switches.length).toBeGreaterThanOrEqual(2);
+    const labels = switches.map((n: any) => String(n.props?.accessibilityLabel ?? ""));
+    expect(labels.some((label: string) => label.includes("国内更新"))).toBe(true);
+  });
 });

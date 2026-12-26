@@ -104,7 +104,7 @@ export function classifyUpdateFailure(
     );
   }
   if (
-    /connection reset|econnreset|connection refused|econnrefused|network is unreachable|enetunreach|host is unreachable|connection timed out|etimedout|timeout|timed out/.test(
+    /connection reset|econnreset|connection refused|econnrefused|network is unreachable|enetunreach|host is unreachable|connection timed out|etimedout|timeout|timed out|连接超时|请求超时|握手超时/.test(
       lower
     )
   ) {
@@ -172,11 +172,16 @@ export function classifyUpdateFailure(
       "网络在传输中断开。应用会保留已下载部分并续传，请点击重试继续。"
     );
   }
-  if (/停滞|stall/.test(lower)) {
+  /**
+   * 分块下载超时（「下载超时（N 秒无响应）」）在 v2.8.1 第十七轮之前会落入
+   * unknown，导致上层认为「不可续传」直接中止 —— 这是 88% 卡住中断的根因之一。
+   * 现在明确归类为 stalled（可自动续传）。
+   */
+  if (/停滞|stall|下载超时|读取超时|无响应/.test(lower)) {
     return make(
       "stalled",
       "下载长时间无进展",
-      "连接被限速或中断。请点击重试，应用会从已下载位置继续。"
+      "连接被限速或中断。应用会自动清理瞬断冷却并从已下载位置继续；也可点击重试。"
     );
   }
   if (/忽略.{0,8}range|不支持 range/i.test(raw)) {

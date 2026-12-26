@@ -49,7 +49,10 @@ export function UpdateModal() {
     cancelled,
     diagnostics,
     rollbackAvailable,
+    domesticUpdateEnabled,
+    setDomesticUpdateEnabled,
   } = useUpdateStore();
+  const domesticOn = !!domesticUpdateEnabled;
 
   async function handleUpdate() {
     // 鸿蒙 NEXT / iOS / 桌面端无法直接安装 APK，统一打开下载页面
@@ -148,6 +151,23 @@ export function UpdateModal() {
             {!inAppInstall ? " · 请在浏览器中下载对应安装包" : ""}
           </ThemedText>
 
+          {/* 「国内更新」开关（v2.8.1 第十七轮，参考 v2rayN）：下载前可切换国内优先通道 */}
+          {inAppInstall && !downloading && !downloadedPath && (
+            <FocusablePressable
+              onPress={() => void setDomesticUpdateEnabled?.(!domesticOn)}
+              accessibilityRole="switch"
+              accessibilityState={{ checked: domesticOn }}
+              accessibilityLabel={`国内更新，当前${domesticOn ? "已开启" : "已关闭"}`}
+              style={[styles.domesticRow, domesticOn && styles.domesticRowOn]}
+              focusStyle={styles.buttonFocused}
+            >
+              <ThemedText style={styles.domesticTitle}>国内更新</ThemedText>
+              <ThemedText style={[styles.domesticState, domesticOn && styles.domesticStateOn]}>
+                {domesticOn ? "已开启 · 国内镜像优先" : "已关闭 · 自动选址"}
+              </ThemedText>
+            </FocusablePressable>
+          )}
+
           {/* v2.8.1：版本号一致时说明将走增量更新，只下载变化的分块 */}
           {inAppInstall && shownRemoteVersion === shownCurrentVersion && !downloadedPath && (
             <ThemedText style={styles.deltaText}>
@@ -217,7 +237,7 @@ export function UpdateModal() {
           {/* 失败时给出明确的下一步与已执行过的自动回退措施 */}
           {!!error && inAppInstall && !downloading && (
             <ThemedText style={styles.hintText}>
-              已自动回退与保护：已切换自有 Pages、官方接口与国内加速镜像多源下载，网络波动自动续传 2 轮；已下载分块不会清空，旧安装包不会被覆盖，安装前必须通过 SHA-256 校验。可点「继续/重试下载」接着下，或点「加速直链下载」交给浏览器直接下载。
+              已自动回退与保护：已切换自有 Pages、官方接口与国内加速镜像多源分块下载，单块失败自动换源并最多续传 3 轮、整包再续传 2 轮（续传前自动清理瞬断冷却）；已下载分块不会清空，旧安装包不会被覆盖，安装前必须通过 SHA-256 校验。可点「继续/重试下载」接着下，或开启「国内更新」/ 点「加速直链下载」交给浏览器直接下载。
             </ThemedText>
           )}
 
@@ -330,6 +350,25 @@ export function UpdateModal() {
 }
 
 const styles = StyleSheet.create({
+  domesticRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: Colors.surface.border,
+    backgroundColor: Colors.surface.overlay,
+  },
+  domesticRowOn: {
+    borderColor: "rgba(0,230,168,0.45)",
+    backgroundColor: "rgba(0,230,168,0.08)",
+  },
+  domesticTitle: { fontSize: 13, fontWeight: "600", color: Colors.text.primary },
+  domesticState: { fontSize: 12, color: Colors.text.tertiary },
+  domesticStateOn: { color: Colors.brand.accent },
   overlay: {
     flex: 1,
     backgroundColor: "rgba(0, 0, 0, 0.7)",

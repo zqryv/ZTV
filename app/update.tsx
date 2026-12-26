@@ -40,7 +40,10 @@ export default function UpdateScreen() {
     remoteBuildId,
     remoteBuiltAt,
     diagnostics,
+    domesticUpdateEnabled,
+    setDomesticUpdateEnabled,
   } = useUpdateStore();
+  const domesticOn = !!domesticUpdateEnabled;
 
   useSafeTVEventHandler(useCallback((event: any) => {
     if (event?.eventType === "back") router.back();
@@ -68,6 +71,20 @@ export default function UpdateScreen() {
         )}
         {!!remoteBuiltAt && <ThemedText style={styles.buildRow}>{`远端构建时间：${remoteBuiltAt}`}</ThemedText>}
         {isLatestVersion && !!remoteVersion && <ThemedText style={styles.ok}>已是最新版本</ThemedText>}
+        {/* 国内更新开关（v2.8.1 第十七轮，参考 v2rayN）：开启后只走自有 Pages 与国内镜像 */}
+        <FocusablePressable
+          onPress={() => void setDomesticUpdateEnabled?.(!domesticOn)}
+          accessibilityRole="switch"
+          accessibilityState={{ checked: domesticOn }}
+          accessibilityLabel={`国内更新，当前${domesticOn ? "已开启" : "已关闭"}`}
+          style={[styles.toggleRow, domesticOn && styles.toggleRowOn]}
+          focusStyle={styles.buttonFocused}
+        >
+          <ThemedText style={styles.toggleTitle}>国内更新</ThemedText>
+          <ThemedText style={[styles.toggleState, domesticOn && styles.toggleStateOn]}>
+            {domesticOn ? "已开启 · 国内镜像优先" : "已关闭 · 自动选址"}
+          </ThemedText>
+        </FocusablePressable>
         {!!error && <ThemedText style={styles.error}>{error}</ThemedText>}
 
         {diagnostics.length > 0 && (
@@ -145,6 +162,22 @@ const styles = StyleSheet.create({
   },
   diagTitle: { fontSize: 12, color: Colors.text.tertiary, fontWeight: "600" },
   diagLine: { fontSize: 11, color: Colors.text.disabled, lineHeight: 16 },
+  toggleRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: Colors.surface.border,
+    backgroundColor: Colors.surface.overlay,
+  },
+  toggleRowOn: { borderColor: "rgba(0,230,168,0.45)", backgroundColor: "rgba(0,230,168,0.08)" },
+  toggleTitle: { fontSize: 14, fontWeight: "600", color: Colors.text.primary },
+  toggleState: { fontSize: 12, color: Colors.text.tertiary },
+  toggleStateOn: { color: Colors.brand.accent },
   actions: { flexDirection: "row", flexWrap: "wrap", gap: 10, marginTop: 8 },
   button: {
     minHeight: 44,

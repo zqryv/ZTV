@@ -97,6 +97,13 @@ describe("classifyUpdateFailure — 内容与续传", () => {
     expect(f.kind).toBe("stalled");
   });
 
+  it("分块下载超时（v2.8.1 第十七轮）归类为 stalled，可自动续传而不是 unknown", () => {
+    const f = classifyUpdateFailure(new Error("下载超时（12 秒无响应）"), "download");
+    expect(f.kind).toBe("stalled");
+    const g = classifyUpdateFailure(new Error("连接超时"), "download");
+    expect(g.kind).toBe("network-unreachable");
+  });
+
   it("分块内容不完整也算 incomplete", () => {
     const f = classifyUpdateFailure(new Error("分块内容不完整（第 3 块，期望 1048576 实得 512）"), "download");
     expect(f.kind).toBe("incomplete");

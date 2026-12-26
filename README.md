@@ -4,7 +4,23 @@
 
 ## ✨ ZTV 功能
 
-### 本轮优化（v2.8.1 · 直播画面彻底无杂字 + 添加视频源焦点修复 + ok台卡拉OK）
+### 本轮优化（v2.8.1 · 自动更新 88% 中断根治 + v2rayN 风格「国内更新」开关 + 续传与降级强化）
+
+- **88% 中断根因定位与修复（`services/updateDownloader.ts`、`services/updateService.ts`、`services/updateSources.ts`、`utils/updateErrors.ts`、`stores/updateStore.ts`）**
+  - **根因链**：① 分块下载器「单块全源失败即一票否决」——任一 worker 抛错即 `pool.abort()` 中止整轮，已下约 80–90% 分块虽保留但下载被判失败；② 自动续传条件过窄——要求所有失败类别都属于 `network-unreachable / stalled / http-status`，而分块超时文案「下载超时（N 秒无响应）」被 `classifyUpdateFailure` 归入 `unknown`，最后几块超时直接判不可重试；③ 续传轮开始前未清理 90 秒 `TIMEOUT_COOLDOWN_MS` 冷却，最快的主源（自有 Pages）在续传时仍被排除，只剩慢源/失效镜像再次失败；④ `updateStore` 进度 `Math.max(lastPercent, progress)` 单调锁死——增量失败回退整包、校验失败换源重下时真实进度从 0 重算，界面却一直停在 88%；⑤ 拼装与 SHA-256 校验阶段无进度回报，进度停在 99%；⑥ `failureByUrl` 源失败一次后即便后来成功仍保留旧失败明细，最终汇总误判类别；⑦ 缺少面向国内用户的「只走国内源」快速通道；⑧ 鸿蒙原生 `NativeDownloader` 写偏移 bug（`offset: skip` 忽略 `from`，非续传首块写到文件开头导致坏包）、无分块重试、整包 60s 读超时单请求。
+  - **下载器分轮续传**：`downloadWithRange` 新增 `CHUNK_ROUNDS = 3`（`ROUND_RETRY_DELAY_MS = 700` 递增退避），每轮重建 `SourcePool` 并排除前轮已判定致命的源；轮间调用 `resetTransientCooldowns()` 清理瞬断冷却、保留 fatal 类 10 分钟冷却，并上报 `retrying` 阶段进度「部分分块中断，已保留 N%…正在自动换线续传（第 r/3 轮）」；跨轮累计失败明细（`getFailureEntries`），仅全轮失败后抛错。成功拿到分块即 `failureByUrl.delete(url)`，避免旧失败污染汇总。
+  - **服务层自动续传放宽**：改为黑名单 `NON_RETRYABLE = {checksum, storage, unsupported, cancelled, invalid-content}`，其余类别均自动续传 2 轮（退避 1.2s / 2.5s），续传前 `resetTransientCooldowns()` 并按健康分重排候选；校验失败清理残留后换源重下；增量回退整包与校验失败重下均发送 `restart: true` 进度事件，`updateStore` 据此把进度归零重算（不再锁死在 88%）；失败态文案提示已下分块保留、可点「继续/重试下载」续传。
+  - **拼装/校验阶段进度回报**：`assembleAndVerify` 支持 `onProgress(doneParts, totalParts)`，整包与增量两条路径在 99% 阶段显示「正在拼装安装包分块（x/y）…」「拼装完成，正在校验 SHA-256 完整性…」。
+  - **错误分类补齐中文超时**：`classifyUpdateFailure` 的 stalled 正则加入 `下载超时|读取超时|无响应`，超时/连接类加入 `连接超时|请求超时|握手超时`，使中文超时文案正确归为 `stalled` / `network-unreachable` 并进入可重试分支。
+  - **鸿蒙原生下载器修复**：`NativeDownloader.download` 修正写偏移（`absolute = from + skip`，`bytes.slice(skip)` 落盘）、每块最多 3 次重试（退避 `attempt * 300ms`）、整包 `downloadWhole` 最多 2 次重试且读超时提升到 5 分钟。
+- **v2rayN 风格「国内更新」开关（`services/updateChannels.ts`、`constants/UpdateConfig.ts`、`services/updateService.ts`、`stores/updateStore.ts`、`components/settings/UpdateSection.tsx`、`components/UpdateModal.tsx`、`app/update.tsx`）**
+  - 参考 v2rayN 更新界面的「国内更新」思路：开关持久化到 `AsyncStorage`（`ztv_update_domestic`），带内存缓存与 `resetDomesticUpdateCache` 测试钩子；开启后版本检查（统一清单 / 旧链路 `api.github.com` 探测跳过）、构建清单、增量清单、整包下载候选全部跳过 GitHub 直连与海外镜像，只走自有 Pages（`zqryv.github.io`）+ 国内加速镜像；关闭后恢复按地区自动选址（含 GitHub 直连兜底）。
+  - 三处界面提供开关与状态文案：设置页「更新」区域（`UpdateSection`，`describeDomesticUpdate` 统一文案：「已开启：只走自有 Pages 与国内加速镜像，跳过 GitHub 直连，国内下载更快」/「已关闭：自动选择线路（自有 Pages、国内镜像与 GitHub 直连均参与）」）、更新弹窗 `UpdateModal`、独立更新页 `app/update.tsx`；均带 `accessibilityRole="switch"` 与开/关无障碍标签，适配遥控器焦点。
+  - 线上实测依据（内置各源可达性与尾段 Range 抽测）：自有 Pages 尾段 Range 0.38s、尾 12% 抽测 66/66 成功；`edgeone.gh-proxy.com` 首段 206 正常但尾段 Range 超时；`gh-proxy.com` SSL 握手超时；`ghproxy.net` 极慢；`ghfast.top` DNS 失败。故国内模式以 Pages + 国内镜像为唯一候选，跳过海外慢源。
+- **版本号统一 2.8.1**：本轮改动全程不引入其它版本字面量，`verify:version` 19/19、`verify:harmony-version`（versionName 2.8.1 / versionCode 2008001）通过，更新界面显示、配置文件与安装包版本信息均为 2.8.1。
+- **验证方式**：`npx tsc --noEmit` 通过；`npx eslint` 改动文件 0 error；`npx jest services stores components utils` 30 suites / 326 tests 全部通过（含新增尾段分块连续失败自动续传、`resetTransientCooldowns` 保留 fatal 冷却、国内开关默认关闭/开启后候选不含直连/关闭恢复、中文超时归类 `stalled`、`UpdateSection` 开关渲染等用例）；`verify:version`、`verify:harmony`、`verify:harmony-version`、`verify:refactor`、`verify:modules`、`verify:matrix`、`verify:audio`、`verify:live-tv`、`verify:karaoke` 全部通过。
+
+### 上一轮优化（v2.8.1 · 直播画面彻底无杂字 + 添加视频源焦点修复 + ok台卡拉OK）
 
 - **电视直播画面左上角彻底纯净（`components/LivePlayer.tsx`、`app/live.tsx`）**
   - 彻底移除播放器内残留的 `channelTitle` 左上角浮层（含样式与传参）与页面层的 3 秒切台标题定时器，播放直播画面时左上角不再出现「电视」「音乐台」、源名称或频道名等任何文字；仅保留右下角多线路时的线路小角标。
@@ -21,7 +37,7 @@
   - **源地址自动维护机制**：启动立即检测 + 每 5 分钟周期检测 + 应用回前台检测 + 手动「检测/维护源」按钮；主/备搜索自动切换、曲库镜像多地址热更新并自动把可用镜像置顶替换失效地址、主机健康分与 90 秒冷却到期自愈、播放直链带稳定 rid 现取新签名避免过期；支持界面配置自定义 `catalog.json` 与兼容 API 地址。
 - **版本号统一 2.8.1**：应用版本字段、界面版本显示及新增卡拉OK文件均纳入 `verifyAppVersion.js` 守卫，不含任何其它应用版本号。
 
-### 上一轮优化（v2.8.1 · 电视/音乐台界面精简统一 + 更新提速根因修复与国内加速）
+### 更早优化（v2.8.1 · 电视/音乐台界面精简统一 + 更新提速根因修复与国内加速）
 
 版本号全端显示统一为 **2.8.1**（自动发版的 `v2.8.1-N` 序号标签在版本归一后也只显示 `2.8.1`，`verifyAppVersion.js` 扩展至更新状态与界面文件）。
 

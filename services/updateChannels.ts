@@ -100,6 +100,46 @@ export const DOWNLOAD_MIRROR_PREFIXES = [
 const REGION_KEY = "ztv_update_region";
 const PREFERRED_BASE_KEY = "ztv_update_preferred_base";
 const LATENCY_KEY = "ztv_update_latency";
+/** 「国内更新」开关（v2.8.1 第十七轮，参考 v2rayN 的国内更新选项） */
+const DOMESTIC_KEY = "ztv_update_domestic";
+
+/**
+ * 「国内更新」开关（v2.8.1 第十七轮新增，参考 v2rayN）。
+ *
+ * 开启后：版本检查 / 清单 / 增量清单 / 安装包下载全部只优先自有 Pages 与国内
+ * 可达镜像，跳过 GitHub 直连与 api.github.com 官方探测（这两者在国内网络下
+ * 通常要等满超时，是「检查慢、下载慢」的主要来源）；关闭时保持原有自动选址。
+ * 偏好持久化到 AsyncStorage，并保留进程内同步缓存方便纯函数调用方读取。
+ */
+let domesticCache: boolean | null = null;
+
+export const getDomesticUpdateEnabled = async (): Promise<boolean> => {
+  if (domesticCache !== null) return domesticCache;
+  try {
+    const raw = await AsyncStorage.getItem(DOMESTIC_KEY);
+    domesticCache = raw === "1";
+  } catch {
+    domesticCache = false;
+  }
+  return domesticCache;
+};
+
+/** 同步读取开关缓存（尚未加载过时按关闭处理） */
+export const isDomesticUpdateEnabled = (): boolean => domesticCache === true;
+
+export const setDomesticUpdateEnabled = async (enabled: boolean): Promise<void> => {
+  domesticCache = !!enabled;
+  try {
+    await AsyncStorage.setItem(DOMESTIC_KEY, enabled ? "1" : "0");
+  } catch {
+    /* 存储不可用时仅本次会话生效 */
+  }
+};
+
+/** 仅测试使用：清掉开关内存缓存，让下一次读取重新走 AsyncStorage */
+export const resetDomesticUpdateCache = (): void => {
+  domesticCache = null;
+};
 
 export const getUpdateRegion = async (): Promise<UpdateRegion> => {
   try {
@@ -197,6 +237,7 @@ export const dedupeUrlsByBase = (urls: string[]): string[] => {
 };
 
 export const getVersionChannelUrls = async (): Promise<string[]> => {
+  const domesticOnly = await getDomesticUpdateEnabled();
   const region = await getUpdateRegion();
 
   /**
@@ -215,7 +256,10 @@ export const getVersionChannelUrls = async (): Promise<string[]> => {
     ...FALLBACK_BASES.map((b) => `${b}/package.json`),
   ]);
 
-  const ordered = orderByRegion(domestic, overseas, region);
+  // 国内更新开启时不再访问 overseas 端点（GitHub raw 直连在国内多数网络下会等到超时）
+  const ordered = domesticOnly
+    ? [...domestic]
+    : orderByRegion(domestic, overseas, region);
   // Pages 的 version.json 永远置顶：它是唯一没有缓存滞后的自有端点
   return preferLastFastest(dedupeUrlsByBase([...primary, ...ordered]));
 };
@@ -228,6 +272,7 @@ export const getVersionChannelUrls = async (): Promise<string[]> => {
  * 「改了代码但客户端检测不到」的原因之一。
  */
 export const getBuildInfoChannelUrls = async (): Promise<string[]> => {
+  const domesticOnly = await getDomesticUpdateEnabled();
   const region = await getUpdateRegion();
   const primary = withStamp(FALLBACK_BASES.map((b) => `${b}/build-info.json`));
   const domestic = withStamp([
@@ -238,13 +283,19 @@ export const getBuildInfoChannelUrls = async (): Promise<string[]> => {
     ...OVERSEAS_BASES.map((b) => `${b}/build-info.json`),
     ...FALLBACK_BASES.map((b) => `${b}/build-info.json`),
   ]);
-  return preferLastFastest(dedupeUrlsByBase([...primary, ...orderByRegion(domestic, overseas, region)]));
+  return preferLastFastest(
+    dedupeUrlsByBase([
+      ...primary,
+      ...(domesticOnly ? domestic : orderByRegion(domestic, overseas, region)),
+    ]),
+  );
 };
 
 /** 安装包直链的国内 / 海外候选，供 downloadRelease 换源重试 */
 export const getReleaseAssetUrls = async (directUrl: string): Promise<string[]> => {
   if (!directUrl.includes("/releases/download/")) return [directUrl];
-  const region = await getUpdateRegion();
+  const domesticOnly = await getDomesticUpdateEnabled();
+  const region = domesticOnly ? "domestic" : await getUpdateRegion();
   const overseas = [`${directUrl}`];
   /**
    * 修正旧实现的 `slice(1)`：它把排在首位的 ghproxy.net 排除在「国内候选」之外，
@@ -254,7 +305,8 @@ export const getReleaseAssetUrls = async (directUrl: string): Promise<string[]> 
   const domestic = DOWNLOAD_MIRROR_PREFIXES.filter((prefix) => prefix.length > 0).map(
     (prefix) => `${prefix}${directUrl}`,
   );
-  const ordered = orderByRegion(domestic, overseas, region);
+  // 国内更新开启时只返回国内镜像（不再把 GitHub 直连放进候选，避免并发抢占/拖慢）
+  const ordered = domesticOnly ? [...domestic] : orderByRegion(domestic, overseas, region);
   return Array.from(new Set(ordered));
 };
 

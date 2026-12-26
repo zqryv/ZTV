@@ -66,3 +66,9 @@ export function describeAutoCheck(enabled: boolean, intervalMs: number): string 
   const hours = Math.max(1, Math.round(intervalMs / (60 * 60 * 1000)));
   return `每 ${hours} 小时静默检查一次，回到前台时补检`;
 }
+
+/** 「国内更新」开关的副标题（参考 v2rayN 的国内更新选项） */
+export function describeDomesticUpdate(enabled: boolean): string {
+  if (enabled) return "已开启：只走自有 Pages 与国内加速镜像，跳过 GitHub 直连，国内下载更快";
+  return "已关闭：自动选择线路（自有 Pages、国内镜像与 GitHub 直连均参与）";
+}

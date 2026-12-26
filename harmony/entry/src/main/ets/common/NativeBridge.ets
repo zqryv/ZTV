@@ -128,19 +128,42 @@ export class NativeDownloader {
         for (let index = Math.floor(start / this.CHUNK_SIZE); index < chunkCount; index++) {
           const from = index * this.CHUNK_SIZE;
           const to = Math.min(from + this.CHUNK_SIZE - 1, total - 1);
-          const bytes = await this.fetchRange(url, from, to);
+          // v2.8.1 第十七轮：单块失败（弱网超时 / 镜像返回空）不再立刻中断整次下载，
+          // 每块最多重试 3 次（退避 300/600ms），已写入的分块全部保留，下次可从断点续传
+          let bytes = new ArrayBuffer(0);
+          let lastError = '';
+          for (let attempt = 1; attempt <= 3; attempt++) {
+            try {
+              bytes = await this.fetchRange(url, from, to);
+              if (bytes.byteLength > 0) {
+                lastError = '';
+                break;
+              }
+              lastError = '返回空数据';
+            } catch (err) {
+              const e = err as BusinessError;
+              lastError = e.message ?? '请求失败';
+            }
+            if (attempt < 3) {
+              await new Promise<void>((resolve) => {
+                setTimeout(() => resolve(), attempt * 300);
+              });
+            }
+          }
           if (bytes.byteLength === 0) {
             return {
               ok: false,
               errorCode: 'EMPTY_CHUNK',
-              message: `第 ${index + 1}/${chunkCount} 块返回空数据`,
+              message: `第 ${index + 1}/${chunkCount} 块连续 3 次失败（${lastError}），已下载部分保留可续传`,
             };
           }
-          // 续传时首块可能只写剩余部分
+          // 续传时首块可能只写剩余部分；写入偏移必须是「绝对文件偏移」from + skip。
+          // 旧实现写成 offset: skip，非续传首块（skip=0）会把数据写到文件开头导致整包损坏。
           const skip = Math.max(0, start - from);
+          const absolute = from + skip;
           if (bytes.byteLength > skip) {
             const payload = skip > 0 ? bytes.slice(skip) : bytes;
-            fs.writeSync(file.fd, payload, { offset: skip + (from < start ? 0 : 0) });
+            fs.writeSync(file.fd, payload, { offset: absolute });
             received += payload.byteLength;
             onProgress?.(received, total);
           }
@@ -172,7 +195,8 @@ export class NativeDownloader {
       const res = await req.request(url, {
         method: http.RequestMethod.GET,
         header: { Range: `bytes=${from}-${to}` },
-        // 分块超时按体积换算：512KB 在 12KB/s 的弱网镜像上需要 ~43s
+        // 分块超时按体积换算：512KB 在 12KB/s 的弱网镜像上需要 ~43s；
+        // 读超时 60s 与 Web 侧 CHUNK_TIMEOUT_MAX_MS 上限接近，配合外层 3 次重试
         connectTimeout: 12000,
         readTimeout: 60000,
         expectDataType: http.HttpDataType.ARRAY_BUFFER,
@@ -186,45 +210,53 @@ export class NativeDownloader {
     }
   }
 
-  /** 整包下载兜底（体积未知时使用） */
+  /** 整包下载兜底（体积未知时使用）：弱网下整包单请求容易超时，允许重试 1 次 */
   private static async downloadWhole(
     url: string,
     target: string,
     onProgress?: DownloadProgress,
   ): Promise<NativeResult> {
-    const req = http.createHttp();
-    try {
-      const res = await req.request(url, {
-        method: http.RequestMethod.GET,
-        connectTimeout: 12000,
-        readTimeout: 60000,
-        expectDataType: http.HttpDataType.ARRAY_BUFFER,
-      });
-      if (res.responseCode !== 200) {
-        return {
-          ok: false,
-          errorCode: `HTTP_${res.responseCode}`,
-          message: '服务器返回异常，请稍后重试',
-        };
-      }
-      const buf = res.result as ArrayBuffer;
-      const file = fs.openSync(
-        target,
-        fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE | fs.OpenMode.TRUNC,
-      );
+    let lastCode = 0;
+    let lastMessage = '下载失败';
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      const req = http.createHttp();
       try {
-        fs.writeSync(file.fd, buf);
+        const res = await req.request(url, {
+          method: http.RequestMethod.GET,
+          connectTimeout: 12000,
+          readTimeout: 5 * 60 * 1000,
+          expectDataType: http.HttpDataType.ARRAY_BUFFER,
+        });
+        if (res.responseCode !== 200) {
+          lastCode = res.responseCode;
+          lastMessage = '服务器返回异常，请稍后重试';
+          continue;
+        }
+        const buf = res.result as ArrayBuffer;
+        const file = fs.openSync(
+          target,
+          fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE | fs.OpenMode.TRUNC,
+        );
+        try {
+          fs.writeSync(file.fd, buf);
+        } finally {
+          fs.closeSync(file);
+        }
+        onProgress?.(buf.byteLength, buf.byteLength);
+        return { ok: true, data: target };
+      } catch (err) {
+        const e = err as BusinessError;
+        lastCode = 0;
+        lastMessage = e.message ?? '下载失败';
       } finally {
-        fs.closeSync(file);
+        req.destroy();
       }
-      onProgress?.(buf.byteLength, buf.byteLength);
-      return { ok: true, data: target };
-    } catch (err) {
-      const e = err as BusinessError;
-      return { ok: false, errorCode: 'DOWNLOAD_FAILED', message: e.message ?? '下载失败' };
-    } finally {
-      req.destroy();
     }
+    return {
+      ok: false,
+      errorCode: lastCode > 0 ? `HTTP_${lastCode}` : 'DOWNLOAD_FAILED',
+      message: lastMessage,
+    };
   }
 }
 

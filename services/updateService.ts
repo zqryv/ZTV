@@ -18,6 +18,8 @@ import Logger from "@/utils/Logger";
 import { getLocalBuildId } from "@/constants/BuildInfo";
 import {
   dedupeUrlsByBase,
+  getDomesticUpdateEnabled,
+  setDomesticUpdateEnabled,
   getGithubOfficialAssetInfo,
   getReleaseAssetUrls,
   getUpdateRegion,
@@ -44,7 +46,7 @@ import {
   loadDiagnostics,
   recordDiagnostic,
 } from "@/services/updateDiagnostics";
-import { getSourceHealthSnapshot, rankUrlsByHealth } from "@/services/updateSources";
+import { getSourceHealthSnapshot, rankUrlsByHealth, resetTransientCooldowns } from "@/services/updateSources";
 import { HarmonyBridge } from "@/services/harmonyBridge";
 import {
   classifyUpdateFailure,
@@ -447,7 +449,9 @@ class UpdateService {
   /** 统一清单 → VersionInfo；清单不可用返回 null，由旧链路兜底 */
   private async checkViaManifest(): Promise<VersionInfo | null> {
     const target = this.detectTarget();
-    const urls = UPDATE_CONFIG.getUpdateManifestUrls();
+    // 国内更新开关开启时，清单候选只保留自有 Pages 与国内镜像（跳过 GitHub 直连探测）
+    const domesticOnly = await getDomesticUpdateEnabled().catch(() => false);
+    const urls = UPDATE_CONFIG.getUpdateManifestUrls(domesticOnly);
     const manifest = await this.fetchUpdateManifest(urls, 5000);
     if (!manifest) return null;
 
@@ -563,7 +567,8 @@ class UpdateService {
     ) {
       return this.deltaManifestCache.manifest;
     }
-    const urls = UPDATE_CONFIG.getDeltaManifestUrls(version, assetName);
+    const domesticOnly = await getDomesticUpdateEnabled().catch(() => false);
+    const urls = UPDATE_CONFIG.getDeltaManifestUrls(version, assetName, domesticOnly);
     if (!urls.length) return null;
 
     const controller = new AbortController();
@@ -913,16 +918,19 @@ class UpdateService {
     // 构建清单与版本清单并行，避免拖慢检查速度
     const buildInfoPromise = swallowRejection(this.fetchRemoteBuildInfo(timeout));
 
+    const domesticOnly = await getDomesticUpdateEnabled().catch(() => false);
     const apiPromise = swallowRejection(
-      this.fetchJson<GithubRelease>(
-        UPDATE_CONFIG.GITHUB_API_URL,
-        timeout,
-        {},
-        controller.signal,
-      ).then(async (release) => {
-        const build = await buildInfoPromise.catch(() => null);
-        return this.fromRelease(release, target, build?.buildId ?? "", build?.builtAt ?? "");
-      }),
+      domesticOnly
+        ? Promise.reject(new Error("国内更新模式已跳过 GitHub API 探测"))
+        : this.fetchJson<GithubRelease>(
+            UPDATE_CONFIG.GITHUB_API_URL,
+            timeout,
+            {},
+            controller.signal,
+          ).then(async (release) => {
+            const build = await buildInfoPromise.catch(() => null);
+            return this.fromRelease(release, target, build?.buildId ?? "", build?.builtAt ?? "");
+          }),
     );
 
     // 按用户所在网络优选国内 / 海外通道，再与原有镜像合并去重；
@@ -1180,6 +1188,9 @@ class UpdateService {
       stage: "preparing",
       statusText: "正在核对官方安装包信息、增量清单与可用下载线路…",
     });
+    // 「国内更新」开关（参考 v2rayN）：开启后跳过 GitHub 直连与 api.github.com 探测，
+    // 全部优先自有 Pages 与国内可达镜像，避免在国内网络下白等超时
+    const domesticOnly = await getDomesticUpdateEnabled().catch(() => false);
 
     /**
      * 鸿蒙 App 分支：Web 容器里没有 expo-file-system 与原生 blob 实现，
@@ -1221,9 +1232,11 @@ class UpdateService {
     // 作为高优先级官方候选插入自有 Pages 与首个国内加速镜像之后；同时用官方 digest
     // 补齐本地缺失的 SHA-256，若与清单 SHA-256 不一致则记录诊断并保持以清单为准（防串包）。
     let officialApiUrl = "";
-    const officialAsset = directUrl.includes("/releases/download/")
-      ? await getGithubOfficialAssetInfo(directUrl, 3500).catch(() => null)
-      : null;
+    // 国内更新模式不探测 api.github.com（国内常被限流/超时），SHA-256 以自有 Pages 清单为准
+    const officialAsset =
+      !domesticOnly && directUrl.includes("/releases/download/")
+        ? await getGithubOfficialAssetInfo(directUrl, 3500).catch(() => null)
+        : null;
     if (officialAsset) {
       officialApiUrl = officialAsset.apiUrl;
       if (!this.expectedAssetSha256 && officialAsset.sha256) {
@@ -1248,21 +1261,32 @@ class UpdateService {
     // 8 路并发可同时对它们并行探测首块；随后用跨会话健康档案（实测吞吐）重排，
     // 让上一次实测快的源优先开下，避免每次都在慢源上重新交学费。
     const region = await getUpdateRegion().catch(() => "auto" as UpdateRegion);
-    const domesticFirst = region !== "overseas";
-    const rawOrdered = Array.from(
+    const domesticFirst = domesticOnly || region !== "overseas";
+    const domesticOrder = Array.from(
       new Set(
-        (domesticFirst
-          ? [
-              ...regionUrls.slice(0, 4),
-              officialApiUrl,
-              pagesUrl,
-              ...regionUrls.slice(4),
-              ...baseUrls,
-            ]
-          : [pagesUrl, officialApiUrl, ...regionUrls, ...baseUrls]
-        ).filter(Boolean),
+        [
+          pagesUrl,
+          ...regionUrls.filter((item) => item !== directUrl),
+          ...baseUrls.filter((item) => item !== directUrl),
+        ].filter(Boolean),
       ),
     );
+    const rawOrdered = domesticOnly
+      ? domesticOrder
+      : Array.from(
+          new Set(
+            (domesticFirst
+              ? [
+                  ...regionUrls.slice(0, 4),
+                  officialApiUrl,
+                  pagesUrl,
+                  ...regionUrls.slice(4),
+                  ...baseUrls,
+                ]
+              : [pagesUrl, officialApiUrl, ...regionUrls, ...baseUrls]
+            ).filter(Boolean),
+          ),
+        );
     const urls = rankUrlsByHealth(rawOrdered, getSourceHealthSnapshot());
 
     recordDiagnostic(
@@ -1309,6 +1333,7 @@ class UpdateService {
      * 失败（含哈希校验失败）自动退回整包下载，成功后把新包记为下次基包。
      */
     let pendingBase: { assetName: string; manifest: DeltaManifest } | null = null;
+    let fellBackFromDelta = false;
     if (deltaContext && /\.apk$/i.test(deltaContext.assetName)) {
       try {
         const manifest = await this.fetchDeltaManifest(deltaContext.version, deltaContext.assetName, {
@@ -1355,10 +1380,28 @@ class UpdateService {
               logger.warn(`[Update] 增量更新失败，退回整包下载：${text}`);
               recordDiagnostic("download", `增量更新失败，退回整包下载：${text.slice(0, 100)}`, "warn");
               this.lastDeltaStats = null;
+              fellBackFromDelta = true;
               // 校验失败说明增量分块不可信，清掉残留避免整包下载后又污染下次增量
               if ((deltaError as any)?.verifyFailed) await cleanupPartial(fileUri);
               this.resetDownloadSignal();
             }
+          } else if (storedBase && storedBase.manifest && storedBase.manifest.asset !== manifest.asset) {
+            // 基包不对应本次资产：同样直接走整包
+            fellBackFromDelta = true;
+          }
+          if (fellBackFromDelta) {
+            // 增量 → 整包是「从头重来」：显式通知界面把进度归零，不再用单调锁死的旧百分比
+            onProgress?.(0, {
+              percent: 0,
+              receivedBytes: 0,
+              totalBytes: this.expectedAssetBytes || manifest.size || 0,
+              sourceHost: "",
+              speedBps: 0,
+              etaSeconds: 0,
+              stage: "retrying",
+              restart: true,
+              statusText: "增量更新未完成，已自动切换为整包下载，进度将重新计算…",
+            });
           }
           pendingBase = { assetName: deltaContext.assetName, manifest };
         }
@@ -1373,6 +1416,21 @@ class UpdateService {
     let attemptUrls = urls;
     let networkRetries = 0;
     let verifyRetried = false;
+    /**
+     * 可自动续传的失败类别（v2.8.1 第十七轮扩大）：
+     * 旧实现只认 network-unreachable / stalled / http-status，但分块超时
+     * （「下载超时（N 秒无响应）」）会被归类成 unknown、分块长度不符归为 incomplete，
+     * 于是「下到 88% 时最后几块超时」直接判定不可重试并中止 —— 这是本次
+     * 「88% 卡住并中断」的直接原因。除校验失败/存储/平台不支持/明确内容劫持外，
+     * 其余一律允许自动续传（已下分块保留在磁盘上）。
+     */
+    const NON_RETRYABLE: ReadonlySet<string> = new Set([
+      "checksum",
+      "storage",
+      "unsupported",
+      "cancelled",
+      "invalid-content",
+    ]);
     for (let attempt = 0; attempt < 4; attempt += 1) {
       try {
         const result = await downloadAsset({
@@ -1411,6 +1469,7 @@ class UpdateService {
             speedBps: 0,
             etaSeconds: 0,
             stage: "retrying",
+            restart: true,
             statusText: "安装包校验未通过，正在清理残留并自动换源重新下载…",
           });
           await cleanupPartial(fileUri);
@@ -1425,13 +1484,14 @@ class UpdateService {
          * 最多自动续传 2 轮（退避 1.2s / 2.5s），并按最新健康档案重排源顺序；
          * 已下分块保留，用户不必手动点重试。
          */
-        const transientOnly = effective.every(
-          (f) => f.kind === "network-unreachable" || f.kind === "stalled" || f.kind === "http-status",
-        );
-        if (transientOnly && networkRetries < 2) {
+        const retryable = effective.every((f) => !NON_RETRYABLE.has(f.kind));
+        if (retryable && networkRetries < 2) {
           networkRetries += 1;
           const delayMs = networkRetries === 1 ? 1200 : 2500;
           this.lastDownloadFailures = effective;
+          // 关键修复：续传轮开始前清掉 timeout / transient 冷却，让上一轮超时的主源
+          // 重新参与；否则 90 秒冷却会把它踢出候选，只剩慢/死镜像继续失败
+          const cleared = resetTransientCooldowns();
           onProgress?.(0, {
             percent: 0,
             receivedBytes: 0,
@@ -1444,7 +1504,7 @@ class UpdateService {
           });
           recordDiagnostic(
             "retry",
-            `网络瞬断（${effective[0]?.text1 ?? "连接中断"}），${delayMs / 1000} 秒后自动续传第 ${networkRetries}/2 轮，已下分块保留`,
+            `网络中断（${effective[0]?.text1 ?? "连接中断"}），${delayMs / 1000} 秒后自动续传第 ${networkRetries}/2 轮，已下分块保留${cleared > 0 ? `，清理 ${cleared} 个瞬断冷却` : ""}`,
             "warn"
           );
           await new Promise((resolve) => setTimeout(resolve, delayMs));
@@ -1663,6 +1723,15 @@ class UpdateService {
 
   setUpdateRegion(region: UpdateRegion): Promise<void> {
     return setUpdateRegion(region);
+  }
+
+  /** 「国内更新」开关（v2.8.1 第十七轮，参考 v2rayN） */
+  getDomesticUpdateEnabled(): Promise<boolean> {
+    return getDomesticUpdateEnabled();
+  }
+
+  setDomesticUpdateEnabled(enabled: boolean): Promise<void> {
+    return setDomesticUpdateEnabled(enabled);
   }
 
   getTargetLabel(target: UpdateTarget): string {

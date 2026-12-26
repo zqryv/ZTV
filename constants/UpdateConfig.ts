@@ -257,7 +257,7 @@ export const UPDATE_CONFIG = {
    *  3) GitHub 直连。
    * 清单只有几 KB，下载失败会自动退回整包更新，不影响可用性。
    */
-  getDeltaManifestUrls(version: string, assetName: string): string[] {
+  getDeltaManifestUrls(version: string, assetName: string, domesticOnly = false): string[] {
     // 增量清单只针对 Android APK（应用内可安装的资产）
     if (!/\.apk$/i.test(String(assetName || ""))) return [];
     const name = this.getDeltaManifestName(assetName);
@@ -267,11 +267,10 @@ export const UPDATE_CONFIG = {
     const mirrors = DOWNLOAD_MIRROR_PREFIXES.filter((prefix) => prefix.length > 0).map(
       (prefix) => `${prefix}${direct}`
     );
-    const urls = [
-      `${PAGES_BASE}/deltas/${name}?t=${stamp}`,
-      ...mirrors,
-      `${direct}?t=${stamp}`,
-    ];
+    // 国内更新模式：只走自有 Pages 与国内镜像，不请求 GitHub 直连
+    const urls = domesticOnly
+      ? [`${PAGES_BASE}/deltas/${name}?t=${stamp}`, ...mirrors]
+      : [`${PAGES_BASE}/deltas/${name}?t=${stamp}`, ...mirrors, `${direct}?t=${stamp}`];
     return Array.from(new Set(urls));
   },
 
@@ -286,17 +285,20 @@ export const UPDATE_CONFIG = {
    * 顺序：自有 Pages（随发布部署、国内可达、支持 ETag 条件请求）→ Release
    * 资产直链 → 国内镜像。服务层采用「主源优先 + 延迟对冲」而不是全部并发。
    */
-  getUpdateManifestUrls(): string[] {
+  getUpdateManifestUrls(domesticOnly = false): string[] {
     const stamp = Date.now();
     const direct = `https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}/releases/latest/download/update-manifest.json`;
     const mirrors = DOWNLOAD_MIRROR_PREFIXES.filter((prefix) => prefix.length > 0).map(
       (prefix) => `${prefix}${direct}`,
     );
-    const urls = [
-      `${PAGES_BASE}/update-manifest.json?t=${stamp}`,
-      `${direct}?t=${stamp}`,
-      ...mirrors.map((url) => `${url}?t=${stamp}`),
-    ];
+    // 国内更新模式：自有 Pages 置顶 + 国内镜像，不再探测 GitHub 直连
+    const urls = domesticOnly
+      ? [`${PAGES_BASE}/update-manifest.json?t=${stamp}`, ...mirrors.map((url) => `${url}?t=${stamp}`)]
+      : [
+          `${PAGES_BASE}/update-manifest.json?t=${stamp}`,
+          `${direct}?t=${stamp}`,
+          ...mirrors.map((url) => `${url}?t=${stamp}`),
+        ];
     return Array.from(new Set(urls));
   },
 

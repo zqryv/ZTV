@@ -56,6 +56,7 @@ import {
   nextHealthOnSuccess,
   noteSourceFailure,
   noteSourceSuccess,
+  resetTransientCooldowns,
   sourceScore,
 } from "@/services/updateSources";
 import { recordDiagnostic } from "@/services/updateDiagnostics";
@@ -107,6 +108,20 @@ export const MIN_ASSET_BYTES = 64 * 1024;
 /** 普通网络抖动在同一源上的首次重试退避（毫秒） */
 const TRANSIENT_RETRY_DELAY_MS = 350;
 
+/**
+ * 一轮分块下载出现「有分块最终没下来」后，最多再自动续传几轮（v2.8.1 第十七轮）。
+ *
+ * 旧实现只要有一个分块在所有源上都失败，就立刻 `pool.abort()` 并整轮抛错，
+ * 已下到 80%~90% 的安装包就此停在原地；上层又因为失败类别不是「纯瞬断」
+ * 而不做自动续传 —— 用户看到的就是「进度到 88% 卡住并中断」。
+ * 现在下载器内部按轮续传：每个源失败只是被冷却，下一轮开始前清掉瞬断冷却、
+ * 重新建池，只补没完成的块；连续多轮仍然失败才真正报错。
+ */
+const CHUNK_ROUNDS = 3;
+
+/** 分块续传轮之间的退避（毫秒），第 n 轮失败后等待 n * 该值 */
+const ROUND_RETRY_DELAY_MS = 700;
+
 /** 等待可用下载槽位的轮询间隔（毫秒），仅在所有源都在途满额时使用 */
 const SLOT_WAIT_MS = 120;
 
@@ -142,6 +157,12 @@ export interface DownloadProgressDetail {
   statusText?: string;
   /** 当前未被致命错误淘汰的候选线路数（供界面展示可用线路规模） */
   activeSources?: number;
+  /**
+   * 是否属于「从头重来」的进度（v2.8.1 第十七轮）。
+   * 增量回退整包、校验失败换源重下等场景会从 0 重新下载，
+   * 界面收到 `restart: true` 时应把进度条归零，而不是用单调锁死旧百分比。
+   */
+  restart?: boolean;
 }
 
 export interface DownloadOptions {
@@ -163,6 +184,8 @@ export interface DownloadOptions {
   chunkTimeoutMs?: number;
   /** 并发 worker 数覆盖，仅测试/调试用 */
   concurrency?: number;
+  /** 分块续传轮数覆盖，仅测试用（默认 CHUNK_ROUNDS） */
+  rounds?: number;
 }
 
 export interface DeltaDownloadStats {
@@ -338,17 +361,26 @@ async function assembleAndVerify(
     minBytes: number;
     expectedSha256?: string;
     strictSize: boolean;
+    /** 拼装/校验阶段的进度回调（doneParts <= totalParts） */
+    onProgress?: (doneParts: number, totalParts: number) => void;
   }
 ): Promise<number> {
-  const { parts, targetPath, total, minBytes, expectedSha256, strictSize } = options;
+  const { parts, targetPath, total, minBytes, expectedSha256, strictSize, onProgress } = options;
   const assemblingPath = `${targetPath}.assembling`;
   if (await blob.fs.exists(assemblingPath)) {
     await blob.fs.unlink(assemblingPath).catch(() => undefined);
   }
   try {
+    let doneParts = 0;
     for (const part of parts) {
       await blob.fs.appendFile(assemblingPath, part, "uri");
+      doneParts += 1;
+      // 每 16 块回报一次，长清单（数百块）拼装时界面不会长时间静止
+      if (onProgress && (doneParts % 16 === 0 || doneParts === parts.length)) {
+        onProgress(doneParts, parts.length);
+      }
     }
+    if (onProgress) onProgress(parts.length, parts.length);
     const st = await blob.fs.stat(assemblingPath);
     const size = Number(st?.size ?? 0);
     if (strictSize) {
@@ -404,6 +436,10 @@ interface SourcePool {
     label: string
   ): Promise<{ url: string; host: string }>;
   getFailures(): UpdateFailure[];
+  /** 带源地址的失败明细（按源聚合，供跨轮次汇总成最终错误） */
+  getFailureEntries(): Array<{ url: string; failure: UpdateFailure }>;
+  /** 本轮被判定为致命（403/404/HTML/忽略 Range）的源，后续轮次不再使用 */
+  getDeadUrls(): string[];
   getUsedUrl(): string;
   lastHost(): string;
   isAborted(): boolean;
@@ -761,6 +797,9 @@ function createSourcePool(options: SourcePoolOptions): SourcePool {
       try {
         await fetchOnce(src, start, end, destPath, expectedLen, label);
         const ms = Math.max(1, Date.now() - startedAt);
+        // 该源后来成功完成了分块：清掉本轮早先记下的失败，避免最终错误汇总里
+        // 混入「已经恢复的老失败」把上层自动续传判定误判为不可重试（88% 中断根因之一）
+        failureByUrl.delete(src.url);
         noteSourceSuccess(src.url, expectedLen, ms);
         // 成功完成一块即证明该源可用，后续可参与多源并发聚合
         src.proven = true;
@@ -802,6 +841,9 @@ function createSourcePool(options: SourcePoolOptions): SourcePool {
   return {
     fetchRange,
     getFailures: () => Array.from(failureByUrl.values()),
+    getFailureEntries: () =>
+      Array.from(failureByUrl.entries()).map(([url, failure]) => ({ url, failure })),
+    getDeadUrls: () => Array.from(dead),
     getUsedUrl: () => usedUrl,
     lastHost: () => lastHostValue,
     isAborted: () => aborted || !!signal?.aborted,
@@ -934,7 +976,7 @@ async function downloadWithRange(
   const emitProgress = (
     host: string,
     percentCap = 99,
-    stage: "downloading" | "verifying" = "downloading",
+    stage: "downloading" | "verifying" | "retrying" = "downloading",
     statusText?: string,
   ): void => {
     if (host) currentHost = host;
@@ -957,29 +999,7 @@ async function downloadWithRange(
   let poolRef: SourcePool | null = null;
   emitProgress(currentHost);
 
-  const pool = createSourcePool({
-    blob,
-    urls,
-    signal,
-    concurrency,
-    timeoutFor,
-    unprovenLocalCooldownMs:
-      options.chunkTimeoutMs && options.chunkTimeoutMs > 0
-        ? Math.min(2000, Math.max(80, options.chunkTimeoutMs * 2))
-        : undefined,
-  });
-  poolRef = pool;
-  let nextChunkIndex = 0;
-  let firstError: unknown = null;
-
-  // 心跳进度：即使某一块正在慢源上等待完成，界面上的速度/线路数也每 2 秒刷新一次
-  const heartbeat = setInterval(() => {
-    if (pool.isAborted() || signal?.aborted || firstError) return;
-    emitProgress(currentHost);
-  }, 2000);
-  (heartbeat as any)?.unref?.();
-
-  const downloadChunk = async (index: number): Promise<void> => {
+  const downloadChunk = async (index: number, activePool: SourcePool): Promise<void> => {
     const start = index * CHUNK;
     const end = Math.min(start + CHUNK, total) - 1;
     const chunkPath = `${chunkDir}/${String(index).padStart(6, "0")}.part`;
@@ -991,40 +1011,114 @@ async function downloadWithRange(
       await blob.fs.unlink(chunkPath).catch(() => undefined);
     }
 
-    const res = await pool.fetchRange(start, end, chunkPath, expectedChunk, `分块 ${index + 1}/${chunkCount}`);
+    const res = await activePool.fetchRange(start, end, chunkPath, expectedChunk, `分块 ${index + 1}/${chunkCount}`);
     doneBytes += expectedChunk;
     emitProgress(res.host);
   };
 
-  const worker = async (): Promise<void> => {
-    while (true) {
-      if (pool.isAborted() || signal?.aborted || firstError) return;
-      const index = nextChunkIndex;
-      nextChunkIndex += 1;
-      if (index >= chunkCount) return;
-      try {
-        await downloadChunk(index);
-      } catch (error) {
-        if (!firstError) firstError = error;
-        pool.abort();
-        return;
-      }
+  /**
+   * 分轮续传（v2.8.1 第十七轮）：
+   * 每一轮用新的源池补下尚未完成的分块；只要还有非致命候选源，
+   * 单轮失败不再直接判整个下载死亡，而是清掉瞬断冷却后进入下一轮。
+   * 连续 `maxRounds` 轮仍失败才把跨轮累计的失败明细抛给上层。
+   */
+  const maxRounds = Math.max(1, Math.min(options.rounds ?? CHUNK_ROUNDS, 6));
+  const deadUrls = new Set<string>();
+  const allFailures = new Map<string, UpdateFailure>();
+  const mergeFailures = (entries: Array<{ url: string; failure: UpdateFailure }>): void => {
+    for (const { url, failure } of entries) {
+      if (!allFailures.has(url)) allFailures.set(url, failure);
     }
   };
 
-  try {
-    await Promise.all(Array.from({ length: Math.max(1, Math.min(concurrency, chunkCount)) }, () => worker()));
-  } finally {
-    clearInterval(heartbeat);
+  let completed = false;
+  let lastError: unknown = null;
+  for (let round = 1; round <= maxRounds; round += 1) {
+    if (signal?.aborted) throw new Error("已取消");
+    const roundUrls = urls.filter((item) => !deadUrls.has(item));
+    if (!roundUrls.length) break;
+    if (round > 1) {
+      // 进入新一轮前清掉 timeout / transient 冷却，让刚才超时但实际可用的主源重新参与，
+      // 否则 90 秒冷却会让续传轮只剩慢/死镜像，很快再次失败（88% 中断根因之一）
+      const cleared = resetTransientCooldowns();
+      const pct = Math.min(99, Math.floor((doneBytes / total) * 100));
+      const statusText = `部分分块中断，已保留 ${pct}%（${doneBytes}/${total} 字节），正在自动换线续传（第 ${round}/${maxRounds} 轮）…`;
+      recordDiagnostic(
+        "retry",
+        `第 ${round - 1}/${maxRounds} 轮有分块未完成，已保留 ${doneBytes}/${total} 字节，清理 ${cleared} 个瞬断冷却后自动续传`,
+        "warn"
+      );
+      emitProgress(currentHost, 99, "retrying", statusText);
+      await delay(ROUND_RETRY_DELAY_MS * (round - 1));
+    }
+
+    const pool = createSourcePool({
+      blob,
+      urls: roundUrls,
+      signal,
+      concurrency,
+      timeoutFor,
+      unprovenLocalCooldownMs:
+        options.chunkTimeoutMs && options.chunkTimeoutMs > 0
+          ? Math.min(2000, Math.max(80, options.chunkTimeoutMs * 2))
+          : undefined,
+    });
+    poolRef = pool;
+    let nextChunkIndex = 0;
+    let firstError: unknown = null;
+
+    // 心跳进度：即使某一块正在慢源上等待完成，界面上的速度/线路数也每 2 秒刷新一次
+    const heartbeat = setInterval(() => {
+      if (pool.isAborted() || signal?.aborted || firstError) return;
+      emitProgress(currentHost);
+    }, 2000);
+    (heartbeat as any)?.unref?.();
+
+    const worker = async (): Promise<void> => {
+      while (true) {
+        if (pool.isAborted() || signal?.aborted || firstError) return;
+        const index = nextChunkIndex;
+        nextChunkIndex += 1;
+        if (index >= chunkCount) return;
+        try {
+          await downloadChunk(index, pool);
+        } catch (error) {
+          if (!firstError) firstError = error;
+          pool.abort();
+          return;
+        }
+      }
+    };
+
+    try {
+      await Promise.all(
+        Array.from({ length: Math.max(1, Math.min(concurrency, chunkCount)) }, () => worker())
+      );
+    } finally {
+      clearInterval(heartbeat);
+    }
+
+    mergeFailures(pool.getFailureEntries());
+    for (const deadUrl of pool.getDeadUrls()) deadUrls.add(deadUrl);
+    if (signal?.aborted) throw new Error("已取消");
+    if (!firstError) {
+      completed = true;
+      break;
+    }
+    lastError = firstError;
+    if (round >= maxRounds) break;
+    // 所有候选源都被判死（403/404/HTML/忽略 Range）→ 再开一轮没有意义
+    if (!urls.some((item) => !deadUrls.has(item))) break;
   }
 
-  if (signal?.aborted) throw new Error("已取消");
-  if (firstError) {
-    const err = firstError as any;
-    if (Array.isArray(err?.failures)) throw firstError;
+  if (!completed) {
+    const failures = Array.from(allFailures.values());
+    if (failures.length === 0 && lastError) {
+      failures.push(classifyUpdateFailure(lastError, "download"));
+    }
     throw buildFailureError(
-      [...pool.getFailures(), classifyUpdateFailure(firstError, "download")],
-      String(err?.message ?? firstError ?? "下载失败")
+      failures,
+      String((lastError as any)?.message ?? lastError ?? "下载失败")
     );
   }
 
@@ -1036,16 +1130,19 @@ async function downloadWithRange(
   }
 
   recordDiagnostic("verify", `分块下载完成，开始拼装并校验（${chunkCount} 块 / ${total} 字节）`);
-  onProgress?.({
+  const verifyingBase = {
     percent: 99,
     receivedBytes: total,
     totalBytes: total,
     sourceHost: currentHost,
     speedBps: 0,
     etaSeconds: 0,
-    stage: "verifying",
+    stage: "verifying" as const,
+    activeSources: poolRef?.getAvailableCount() ?? 0,
+  };
+  onProgress?.({
+    ...verifyingBase,
     statusText: "分块已全部下载，正在拼装并校验安装包完整性…",
-    activeSources: pool.getAvailableCount(),
   });
   const finalSize = await assembleAndVerify(blob, {
     parts: chunks.map((name: string) => `${chunkDir}/${name}`),
@@ -1054,11 +1151,21 @@ async function downloadWithRange(
     minBytes: minBytesFor(total),
     expectedSha256,
     strictSize: false,
+    onProgress: (doneParts, totalParts) => {
+      // 拼装 / 校验阶段也持续回报进度，避免进度条停在 99% 像卡死
+      onProgress?.({
+        ...verifyingBase,
+        statusText:
+          doneParts < totalParts
+            ? `正在拼装安装包分块（${doneParts}/${totalParts}）…`
+            : "拼装完成，正在校验 SHA-256 完整性…",
+      });
+    },
   });
 
   await blob.fs.unlink(chunkDir).catch(() => undefined);
 
-  const usedUrl = pool.getUsedUrl() || urls[0] || "";
+  const usedUrl = poolRef?.getUsedUrl() || urls[0] || "";
   onProgress?.({
     percent: 100,
     receivedBytes: finalSize,
@@ -1415,6 +1522,20 @@ export async function downloadDeltaAsset(
   }
 
   recordDiagnostic("verify", `增量分块就绪（复用 ${reusedChunks}/${chunks.length} 块），开始拼装校验`);
+  const deltaVerifyBase = {
+    receivedBytes: total,
+    totalBytes: total,
+    sourceHost: baseInfo ? "本地缓存" : hostOf(urls[0] ?? ""),
+    speedBps: 0,
+    etaSeconds: 0,
+    stage: "verifying" as const,
+  };
+  onProgress?.({
+    ...deltaVerifyBase,
+    percent: 99,
+    activeSources: (pool as SourcePool | null)?.getAvailableCount(),
+    statusText: "增量分块已就绪，正在拼装并校验新安装包…",
+  });
   const finalSize = await assembleAndVerify(blob, {
     parts,
     targetPath,
@@ -1422,6 +1543,17 @@ export async function downloadDeltaAsset(
     minBytes: 0,
     expectedSha256: manifest.sha256,
     strictSize: true,
+    onProgress: (doneParts, totalParts) => {
+      onProgress?.({
+        ...deltaVerifyBase,
+        percent: 99,
+        activeSources: (pool as SourcePool | null)?.getAvailableCount(),
+        statusText:
+          doneParts < totalParts
+            ? `正在拼装增量分块（${doneParts}/${totalParts}）…`
+            : "拼装完成，正在校验 SHA-256 完整性…",
+      });
+    },
   });
 
   // 4) 清理临时目录

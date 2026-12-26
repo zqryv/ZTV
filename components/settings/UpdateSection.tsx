@@ -31,7 +31,7 @@ import { Colors } from "@/constants/Colors";
 import { useCompactLayout, CompactMetrics } from "@/utils/DesignTokens";
 import { useResponsiveLayout } from "@/hooks/useResponsiveLayout";
 import { formatEta, formatSpeed } from "@/services/updateDiagnostics";
-import { formatUpdateTime, describeCheckResult, describeAutoCheck } from "./updateFormat";
+import { formatUpdateTime, describeCheckResult, describeAutoCheck, describeDomesticUpdate } from "./updateFormat";
 
 export function UpdateSection() {
   const {
@@ -67,7 +67,10 @@ export function UpdateSection() {
     lastKnownVersion,
     autoCheckEnabled,
     setAutoCheckEnabled,
+    domesticUpdateEnabled,
+    setDomesticUpdateEnabled,
   } = useUpdateStore();
+  const domesticOn = !!domesticUpdateEnabled;
 
   const responsive = useResponsiveLayout();
   const metrics = useCompactLayout();
@@ -90,6 +93,10 @@ export function UpdateSection() {
 
   const toggleAutoCheck = () => {
     void setAutoCheckEnabled(!autoCheckEnabled);
+  };
+
+  const toggleDomestic = () => {
+    void setDomesticUpdateEnabled?.(!domesticOn);
   };
 
   return (
@@ -122,6 +129,26 @@ export function UpdateSection() {
         </View>
         <ThemedText style={[dyn.toggleState, autoCheckEnabled ? dyn.toggleStateOn : dyn.toggleStateOff]}>
           {autoCheckEnabled ? "已开启" : "已关闭"}
+        </ThemedText>
+      </FocusablePressable>
+
+      {/* ── 国内更新开关（参考 v2rayN：开启后下载明显提速） ─────────────── */}
+      <FocusablePressable
+        style={[dyn.toggleRow, domesticOn && dyn.toggleRowOn]}
+        onPress={toggleDomestic}
+        accessibilityRole="switch"
+        accessibilityState={{ checked: domesticOn }}
+        accessibilityLabel={`国内更新，当前${domesticOn ? "已开启" : "已关闭"}`}
+      >
+        <View style={dyn.toggleTextBox}>
+          <ThemedText style={dyn.toggleTitle}>国内更新</ThemedText>
+          <ThemedText style={dyn.toggleDesc}>{describeDomesticUpdate(domesticOn)}</ThemedText>
+        </View>
+        <View style={[dyn.track, domesticOn && dyn.trackOn]}>
+          <View style={[dyn.knob, domesticOn && dyn.knobOn]} />
+        </View>
+        <ThemedText style={[dyn.toggleState, domesticOn ? dyn.toggleStateOn : dyn.toggleStateOff]}>
+          {domesticOn ? "已开启" : "已关闭"}
         </ThemedText>
       </FocusablePressable>
 

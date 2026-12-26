@@ -106,6 +106,7 @@ type SourceMode =
   | "html"
   | "always-fail"
   | "fail-second-block"
+  | "fail-late-twice"
   | "ignore-range"
   | "hang"
   | "hang-once";
@@ -187,6 +188,16 @@ function makeFakeBlob(opts: FakeBlobOptions) {
     if (mode === "fail-second-block" && isRange && !isProbe && !failedOnce.has(url)) {
       failedOnce.add(url);
       return Promise.reject(new Error("Connection reset"));
+    }
+
+    // 尾段某一块连续失败两次（模拟下载到 ~88% 时最后几块超时/断流）：第一次失败后
+    // 该源进入瞬断冷却，整轮被中止；下载器应清冷却并自动进入下一轮续传未完成分块
+    if (mode === "fail-late-twice" && isRange && !isProbe && start === 6000) {
+      const fails = (globalThis as any).__lateFailCount ?? 0;
+      if (fails < 2) {
+        (globalThis as any).__lateFailCount = fails + 1;
+        return Promise.reject(new Error("Connection reset"));
+      }
     }
 
     if (mode === "html") {
@@ -878,6 +889,35 @@ describe("分块续传下载", () => {
 
     expect(fs.files.has(TARGET_PATH)).toBe(false);
     expect(fs.files.has(`${TARGET_PATH}.assembling`)).toBe(false);
+  });
+
+  it("尾段分块连续失败后清瞬断冷却并自动进入下一轮续传，不会停在中间进度", async () => {
+    (globalThis as any).__lateFailCount = 0;
+    const { blob } = makeFakeBlob({
+      totalBytes: TEST_TOTAL,
+      behavior: { "u://a": "fail-late-twice" },
+      fs,
+    });
+    const { downloadAsset } = loadDownloader(blob);
+    const percents: number[] = [];
+
+    const result = await downloadAsset({
+      urls: ["u://a"],
+      targetUri: TARGET,
+      expectedBytes: TEST_TOTAL,
+      chunkSize: TEST_CHUNK,
+      concurrency: 2,
+      onProgress: (d) => percents.push(d.percent),
+    });
+
+    expect(result.bytes).toBe(TEST_TOTAL);
+    expect(fs.files.get(TARGET_PATH)).toEqual(
+      Array.from({ length: TEST_TOTAL }, (_, i) => i % 251)
+    );
+    // 过程中出现过头段进度（>0）且最终到达 100%，没有卡在中间百分比中断
+    expect(percents.some((p) => p >= 30 && p < 100)).toBe(true);
+    expect(percents[percents.length - 1]).toBe(100);
+    (globalThis as any).__lateFailCount = 0;
   });
 
   it("进度回调不会因为换源 / 重试而倒退", async () => {

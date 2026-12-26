@@ -11,9 +11,12 @@
 import { UPDATE_CONFIG, DOWNLOAD_MIRROR_PREFIXES } from "@/constants/UpdateConfig";
 import {
   DOWNLOAD_MIRROR_PREFIXES as CHANNEL_MIRROR_PREFIXES,
+  getDomesticUpdateEnabled,
   getGithubOfficialAssetInfo,
   getReleaseAssetUrls,
   getVersionChannelUrls,
+  resetDomesticUpdateCache,
+  setDomesticUpdateEnabled,
   setUpdateRegion,
 } from "@/services/updateChannels";
 
@@ -226,5 +229,47 @@ describe("getGithubOfficialAssetInfo（GitHub 官方 Asset API 下载通道）",
       }),
     })) as unknown as typeof fetch;
     expect(await getGithubOfficialAssetInfo(evilDirect)).toBeNull();
+  });
+});
+
+describe("「国内更新」开关（v2.8.1 第十七轮，参考 v2rayN）", () => {
+  afterEach(async () => {
+    await setDomesticUpdateEnabled(false);
+    await setUpdateRegion("auto");
+  });
+
+  it("默认关闭；开启后持久化，清掉内存缓存仍能读回", async () => {
+    resetDomesticUpdateCache();
+    expect(await getDomesticUpdateEnabled()).toBe(false);
+    await setDomesticUpdateEnabled(true);
+    resetDomesticUpdateCache();
+    expect(await getDomesticUpdateEnabled()).toBe(true);
+  });
+
+  it("开启后安装包候选只保留国内镜像，不再包含 GitHub 直连", async () => {
+    await setUpdateRegion("auto");
+    await setDomesticUpdateEnabled(true);
+    const urls = await getReleaseAssetUrls(DIRECT);
+    expect(urls.length).toBeGreaterThanOrEqual(9);
+    expect(urls).not.toContain(DIRECT);
+    for (const url of urls) {
+      expect(url.endsWith(DIRECT)).toBe(true);
+      expect(url).not.toBe(DIRECT);
+    }
+
+    const manifestUrls = UPDATE_CONFIG.getUpdateManifestUrls(true);
+    expect(manifestUrls[0]).toContain("/update-manifest.json");
+    expect(manifestUrls.some((url) => url.startsWith("https://github.com/"))).toBe(false);
+
+    const deltaUrls = UPDATE_CONFIG.getDeltaManifestUrls("2.8.1", "ZTV-v2.8.1-android-tv.apk", true);
+    expect(deltaUrls[0]).toContain("/deltas/");
+    expect(deltaUrls.some((url) => url.startsWith("https://github.com/"))).toBe(false);
+  });
+
+  it("关闭后恢复直连兜底", async () => {
+    await setDomesticUpdateEnabled(false);
+    await setUpdateRegion("auto");
+    const urls = await getReleaseAssetUrls(DIRECT);
+    expect(urls).toContain(DIRECT);
   });
 });

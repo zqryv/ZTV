@@ -5,11 +5,14 @@ import {
   DEFAULT_SPEED_BPS,
   FATAL_COOLDOWN_MS,
   TIMEOUT_COOLDOWN_MS,
+  getSourceHealthSnapshot,
   hostOfUrl,
   nextHealthOnFailure,
   nextHealthOnSuccess,
+  noteSourceFailure,
   rankUrlsByHealth,
   resetSourceHealth,
+  resetTransientCooldowns,
   sourceScore,
   type SourceHealthMap,
 } from "@/services/updateSources";
@@ -79,6 +82,7 @@ describe("updateSources 纯函数", () => {
     expect(fatal.cooldownUntil).toBe(now + FATAL_COOLDOWN_MS);
     expect(fatal.speedBps).toBe(180_000);
     expect(fatal.lastError).toBe("404");
+    expect(fatal.lastKind).toBe("fatal");
 
     const timeout1 = nextHealthOnFailure(undefined, { kind: "timeout", now });
     expect(timeout1.cooldownUntil).toBe(now + TIMEOUT_COOLDOWN_MS);
@@ -114,6 +118,25 @@ describe("updateSources 纯函数", () => {
 
     // 没有档案的源使用默认速度，按原始顺序稳定排序
     expect(rankUrlsByHealth([URL_A, URL_B, URL_C], {}, now)).toEqual([URL_A, URL_B, URL_C]);
+  });
+
+  it("resetTransientCooldowns：只清 timeout/transient 冷却，保留 fatal 的 10 分钟冷却", async () => {
+    await resetSourceHealth();
+    noteSourceFailure(URL_B, "timeout", "下载超时（12 秒无响应）");
+    noteSourceFailure(URL_C, "fatal", "HTTP 403");
+    const before = getSourceHealthSnapshot();
+    expect(before["ghproxy.net"]?.cooldownUntil ?? 0).toBeGreaterThan(Date.now());
+    expect(before["ghfast.top"]?.cooldownUntil ?? 0).toBeGreaterThan(Date.now());
+    expect(before["ghproxy.net"]?.lastKind).toBe("timeout");
+
+    const cleared = resetTransientCooldowns();
+    expect(cleared).toBeGreaterThanOrEqual(1);
+    const after = getSourceHealthSnapshot();
+    expect(after["ghproxy.net"]?.cooldownUntil).toBe(0);
+    expect(after["ghproxy.net"]?.failStreak).toBeLessThanOrEqual(1);
+    // fatal 源不被清理，避免续传轮反复踩 403/404 死源
+    expect(after["ghfast.top"]?.cooldownUntil ?? 0).toBeGreaterThan(Date.now());
+    expect(after["ghfast.top"]?.lastKind).toBe("fatal");
   });
 
   it("resetSourceHealth 可清空档案", async () => {

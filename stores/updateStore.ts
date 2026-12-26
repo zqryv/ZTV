@@ -86,6 +86,14 @@ interface UpdateState {
    * 卸载重装来停。现在它是可持久化的用户偏好，设置页有明确开关。
    */
   autoCheckEnabled: boolean;
+  /**
+   * 「国内更新」开关（v2.8.1 第十七轮新增，参考 v2rayN）。
+   *
+   * 开启后版本检查 / 更新清单 / 增量清单 / 安装包下载全部走自有 Pages 与国内
+   * 可达加速镜像，跳过 GitHub 直连与 api.github.com 官方探测；偏好持久化，
+   * 重启后仍然生效。设置页与更新弹窗都提供开关。
+   */
+  domesticUpdateEnabled: boolean;
 
   // 操作
   checkForUpdate: (silent?: boolean) => Promise<void>;
@@ -103,6 +111,8 @@ interface UpdateState {
   skipThisVersion: () => Promise<void>;
   /** 打开 / 关闭自动检查，并同步启停常驻自动更新循环 */
   setAutoCheckEnabled: (enabled: boolean) => Promise<void>;
+  /** 打开 / 关闭「国内更新」（持久化，立即影响后续检查与下载选源） */
+  setDomesticUpdateEnabled: (enabled: boolean) => Promise<void>;
   reset: () => void;
 }
 
@@ -155,6 +165,7 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
   initialized: false,
   lastKnownVersion: "",
   autoCheckEnabled: UPDATE_CONFIG.AUTO_CHECK,
+  domesticUpdateEnabled: false,
 
   checkForUpdate: async (silent = false) => {
     if (get().checking) return;
@@ -315,9 +326,16 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
         downloadUrl,
         fileName,
         (progress, detail?: DownloadProgressDetail) => {
-          // 进度只增不减：换源、重试、重算分块都可能让瞬时值回落，
-          // 但用户看到的进度条绝不应该倒着走。
-          const next = Math.max(lastPercent, Math.min(100, progress));
+          /**
+           * 进度一般只增不减：换源、重试、重算分块都可能让瞬时值回落。
+           * 例外是 `detail.restart`（增量回退整包、校验失败重下）：这类场景
+           * 确实是从 0 重新下载，必须把进度归零，否则界面会锁死在旧百分比
+           * （旧实现 88% 长时间不动正是由此放大的）。
+           */
+          const restart = !!detail?.restart;
+          const next = restart
+            ? Math.max(0, Math.min(100, progress))
+            : Math.max(lastPercent, Math.min(100, progress));
           lastPercent = next;
           const detailStage = detail?.stage;
           set({
@@ -336,9 +354,11 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
             downloadStatusText: detail?.statusText ?? get().downloadStatusText,
             downloadActiveSources: detail?.activeSources ?? get().downloadActiveSources,
             downloadReceivedBytes:
-              detail && detail.receivedBytes > 0
-                ? detail.receivedBytes
-                : get().downloadReceivedBytes,
+              restart
+                ? Math.max(0, detail?.receivedBytes ?? 0)
+                : detail && detail.receivedBytes > 0
+                  ? detail.receivedBytes
+                  : get().downloadReceivedBytes,
             downloadTotalBytes:
               detail && detail.totalBytes > 0 ? detail.totalBytes : get().downloadTotalBytes,
           });
@@ -403,7 +423,7 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
         cancelled: false,
         error: detail ? `${message}（${detail}）` : message,
         downloadStage: "idle",
-        downloadStatusText: "下载未完成：已下载的分块已保留，可直接续传或使用加速直链兜底",
+        downloadStatusText: "下载未完成：已下载分块已保留，可点「继续/重试下载」续传，或开启「国内更新」/ 使用加速直链兜底",
         downloadSpeedBps: 0,
         downloadEtaSeconds: 0,
         rollbackAvailable: !!rollbackInfo,
@@ -447,6 +467,7 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
       return;
     }
     try {
+      set({ downloadStatusText: "正在二次校验安装包并调起系统安装…", error: null });
       await updateService.installApk(downloadedPath, assetSha256 || undefined);
       set({
         showUpdateModal: false,
@@ -562,6 +583,28 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
     }
   },
 
+  /**
+   * 开关「国内更新」（v2.8.1 第十七轮，参考 v2rayN）。
+   *
+   * 立即改内存态 + 持久化（由 updateChannels 写入 AsyncStorage）+ 记一条诊断，
+   * 后续的检查更新与安装包下载都会按国内优先通道选址。
+   */
+  setDomesticUpdateEnabled: async (enabled: boolean) => {
+    set({ domesticUpdateEnabled: enabled });
+    try {
+      await updateService.setDomesticUpdateEnabled?.(enabled);
+      recordDiagnostic(
+        "check",
+        enabled
+          ? "已开启国内更新：检查与下载优先使用自有 Pages 与国内加速镜像"
+          : "已关闭国内更新：恢复自动选址（含 GitHub 直连兜底）",
+      );
+      set({ diagnostics: formatDiagnostics(getDiagnostics(8)) });
+    } catch (error) {
+      logger.warn("保存国内更新开关失败:", error);
+    }
+  },
+
   reset: () =>
     set({
       downloading: false,
@@ -599,6 +642,9 @@ export const initUpdateStore = async () => {
     const snapshot = await updateService.getCachedVersionInfo().catch(() => null);
     await loadDiagnostics().catch(() => undefined);
     const rollbackInfo = await updateService.getRollbackInfo?.().catch(() => null);
+    const domesticUpdateEnabled = !!(await updateService
+      .getDomesticUpdateEnabled?.()
+      .catch(() => false));
     // 只有明确存过 "0" 才算用户关掉了；没存过（新装 / 升级）沿用默认值
     const autoCheckEnabled = autoCheckRaw === null ? UPDATE_CONFIG.AUTO_CHECK : autoCheckRaw === "1";
     useUpdateStore.setState({
@@ -607,6 +653,7 @@ export const initUpdateStore = async () => {
       notifiedBuildId: notifiedBuildId || null,
       lastKnownVersion: snapshot?.version ? normalizeAppVersion(snapshot.version) : "",
       autoCheckEnabled,
+      domesticUpdateEnabled,
       rollbackAvailable: !!rollbackInfo,
       diagnostics: formatDiagnostics(getDiagnostics(8)),
       initialized: true,

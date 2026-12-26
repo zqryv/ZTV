@@ -56,6 +56,15 @@ export interface SourceHealth {
   lastOkAt: number;
   /** 最近一次失败原因（诊断用） */
   lastError?: string;
+  /**
+   * 最近一次失败的类别（v2.8.1 第十七轮新增）。
+   *
+   * 冷却必须区分「这个源已经没救了（403/404/HTML 拦截 → fatal）」与
+   * 「只是刚才抖了一下 / 超时（timeout / transient）」：后者在浏览器
+   * 重试或自动续传轮里应允许重新探测，否则一个 90 秒的超时冷却会让
+   * 最快的主源在续传时直接消失，剩下慢/死镜像很快再次失败。
+   */
+  lastKind?: SourceFailureKind;
 }
 
 export type SourceHealthMap = Record<string, SourceHealth>;
@@ -124,6 +133,7 @@ export function nextHealthOnSuccess(
     lastOkAt: now,
   };
 }
+/** 兼容旧数据：成功一次后清掉 lastKind（由 safeParse 保留未清理的旧值也无妨） */
 
 /** 失败后的健康度更新：按错误类型决定冷却时长并衰减速度估计 */
 export function nextHealthOnFailure(
@@ -147,6 +157,7 @@ export function nextHealthOnFailure(
     cooldownUntil,
     lastOkAt: base.lastOkAt,
     lastError: failure.message,
+    lastKind: failure.kind,
   };
 }
 
@@ -189,6 +200,10 @@ const safeParse = (raw: string | null): SourceHealthMap => {
         cooldownUntil: Number(value.cooldownUntil) || 0,
         lastOkAt: Number(value.lastOkAt) || 0,
         lastError: typeof value.lastError === "string" ? value.lastError : undefined,
+        lastKind:
+          value.lastKind === "fatal" || value.lastKind === "timeout" || value.lastKind === "transient"
+            ? value.lastKind
+            : undefined,
       };
     }
     return out;
@@ -263,6 +278,38 @@ export function noteSourceFailure(
   const host = hostOfUrl(url);
   cache[host] = nextHealthOnFailure(cache[host], { kind, message, now });
   schedulePersist();
+}
+
+/**
+ * 清除所有「非致命」冷却与连败计数（v2.8.1 第十七轮新增）。
+ *
+ * 触发时机：
+ *  - 一个分块在多个源上失败、准备进入下一轮重试前；
+ *  - updateService 的自动续传轮开始前（配合 ignoreTransientCooldown）。
+ *
+ * 只清 timeout / transient；fatal（403/404/HTML/忽略 Range）的 10 分钟冷却保留，
+ * 避免把已确认失效的镜像重新拉回来拖慢每一轮。返回被清除的主机数，便于诊断。
+ */
+export function resetTransientCooldowns(now = Date.now()): number {
+  if (!cache) return 0;
+  let cleared = 0;
+  for (const [host, item] of Object.entries(cache)) {
+    if (!item) continue;
+    const transient =
+      item.lastKind !== "fatal" &&
+      (item.cooldownUntil > now || item.failStreak > 0 || item.lastKind === "timeout" || item.lastKind === "transient");
+    if (!transient) continue;
+    const hadCooldown = item.cooldownUntil > 0 || item.failStreak > 0;
+    cache[host] = {
+      ...item,
+      cooldownUntil: 0,
+      // 只保留最多 1 次连败用于排序惩罚；再失败会重新进入冷却
+      failStreak: Math.min(item.failStreak, 1),
+    };
+    if (hadCooldown) cleared += 1;
+  }
+  if (cleared > 0) schedulePersist();
+  return cleared;
 }
 
 /** 仅测试使用：清空内存与持久化档案 */
