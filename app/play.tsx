@@ -19,6 +19,8 @@ import usePlayerStore, { selectCurrentEpisode } from "@/stores/playerStore";
 import { useResponsiveLayout } from "@/hooks/useResponsiveLayout";
 import { useVideoHandlers } from "@/hooks/useVideoHandlers";
 import { useAdFilteredUrl } from "@/hooks/useAdFilteredUrl";
+import { useVideoCache } from "@/hooks/useVideoCache";
+import { useVideoCachePrefetch } from "@/hooks/useVideoCachePrefetch";
 import { useAdBlockStore } from "@/stores/adBlockStore";
 import Logger from '@/utils/Logger';
 
@@ -100,30 +102,63 @@ export default function PlayScreen() {
   const source = sourceStr || detail?.source;
   const id = videoId || detail?.id.toString();
   const title = videoTitle || detail?.title;
-  const {
-    isLoading,
-    showControls,
-    // showNextEpisodeOverlay,
-    initialPosition,
-    introEndTime,
-    playbackRate,
-    setVideoRef,
-    handlePlaybackStatusUpdate,
-    setShowControls,
-    // setShowNextEpisodeOverlay,
-    reset,
-    loadVideo,
-  } = usePlayerStore();
+  /**
+   * 逐项订阅播放状态：旧实现 `usePlayerStore()` 不带选择器，会订阅整个 store，
+   * 导致每次原生播放进度回调（status 每秒更新多次）都整页重渲染，包括 <Video>
+   * 与全部弹窗，JS 线程持续繁忙，是播放中遥控器/进度条卡顿的直接原因之一。
+   */
+  const isLoading = usePlayerStore((s) => s.isLoading);
+  const showControls = usePlayerStore((s) => s.showControls);
+  const initialPosition = usePlayerStore((s) => s.initialPosition);
+  const introEndTime = usePlayerStore((s) => s.introEndTime);
+  const playbackRate = usePlayerStore((s) => s.playbackRate);
+  const setVideoRef = usePlayerStore((s) => s.setVideoRef);
+  const handlePlaybackStatusUpdate = usePlayerStore((s) => s.handlePlaybackStatusUpdate);
+  const setShowControls = usePlayerStore((s) => s.setShowControls);
+  const reset = usePlayerStore((s) => s.reset);
+  const loadVideo = usePlayerStore((s) => s.loadVideo);
+  const episodes = usePlayerStore((s) => s.episodes);
+  const currentEpisodeIndex = usePlayerStore((s) => s.currentEpisodeIndex);
   const currentEpisode = usePlayerStore(selectCurrentEpisode);
 
-  // 去广告：在把地址交给原生播放器之前完成 m3u8 清洗（早期版本）
+  // 去广告：在把地址交给原生播放器之前完成 m3u8 清洗（命中本地缓存则零等待）
   const adBlockEnabled = useAdBlockStore((s) => s.enabled);
-  const { filteredUrl, pending: adFilterPending } = useAdFilteredUrl({
+  const {
+    filteredUrl,
+    pending: adFilterPending,
+    invalidate: invalidateFiltered,
+  } = useAdFilteredUrl({
     url: currentEpisode?.url,
     source,
     id,
     episodeIndex,
   });
+
+  // 直链视频缓存：命中本地 file:// 缓存时直接播放，未命中保持远程地址
+  const { cachedUri, invalidate: invalidateVideoCache } = useVideoCache({
+    url: currentEpisode?.url,
+    source,
+    id,
+    episodeIndex,
+  });
+
+  // 观看当前集时后台预取下一集（清洗播放列表 / 直链视频）
+  useVideoCachePrefetch({
+    episodes,
+    currentEpisodeIndex,
+    source,
+    id,
+  });
+
+  const localPlaybackUrl = filteredUrl || cachedUri;
+
+  const onLocalCacheError = useCallback(() => {
+    if (filteredUrl) {
+      void invalidateFiltered();
+    } else if (cachedUri) {
+      void invalidateVideoCache();
+    }
+  }, [filteredUrl, cachedUri, invalidateFiltered, invalidateVideoCache]);
 
   /**
    * 去广告开着、且本集正在清洗时，暂缓挂载播放器。
@@ -137,7 +172,7 @@ export default function PlayScreen() {
    * 保证关掉开关的用户零延迟起播。
    */
   const holdForAdFilter =
-    adBlockEnabled && adFilterPending && !!currentEpisode?.url && !filteredUrl;
+    adBlockEnabled && adFilterPending && !!currentEpisode?.url && !filteredUrl && !cachedUri;
 
   // 使用Video事件处理hook
   const { videoProps } = useVideoHandlers({
@@ -149,7 +184,8 @@ export default function PlayScreen() {
     handlePlaybackStatusUpdate,
     deviceType,
     detail: detail || undefined,
-    playbackUrl: filteredUrl,
+    playbackUrl: localPlaybackUrl,
+    onLocalCacheError,
   });
 
   // TV遥控器处理 - 总是调用hook，但根据设备类型决定是否使用结果

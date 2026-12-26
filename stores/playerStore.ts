@@ -238,8 +238,11 @@ const usePlayerStore = create<PlayerState>((set, get) => ({
   },
 
   playEpisode: async (index) => {
-    const { episodes, videoRef } = get();
+    const { episodes, videoRef, currentEpisodeIndex } = get();
     if (index >= 0 && index < episodes.length) {
+      const previousUrl = episodes[currentEpisodeIndex]?.url;
+      const nextUrl = episodes[index]?.url;
+      const sourceChanged = !!nextUrl && nextUrl !== previousUrl;
       set({
         currentEpisodeIndex: index,
         showNextEpisodeOverlay: false,
@@ -247,6 +250,11 @@ const usePlayerStore = create<PlayerState>((set, get) => ({
         progressPosition: 0,
         seekPosition: 0,
       });
+      // 切集后 <Video source> 会随 currentEpisode 变化自动加载新地址并由
+      // shouldPlay / onLoad 起播；此时再立刻 replayAsync 会与 source 切换竞态，
+      // 触发重复 load / seek（表现为切集后短暂卡顿或黑屏）。仅当地址未变
+      // （如重复播放同一地址）时才需要手动 replay。
+      if (sourceChanged) return;
       try {
         await videoRef?.current?.replayAsync();
       } catch (error) {
@@ -410,16 +418,32 @@ const usePlayerStore = create<PlayerState>((set, get) => ({
       get()._savePlayRecord();
 
       const isNearEnd = newStatus.positionMillis / newStatus.durationMillis > 0.95;
-      if (isNearEnd && currentEpisodeIndex < episodes.length - 1 && !outroStartTime) {
-        set({ showNextEpisodeOverlay: true });
-      } else {
-        set({ showNextEpisodeOverlay: false });
+      const shouldShowOverlay =
+        isNearEnd && currentEpisodeIndex < episodes.length - 1 && !outroStartTime;
+      // 仅在状态真正变化时 set，避免临近片尾时每个进度回调都触发额外重渲染
+      if (shouldShowOverlay !== get().showNextEpisodeOverlay) {
+        set({ showNextEpisodeOverlay: shouldShowOverlay });
       }
     }
 
     if (newStatus.didJustFinish) {
       if (currentEpisodeIndex < episodes.length - 1) {
         playEpisode(currentEpisodeIndex + 1);
+      }
+    }
+
+    // 高频进度回调去重：位置与播放/缓冲状态都没变时不写 store，
+    // 减少订阅者（进度条 / 控制条）的无意义重渲染，让 JS 线程把时间留给解码。
+    const prevStatus = get().status;
+    if (prevStatus?.isLoaded) {
+      const positionUnchanged = prevStatus.positionMillis === newStatus.positionMillis;
+      const flagsUnchanged =
+        prevStatus.isPlaying === newStatus.isPlaying &&
+        prevStatus.isBuffering === newStatus.isBuffering &&
+        prevStatus.durationMillis === newStatus.durationMillis &&
+        prevStatus.rate === newStatus.rate;
+      if (positionUnchanged && flagsUnchanged && !newStatus.didJustFinish) {
+        return;
       }
     }
 

@@ -20,6 +20,11 @@ interface UseVideoHandlersProps {
    * 因此去广告失败不会影响正常播放。
    */
   playbackUrl?: string;
+  /**
+   * 本地缓存源（file:// 清洗播放列表或直链视频缓存）播放失败时回调。
+   * 页面据此清掉坏缓存并回退原始地址，而不是直接判定整条播放源失败。
+   */
+  onLocalCacheError?: () => void;
 }
 
 export const useVideoHandlers = ({
@@ -32,6 +37,7 @@ export const useVideoHandlers = ({
   deviceType,
   detail,
   playbackUrl,
+  onLocalCacheError,
 }: UseVideoHandlersProps) => {
   /**
    * 实际交给播放器的地址：优先用去广告后的本地播放列表。
@@ -76,6 +82,14 @@ export const useVideoHandlers = ({
     if (!currentEpisode?.url) return;
     
     console.error(`[ERROR] Video playback error:`, error);
+
+    // 本地缓存文件（file:// / blob:）播放失败：清掉坏缓存并回退原始地址重试，
+    // 不直接判定整条播放源失败（避免缓存损坏导致「换源」黑屏）。
+    if (playbackUrl && /^(file:|blob:)/i.test(playbackUrl) && onLocalCacheError) {
+      console.warn(`[ERROR] Local cached source failed, fallback to original url: ${playbackUrl}`);
+      onLocalCacheError();
+      return;
+    }
     
     // 检测SSL证书错误和其他网络错误
     const errorString = (error as any)?.error?.toString() || error?.toString() || '';
@@ -111,7 +125,7 @@ export const useVideoHandlers = ({
       });
       usePlayerStore.getState().handleVideoError('other', currentEpisode.url);
     }
-  }, [currentEpisode?.url]);
+  }, [currentEpisode?.url, playbackUrl, onLocalCacheError]);
 
   // 优化的Video组件props
   const videoProps = useMemo(() => ({

@@ -4,7 +4,28 @@
 
 ## ✨ ZTV 功能
 
-### 本轮优化（v2.8.1 · 首页 / 电视 / ok台 / 在线音乐四界面重设计 + 显示完整无裁切 + 版本统一 2.8.1）
+### 本轮优化（v2.8.1 · 视频播放卡顿排查 + 新增视频缓存机制 + 播放性能优化）
+
+- **卡顿排查结论（确认：此前软件没有任何视频缓存）**
+  - 点播视频由 `app/play.tsx` 的 `expo-av <Video source={{ uri }}>` 直接请求远程地址，**此前仅有收音机/音频离线缓存（`services/offlineCache.ts`）与去广告播放列表临时文件（`services/hlsAdFilter.ts`），没有任何视频文件缓存、下一集预取或清洗结果复用**。
+  - **根因一（冷启动 + 无预取）**：每次切集 / 重进都重新走网络拉流，无任何本地预热，弱网或 CDN 抖动时缓冲不足直接表现为卡顿。
+  - **根因二（去广告重复等待）**：`hooks/useAdFilteredUrl.ts` 每集都要重新拉取并清洗 m3u8（最长等待 3.5s），期间 `holdForAdFilter` 暂缓挂载播放器；切集先黑屏等清洗，且清洗结果不跨集复用。
+  - **根因三（高频重渲染）**：`app/play.tsx` 旧代码 `usePlayerStore()` 不带选择器，订阅整个播放 store，原生播放进度每次回调（每秒多次）都让整页重渲染（含 `<Video>`、弹窗、进度条）；`SeekingBar` 隐藏时也订阅整个 store；`playerStore.handlePlaybackStatusUpdate` 每次回调无条件 `set({ status, progressPosition })`，临近片尾每个回调还额外 `set({ showNextEpisodeOverlay })`，JS 线程持续繁忙，拖累解码与遥控器响应。
+  - **根因四（切集竞态）**：`playEpisode` 更新 `currentEpisodeIndex` 后立即 `replayAsync()`，与 `<Video source>` 随新集地址切换的自动加载相互竞态，易触发重复 load/seek，表现为切集瞬间卡顿或黑屏。
+- **新增视频缓存机制（新增 `services/videoCache.ts`、`services/videoCache.web.ts`、`services/videoCacheShared.ts`、`stores/videoCacheStore.ts`、`hooks/useVideoCache.ts`、`hooks/useVideoCachePrefetch.ts`、`components/settings/VideoCacheSection.tsx`）**
+  - **两层缓存**：① 去广告清洗后的播放列表按集持久化缓存 24 小时（同时缓存「本集无广告」结论，`changed=false` 不写文件），命中后 `useAdFilteredUrl` 直接返回本地 `file://` 播放列表，零等待、不阻塞播放器挂载；未命中再按原 3.5s 超时兜底拉取并落盘。② 直链视频（mp4 / mkv / mov 等）整文件下载到应用私有目录 `ztv-video-cache/videos/`，命中后直接播放本地文件；HLS 分片不做整文件缓存（原生播放器直接消费远端 m3u8，避免本地代理引入新的卡顿点）。
+  - **后台预取下一集**：观看当前集 6 秒后（先让起播稳定）串行预取下一集播放列表；WiFi / 有线网络下同时缓存下一集直链视频，并在 14 秒后把当前集直链视频边看边缓存，切集直接命中本地缓存。所有预取串行、失败静默、仅 WiFi 下载大文件，不抢当前播放带宽。
+  - **可靠性与配额**：同一集并发下载去重；先写 `.part` 临时文件，校验体积（≥16KB）后原子改名；失败 / 过小 / 单文件超过配额均自动清理临时文件并回退在线播放；超出配额按最近访问时间 LRU 淘汰；索引存 AsyncStorage（`ztv_video_cache_index_v1` 等），配置存 `ztv_video_cache_config_v1`（默认开启 / 预加载下一集 / 512MB，可选 512MB、1GB、2GB、4GB）。
+  - **坏缓存自愈**：`useVideoHandlers` 新增 `onLocalCacheError`，本地清洗播放列表或直链缓存播放失败时清掉坏文件并回退原始地址重试，不直接判定整条播放源失败（`useAdFilteredUrl` 增加 `invalidate()` 并在本次会话 bypass 坏缓存）。
+  - **设置页入口**：设置页新增「视频播放缓存」区（`app/settings.tsx` 接入 `VideoCacheSection`，key `videocache`），支持启用开关、预加载下一集开关、容量上限选择、已用容量 / 文件数展示与一键清理（清空直链缓存与播放列表缓存，保留配置）；Web 端由 `videoCache.web.ts` 用 Cache API 提供同接口实现。
+- **播放性能优化（`app/play.tsx`、`components/SeekingBar.tsx`、`stores/playerStore.ts`、`hooks/useVideoHandlers.ts`）**
+  - `app/play.tsx` 改为逐项选择器订阅播放状态，原生进度回调不再导致整页重渲染；`SeekingBar` 仅在拖动进度时订阅状态，隐藏时零重渲染。
+  - `playerStore.handlePlaybackStatusUpdate` 增加进度去重（位置与播放/缓冲/时长/倍速均未变化时不写 store）与 `showNextEpisodeOverlay` 仅变化时写入。
+  - `playEpisode` 在新集地址发生变化时不再调用 `replayAsync()`，交由 `<Video source>` 更新 + `shouldPlay / onLoad` 起播，消除切集竞态；地址未变时保留原 replay 逻辑。
+- **版本号统一 2.8.1**：本轮未引入任何其它版本字面量，`package.json`、`app.json`、`desktop/package.json`、鸿蒙 `oh-package.json5` 与 `AppScope/app.json5`（versionName 2.8.1 / versionCode 2008001）、`build-info.json` 保持一致；`npm run verify:version` 19/19、`verify:harmony-version` 通过。本轮版本号相关文件范围为：新增缓存与设置界面不新增版本常量（统一复用 `APP_DISPLAY_VERSION = "2.8.1"`），版本校验覆盖上述配置文件与更新/卡拉OK相关源码。
+- **验证方式**：`npx tsc --noEmit` 通过；`npx eslint` 改动文件 0 error / 0 warning；`npx jest --runInBand` 42 suites / 477 tests 全部通过（新增 `services/__tests__/videoCache.test.ts` 21 个用例：直链判定、缓存键、配置收敛、下载成功/过小/失败/超配额/关闭开关/并发去重、LRU 淘汰、文件丢失自愈、清理、播放列表缓存增删查/TTL 过期/无广告结论、预取命中复用不再请求）；`verify:version`(19/19)、`verify:harmony`(43/43)、`verify:harmony-version` OK、`verify:refactor`(101/101)、`verify:modules`(47/47)、`verify:matrix`(246/246)、`verify:audio`(14/14)、`verify:live-tv`(13/13)、`verify:karaoke`(9/9) 全部通过。
+
+### 上一轮优化（v2.8.1 · 首页 / 电视 / ok台 / 在线音乐四界面重设计 + 显示完整无裁切 + 版本统一 2.8.1）
 
 - **显示不完整 / 裁切 / 重叠的根因修复（`hooks/useResponsiveLayout.ts`、`components/VideoCard.tv.tsx`、`components/VideoCard.tablet.tsx`、`components/VideoCard.mobile.tsx`、`components/CustomScrollView.tsx`）**
   - **根因**：TV 端 `VideoCard.tv` 写死 160×240、自带左右外边距，`useResponsiveLayout` 的电视分支又固定 5 列 160 宽，`CustomScrollView` 旧实现再用 `space-around` + 额外 `marginRight` 拼行 —— 卡片实际宽度大于格子宽度，相邻卡片互相压住、最右一列被屏幕裁切，行距与列距也不一致。
@@ -34,7 +55,7 @@
 - **版本号统一 2.8.1**：首页、ok台、在线音乐界面副标题通过 `APP_DISPLAY_VERSION` 展示 `v2.8.1`（电视播放画面按纯净要求不显示文字）；`package.json`、`app.json`、`desktop/package.json`、鸿蒙 `oh-package.json5` 与 `AppScope/app.json5`（versionName 2.8.1 / versionCode 2008001）、`build-info.json` 保持一致，`npm run verify:version` 19/19，未引入任何其它版本字面量。
 - **验证方式**：`npx tsc --noEmit` 通过；`npx eslint` 改动文件通过；`npx jest --runInBand` 全部套件通过（新增 `hooks/__tests__/useResponsiveLayout.test.ts` 校验 1080p 电视 / 4K / 机顶盒网格行宽不溢出，音乐页与 ok台测试增加 `v2.8.1` 版本展示断言）；`verify:version`(19/19)、`verify:refactor`(101/101)、`verify:modules`(47/47)、`verify:matrix`(246/246)、`verify:karaoke`(9/9)、`verify:live-tv`(13/13)、`verify:harmony`、`verify:harmony-version`、`verify:audio` 全部通过。
 
-### 上一轮优化（v2.8.1 · 自动更新 88% 中断根治 + v2rayN 风格「国内更新」开关 + 续传与降级强化）
+### 更早优化（三）（v2.8.1 · 自动更新 88% 中断根治 + v2rayN 风格「国内更新」开关 + 续传与降级强化）
 
 - **88% 中断根因定位与修复（`services/updateDownloader.ts`、`services/updateService.ts`、`services/updateSources.ts`、`utils/updateErrors.ts`、`stores/updateStore.ts`）**
   - **根因链**：① 分块下载器「单块全源失败即一票否决」——任一 worker 抛错即 `pool.abort()` 中止整轮，已下约 80–90% 分块虽保留但下载被判失败；② 自动续传条件过窄——要求所有失败类别都属于 `network-unreachable / stalled / http-status`，而分块超时文案「下载超时（N 秒无响应）」被 `classifyUpdateFailure` 归入 `unknown`，最后几块超时直接判不可重试；③ 续传轮开始前未清理 90 秒 `TIMEOUT_COOLDOWN_MS` 冷却，最快的主源（自有 Pages）在续传时仍被排除，只剩慢源/失效镜像再次失败；④ `updateStore` 进度 `Math.max(lastPercent, progress)` 单调锁死——增量失败回退整包、校验失败换源重下时真实进度从 0 重算，界面却一直停在 88%；⑤ 拼装与 SHA-256 校验阶段无进度回报，进度停在 99%；⑥ `failureByUrl` 源失败一次后即便后来成功仍保留旧失败明细，最终汇总误判类别；⑦ 缺少面向国内用户的「只走国内源」快速通道；⑧ 鸿蒙原生 `NativeDownloader` 写偏移 bug（`offset: skip` 忽略 `from`，非续传首块写到文件开头导致坏包）、无分块重试、整包 60s 读超时单请求。

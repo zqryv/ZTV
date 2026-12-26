@@ -20,7 +20,10 @@ const formatTime = (milliseconds: number) => {
 };
 
 export const SeekingBar = () => {
-  const { isSeeking, seekPosition, status } = usePlayerStore();
+  // 只在正在拖动快进/快退时才订阅播放状态：隐藏状态下不因进度回调重渲染
+  const isSeeking = usePlayerStore((s) => s.isSeeking);
+  const seekPosition = usePlayerStore((s) => s.seekPosition);
+  const status = usePlayerStore((s) => (s.isSeeking ? s.status : null));
 
   if (!isSeeking || !status?.isLoaded) {
     return null;

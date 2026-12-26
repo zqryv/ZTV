@@ -15,6 +15,7 @@ import { TVSourcesSection, TVSourcesSectionRef } from "@/components/settings/TVS
 import { RemoteInputSection } from "@/components/settings/RemoteInputSection";
 import { DeviceInfoSection } from "@/components/settings/DeviceInfoSection";
 import { UpdateSection } from "@/components/settings/UpdateSection";
+import { VideoCacheSection } from "@/components/settings/VideoCacheSection";
 // import { VideoSourceSection } from "@/components/settings/VideoSourceSection";
 import Toast from "react-native-toast-message";
 import { useResponsiveLayout } from "@/hooks/useResponsiveLayout";
@@ -130,6 +131,10 @@ export default function SettingsScreen() {
         />
       ),
       key: "tvsources",
+    },
+    {
+      component: <VideoCacheSection />,
+      key: "videocache",
     },
     {
       component: (
