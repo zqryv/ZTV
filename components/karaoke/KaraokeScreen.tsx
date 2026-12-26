@@ -21,8 +21,13 @@ import {
   HWEvent,
 } from "react-native";
 import { useRouter } from "expo-router";
+import { Mic2, RefreshCw, Settings, X } from "lucide-react-native";
 import { useSafeTVEventHandler } from "@/hooks/useSafeTVEventHandler";
 import { SearchInput } from "@/components/SearchInput";
+import { ScreenHeader } from "@/components/ui/ScreenHeader";
+import { Colors } from "@/constants/Colors";
+import { APP_DISPLAY_VERSION } from "@/constants/UpdateConfig";
+import { useResponsiveLayout } from "@/hooks/useResponsiveLayout";
 import {
   KARAOKE_CATEGORIES,
   KARAOKE_HOT_KEYWORDS,
@@ -61,23 +66,29 @@ function SongRow({ item, preferredMode, onPlay }: SongRowProps) {
       >
         {({ focused }) => (
           <>
-            <View style={styles.songTitleLine}>
-              <Text
-                style={[styles.songTitle, focused && styles.songTitleFocused]}
-                numberOfLines={1}
-              >
-                {item.title}
-              </Text>
-              {item.isAccompaniment ? (
-                <Text style={styles.badgeAcc}>伴奏</Text>
-              ) : null}
-              {item.hasMv && !item.isAccompaniment ? (
-                <Text style={styles.badgeMv}>MV</Text>
-              ) : null}
+            <View style={[styles.songIcon, focused && styles.songIconFocused]}>
+              <Mic2 size={16} color={focused ? Colors.brand.onAccent : Colors.brand.accent} />
             </View>
-            <Text style={styles.songMeta} numberOfLines={1}>
-              {item.artist} · {formatKaraokeDuration(item.durationSec)} · {item.sourceLabel}
-            </Text>
+            <View style={styles.songInfo}>
+              <View style={styles.songTitleLine}>
+                <Text
+                  style={[styles.songTitle, focused && styles.songTitleFocused]}
+                  numberOfLines={1}
+                >
+                  {item.title}
+                </Text>
+                {item.isAccompaniment ? <Text style={styles.badgeAcc}>伴奏</Text> : null}
+                {item.hasMv && !item.isAccompaniment ? <Text style={styles.badgeMv}>MV</Text> : null}
+                {focused ? (
+                  <View style={styles.rowFocusBadge}>
+                    <Text style={styles.rowFocusBadgeText}>▶ 已选中</Text>
+                  </View>
+                ) : null}
+              </View>
+              <Text style={styles.songMeta} numberOfLines={1}>
+                {item.artist} · {formatKaraokeDuration(item.durationSec)} · {item.sourceLabel}
+              </Text>
+            </View>
           </>
         )}
       </Pressable>
@@ -88,15 +99,21 @@ function SongRow({ item, preferredMode, onPlay }: SongRowProps) {
           onPress={() => onPlay(item, "accompaniment")}
           style={({ focused }) => [styles.miniBtn, focused && styles.miniBtnFocused]}
         >
-          {({ focused }) => <Text style={[styles.miniBtnText, focused && styles.miniBtnTextFocused]}>伴奏</Text>}
+          {({ focused }) => (
+            <Text style={[styles.miniBtnText, focused && styles.miniBtnTextFocused]}>伴奏</Text>
+          )}
         </Pressable>
         <Pressable
           testID={`karaoke-play-mv-${item.id}`}
           focusable
           onPress={() => onPlay(item, "mv")}
-          style={({ focused }) => [styles.miniBtn, focused && styles.miniBtnFocused]}
+          style={({ focused }) => [styles.miniBtn, styles.miniBtnAccent, focused && styles.miniBtnFocused]}
         >
-          {({ focused }) => <Text style={[styles.miniBtnText, focused && styles.miniBtnTextFocused]}>MV</Text>}
+          {({ focused }) => (
+            <Text style={[styles.miniBtnText, styles.miniBtnAccentText, focused && styles.miniBtnTextFocused]}>
+              MV
+            </Text>
+          )}
         </Pressable>
       </View>
     </View>
@@ -105,6 +122,9 @@ function SongRow({ item, preferredMode, onPlay }: SongRowProps) {
 
 export default function KaraokeScreen() {
   const router = useRouter();
+  const { deviceType, spacing } = useResponsiveLayout();
+  const isTV = deviceType === "tv";
+  const isMobile = deviceType === "mobile";
   const [keyword, setKeyword] = useState("");
   const [preferredMode, setPreferredMode] = useState<KaraokeMode>("accompaniment");
   const [tracks, setTracks] = useState<KaraokeTrack[]>(() => buildBuiltinKaraokeTracks(true));
@@ -284,135 +304,114 @@ export default function KaraokeScreen() {
     setResultHint(`已返回内置精选曲库（${mode === "accompaniment" ? "伴奏K歌" : "原唱MV"}）`);
   };
 
-  return (
-    <View style={styles.root} testID="karaoke-screen">
-      {/* 顶部标题与模式、源维护工具栏 */}
-      <View style={styles.headerRow}>
-        <Pressable
-          focusable
-          onPress={() => router.back()}
-          style={({ focused }) => [styles.topButton, focused && styles.topButtonFocused]}
-          accessibilityLabel="返回首页"
-        >
-          {({ focused }) => <Text style={[styles.topButtonText, focused && styles.topButtonTextFocused]}>‹ 返回</Text>}
-        </Pressable>
-        <Text style={styles.title}>ok台 · 卡拉OK</Text>
-        <View style={styles.modeTabs}>
-          {(["accompaniment", "mv"] as KaraokeMode[]).map((m) => {
-            const selected = preferredMode === m;
-            return (
-              <Pressable
-                key={m}
-                testID={`karaoke-tab-${m}`}
-                focusable
-                onPress={() => handleSwitchPreferredMode(m)}
-                style={({ focused }) => [
-                  styles.tabButton,
-                  selected && styles.tabButtonSelected,
-                  focused && styles.topButtonFocused,
+  const modeTabsNode = (
+    <View style={styles.modeTabs}>
+      {(["accompaniment", "mv"] as KaraokeMode[]).map((m) => {
+        const selected = preferredMode === m;
+        return (
+          <Pressable
+            key={m}
+            testID={`karaoke-tab-${m}`}
+            focusable
+            onPress={() => handleSwitchPreferredMode(m)}
+            style={({ focused }) => [
+              styles.tabButton,
+              selected && styles.tabButtonSelected,
+              focused && styles.tabButtonFocused,
+            ]}
+          >
+            {({ focused }) => (
+              <Text
+                style={[
+                  styles.tabButtonText,
+                  selected && styles.tabButtonTextSelected,
+                  focused && styles.tabButtonTextFocused,
                 ]}
               >
-                {({ focused }) => (
-                  <Text
-                    style={[
-                      styles.tabButtonText,
-                      (selected || focused) && styles.tabButtonTextSelected,
-                      focused && styles.topButtonTextFocused,
-                    ]}
-                  >
-                    {m === "accompaniment" ? "伴奏K歌" : "原唱MV"}
-                  </Text>
-                )}
-              </Pressable>
-            );
-          })}
-        </View>
-      </View>
+                {m === "accompaniment" ? "伴奏K歌" : "原唱MV"}
+              </Text>
+            )}
+          </Pressable>
+        );
+      })}
+    </View>
+  );
 
-      {/* 源状态与定期维护 */}
-      <View style={styles.healthRow}>
-        <View style={[styles.healthDot, { backgroundColor: health.checkedAt === 0 ? "#FFC53D" : health.healthy ? "#00E6A8" : health.searchOk || health.audioOk ? "#FFC53D" : "#FF6B6B" }]} />
-        <Text style={styles.healthText} numberOfLines={1}>
-          源维护：{health.label}
-        </Text>
-        <Pressable
-          testID="karaoke-maintain-button"
-          focusable
-          disabled={maintaining}
-          onPress={() => void handleManualMaintain()}
-          style={({ focused }) => [styles.linkButton, focused && styles.topButtonFocused]}
-        >
-          {({ focused }) => (
-            <Text style={[styles.linkButtonText, focused && styles.topButtonTextFocused]}>
-              {maintaining ? "检测中…" : "检测/维护源"}
-            </Text>
-          )}
-        </Pressable>
-        <Pressable
-          testID="karaoke-source-config-toggle"
-          focusable
-          onPress={() => setShowSourcePanel((v) => !v)}
-          style={({ focused }) => [styles.linkButton, focused && styles.topButtonFocused]}
-        >
-          {({ focused }) => (
-            <Text style={[styles.linkButtonText, focused && styles.topButtonTextFocused]}>曲源设置</Text>
-          )}
-        </Pressable>
-      </View>
-
-      {showSourcePanel ? (
-        <View style={styles.sourcePanel}>
-          <Text style={styles.sourcePanelTitle}>
-            自定义曲库与音源（兼容麦动 maidong-ktv / 俊耀 junyao-ktv 协议，留空使用内置多镜像自动维护）
-          </Text>
-          <TextInput
-            testID="karaoke-custom-catalog-input"
-            style={styles.sourceInput}
-            value={customCatalogUrl}
-            onChangeText={setCustomCatalogUrl}
-            placeholder="自定义曲库 catalog.json 地址（https://...）"
-            placeholderTextColor="#6F7B8B"
-            autoCapitalize="none"
-            autoCorrect={false}
-            focusable
-          />
-          <TextInput
-            testID="karaoke-custom-api-input"
-            style={styles.sourceInput}
-            value={customApiBase}
-            onChangeText={setCustomApiBase}
-            placeholder="自定义取流 API 根地址（支持 /search?q= 与 /resolve?id=）"
-            placeholderTextColor="#6F7B8B"
-            autoCapitalize="none"
-            autoCorrect={false}
-            focusable
-          />
-          <View style={styles.sourcePanelButtons}>
-            <Pressable
-              testID="karaoke-save-source-config"
-              focusable
-              onPress={() => void handleSaveSourceConfig()}
-              style={({ focused }) => [styles.primarySmallButton, focused && styles.topButtonFocused]}
-            >
-              {({ focused }) => <Text style={[styles.primarySmallText, focused && styles.topButtonTextFocused]}>保存并刷新曲库</Text>}
-            </Pressable>
-            <Pressable
-              focusable
-              onPress={() => setShowSourcePanel(false)}
-              style={({ focused }) => [styles.linkButton, focused && styles.topButtonFocused]}
-            >
-              {({ focused }) => <Text style={[styles.linkButtonText, focused && styles.topButtonTextFocused]}>收起</Text>}
-            </Pressable>
-          </View>
-          {sourceConfigMsg ? <Text style={styles.sourceConfigMsg}>{sourceConfigMsg}</Text> : null}
-          <Text style={styles.provenanceText} numberOfLines={2}>
-            协议与曲库来源参考 GitHub：{KARAOKE_UPSTREAM.map((u) => u.repo).join(" / ")}
-          </Text>
-        </View>
+  return (
+    <View style={styles.root} testID="karaoke-screen">
+      {/* 统一页头：返回 + 徽标 + 标题（版本） + 模式切换（窄屏放到下一行避免标题被挤压） */}
+      <ScreenHeader
+        onBack={() => router.back()}
+        backLabel="返回首页"
+        icon={<Mic2 size={isTV ? 22 : 18} color={Colors.brand.onAccent} />}
+        title="ok台 · 卡拉OK"
+        subtitle={`点歌 · 伴奏K歌 / 原唱MV · v${APP_DISPLAY_VERSION}`}
+        style={{ paddingHorizontal: spacing }}
+        right={isMobile ? undefined : modeTabsNode}
+      />
+      {isMobile ? (
+        <View style={[styles.mobileModeRow, { paddingHorizontal: spacing }]}>{modeTabsNode}</View>
       ) : null}
 
+      {/* 源状态与维护：合并为一行紧凑工具条 */}
+      <View style={[styles.toolbarRow, { paddingHorizontal: spacing }]}>
+        <View style={styles.healthWrap}>
+          <View
+            style={[
+              styles.healthDot,
+              {
+                backgroundColor:
+                  health.checkedAt === 0
+                    ? Colors.brand.rating
+                    : health.healthy
+                      ? Colors.brand.accent
+                      : health.searchOk || health.audioOk
+                        ? Colors.brand.rating
+                        : Colors.brand.live,
+              },
+            ]}
+          />
+          <Text style={styles.healthText} numberOfLines={1}>
+            源维护：{health.label}
+          </Text>
+        </View>
+        <View style={styles.toolbarActions}>
+          <Pressable
+            testID="karaoke-maintain-button"
+            focusable
+            disabled={maintaining}
+            onPress={() => void handleManualMaintain()}
+            style={({ focused }) => [styles.toolPill, focused && styles.toolPillFocused]}
+            accessibilityLabel="检测/维护源"
+          >
+            {({ focused }) => (
+              <>
+                <RefreshCw size={13} color={focused ? Colors.brand.onAccent : Colors.brand.accent} />
+                <Text style={[styles.toolPillText, focused && styles.toolPillTextFocused]}>
+                  {maintaining ? "检测中…" : "检测/维护源"}
+                </Text>
+              </>
+            )}
+          </Pressable>
+          <Pressable
+            testID="karaoke-source-config-toggle"
+            focusable
+            onPress={() => setShowSourcePanel((v) => !v)}
+            style={({ focused }) => [styles.toolPill, focused && styles.toolPillFocused]}
+            accessibilityLabel="曲源设置"
+          >
+            {({ focused }) => (
+              <>
+                <Settings size={13} color={focused ? Colors.brand.onAccent : Colors.brand.accent} />
+                <Text style={[styles.toolPillText, focused && styles.toolPillTextFocused]}>曲源设置</Text>
+              </>
+            )}
+          </Pressable>
+        </View>
+      </View>
+
       {/* 搜索栏 */}
-      <View style={styles.searchRow}>
+      <View style={[styles.searchRow, { paddingHorizontal: spacing }]}>
         <View style={styles.searchInputWrap}>
           <SearchInput
             value={keyword}
@@ -428,32 +427,31 @@ export default function KaraokeScreen() {
           testID="karaoke-search-button"
           focusable
           onPress={() => void runSearch(keyword)}
-          style={({ focused }) => [styles.searchButton, focused && styles.topButtonFocused]}
+          style={({ focused }) => [styles.searchButton, focused && styles.searchButtonFocused]}
         >
-          {({ focused }) => (
-            <Text style={[styles.searchButtonText, focused && styles.topButtonTextFocused]}>
-              {searching ? "搜索中…" : "搜索"}
-            </Text>
-          )}
+          <Text style={styles.searchButtonText}>{searching ? "搜索中…" : "搜索"}</Text>
         </Pressable>
         <Pressable
           testID="karaoke-reset-hot-button"
           focusable
           onPress={() => resetToBuiltin(preferredMode)}
-          style={({ focused }) => [styles.topButton, focused && styles.topButtonFocused]}
+          style={({ focused }) => [styles.ghostButton, focused && styles.ghostButtonFocused]}
         >
-          {({ focused }) => <Text style={[styles.topButtonText, focused && styles.topButtonTextFocused]}>精选热榜</Text>}
+          {({ focused }) => (
+            <Text style={[styles.ghostButtonText, focused && styles.toolPillTextFocused]}>精选热榜</Text>
+          )}
         </Pressable>
       </View>
 
-      {/* 热门关键词与分类胶囊 */}
+      {/* 热门关键词 + 分类胶囊：合并到同一行，减少顶部占位 */}
       <ScrollView
         horizontal
         showsHorizontalScrollIndicator={false}
         style={styles.chipsScroll}
-        contentContainerStyle={styles.chipsContent}
+        contentContainerStyle={[styles.chipsContent, { paddingHorizontal: spacing }]}
         keyboardShouldPersistTaps="handled"
       >
+        <Text style={styles.chipsGroupLabel}>热门</Text>
         {KARAOKE_HOT_KEYWORDS.map((kw) => (
           <Pressable
             key={`hot-${kw}`}
@@ -462,31 +460,29 @@ export default function KaraokeScreen() {
             onPress={() => void runSearch(kw)}
             style={({ focused }) => [styles.chip, focused && styles.chipFocused]}
           >
-            {({ focused }) => <Text style={[styles.chipText, focused && styles.chipTextFocused]}>{kw}</Text>}
+            {({ focused }) => (
+              <Text style={[styles.chipText, focused && styles.chipTextFocused]}>{kw}</Text>
+            )}
           </Pressable>
         ))}
-      </ScrollView>
-      <ScrollView
-        horizontal
-        showsHorizontalScrollIndicator={false}
-        style={styles.chipsScroll}
-        contentContainerStyle={styles.chipsContent}
-        keyboardShouldPersistTaps="handled"
-      >
+        <View style={styles.chipsDivider} />
+        <Text style={styles.chipsGroupLabel}>分类</Text>
         {KARAOKE_CATEGORIES.map((cat) => (
           <Pressable
             key={`cat-${cat.label}`}
             focusable
             onPress={() => void runSearch(cat.query)}
-            style={({ focused }) => [styles.chipCategory, focused && styles.chipFocused]}
+            style={({ focused }) => [styles.chipCategory, focused && styles.chipCategoryFocused]}
           >
-            {({ focused }) => <Text style={[styles.chipCategoryText, focused && styles.chipTextFocused]}>{cat.label}</Text>}
+            {({ focused }) => (
+              <Text style={[styles.chipCategoryText, focused && styles.chipTextFocused]}>{cat.label}</Text>
+            )}
           </Pressable>
         ))}
       </ScrollView>
 
-      <Text style={styles.resultHint} numberOfLines={1}>
-        {resultHint}（卡拉OK曲库已缓存/内置 {catalog.length || tracks.length} 首）
+      <Text style={[styles.resultHint, { paddingHorizontal: spacing }]} numberOfLines={1}>
+        {resultHint}（曲库已缓存/内置 {catalog.length || tracks.length} 首）
       </Text>
 
       {/* 歌曲列表 */}
@@ -494,19 +490,94 @@ export default function KaraokeScreen() {
         data={tracks}
         keyExtractor={(item) => item.id}
         style={styles.list}
-        contentContainerStyle={styles.listContent}
+        contentContainerStyle={[styles.listContent, { paddingHorizontal: spacing }]}
         keyboardShouldPersistTaps="handled"
         renderItem={({ item }) => (
           <SongRow item={item} preferredMode={preferredMode} onPlay={openPlayer} />
         )}
         ListEmptyComponent={
           <View style={styles.emptyBox}>
+            <View style={styles.emptyIcon}>
+              <Mic2 size={28} color={Colors.brand.accent} />
+            </View>
             <Text style={styles.emptyText}>
               {searching ? "正在检索卡拉OK曲库…" : "暂无匹配曲目，试试上方热门歌曲或歌手名"}
             </Text>
           </View>
         }
       />
+
+      {/* 曲源设置弹窗（替代原先会把列表挤下去的展开面板） */}
+      <Modal
+        visible={showSourcePanel}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setShowSourcePanel(false)}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={styles.sourcePanel}>
+            <View style={styles.sourcePanelHeader}>
+              <Text style={styles.sourcePanelTitle}>曲源设置</Text>
+              <Pressable
+                focusable
+                onPress={() => setShowSourcePanel(false)}
+                style={({ focused }) => [styles.modalClose, focused && styles.modalCloseFocused]}
+                accessibilityLabel="关闭曲源设置"
+              >
+                <X size={18} color={Colors.text.secondary} />
+              </Pressable>
+            </View>
+            <Text style={styles.sourcePanelHint}>
+              自定义曲库与音源（兼容麦动 maidong-ktv / 俊耀 junyao-ktv 协议，留空使用内置多镜像自动维护）
+            </Text>
+            <TextInput
+              testID="karaoke-custom-catalog-input"
+              style={styles.sourceInput}
+              value={customCatalogUrl}
+              onChangeText={setCustomCatalogUrl}
+              placeholder="自定义曲库 catalog.json 地址（https://...）"
+              placeholderTextColor={Colors.text.tertiary}
+              autoCapitalize="none"
+              autoCorrect={false}
+              focusable
+            />
+            <TextInput
+              testID="karaoke-custom-api-input"
+              style={styles.sourceInput}
+              value={customApiBase}
+              onChangeText={setCustomApiBase}
+              placeholder="自定义取流 API 根地址（支持 /search?q= 与 /resolve?id=）"
+              placeholderTextColor={Colors.text.tertiary}
+              autoCapitalize="none"
+              autoCorrect={false}
+              focusable
+            />
+            <View style={styles.sourcePanelButtons}>
+              <Pressable
+                testID="karaoke-save-source-config"
+                focusable
+                onPress={() => void handleSaveSourceConfig()}
+                style={({ focused }) => [styles.primarySmallButton, focused && styles.searchButtonFocused]}
+              >
+                <Text style={styles.primarySmallText}>保存并刷新曲库</Text>
+              </Pressable>
+              <Pressable
+                focusable
+                onPress={() => setShowSourcePanel(false)}
+                style={({ focused }) => [styles.ghostButton, focused && styles.ghostButtonFocused]}
+              >
+                {({ focused }) => (
+                  <Text style={[styles.ghostButtonText, focused && styles.toolPillTextFocused]}>收起</Text>
+                )}
+              </Pressable>
+            </View>
+            {sourceConfigMsg ? <Text style={styles.sourceConfigMsg}>{sourceConfigMsg}</Text> : null}
+            <Text style={styles.provenanceText} numberOfLines={2}>
+              协议与曲库来源参考 GitHub：{KARAOKE_UPSTREAM.map((u) => u.repo).join(" / ")}
+            </Text>
+          </View>
+        </View>
+      </Modal>
 
       <Modal
         visible={playing !== null}
@@ -536,321 +607,505 @@ export default function KaraokeScreen() {
   );
 }
 
+const FOCUS_RING = {
+  borderWidth: 4,
+  borderColor: "#9CFFE4",
+  shadowColor: Colors.brand.accent,
+  shadowOpacity: 1,
+  shadowRadius: 14,
+  shadowOffset: { width: 0, height: 0 },
+  elevation: 12,
+} as const;
+
+const FOCUS_ON_ACCENT = {
+  borderWidth: 4,
+  borderColor: "#FFFFFF",
+  shadowColor: "#FFFFFF",
+  shadowOpacity: 0.95,
+  shadowRadius: 14,
+  shadowOffset: { width: 0, height: 0 },
+  elevation: 12,
+} as const;
+
 const styles = StyleSheet.create({
   root: {
     flex: 1,
-    backgroundColor: "#0B0E13",
-    paddingHorizontal: 24,
-    paddingTop: 18,
+    backgroundColor: Colors.surface.base,
+    paddingTop: 10,
   },
-  headerRow: {
+
+  // 页头模式切换
+  mobileModeRow: {
     flexDirection: "row",
-    alignItems: "center",
-    flexWrap: "wrap",
-    gap: 12,
+    justifyContent: "flex-start",
     marginBottom: 8,
-  },
-  title: {
-    color: "#FFFFFF",
-    fontSize: 24,
-    fontWeight: "bold",
-    marginRight: "auto",
   },
   modeTabs: {
     flexDirection: "row",
-    gap: 8,
+    alignItems: "center",
+    gap: 4,
+    padding: 3,
+    borderRadius: 24,
+    backgroundColor: Colors.surface.overlay,
+    borderWidth: 1,
+    borderColor: Colors.surface.border,
   },
   tabButton: {
-    paddingHorizontal: 16,
-    paddingVertical: 9,
-    borderRadius: 8,
-    backgroundColor: "#1A212B",
-    borderWidth: 2,
-    borderColor: "#262F3B",
+    paddingHorizontal: 14,
+    minHeight: 36,
+    borderRadius: 20,
+    justifyContent: "center",
+    alignItems: "center",
+    borderWidth: 1,
+    borderColor: "transparent",
   },
   tabButtonSelected: {
-    backgroundColor: "rgba(0,230,168,0.16)",
-    borderColor: "#00E6A8",
+    backgroundColor: Colors.brand.accent,
+    borderColor: Colors.brand.accent,
+  },
+  tabButtonFocused: {
+    ...FOCUS_RING,
+    backgroundColor: "rgba(0,230,168,0.24)",
   },
   tabButtonText: {
-    color: "#B9C4D2",
-    fontSize: 15,
-    fontWeight: "600",
+    color: Colors.text.secondary,
+    fontSize: 14,
+    fontWeight: "700",
   },
   tabButtonTextSelected: {
-    color: "#00E6A8",
+    color: Colors.brand.onAccent,
+    fontWeight: "800",
   },
-  healthRow: {
+  tabButtonTextFocused: {
+    color: "#EFFFFA",
+  },
+
+  // 源状态工具条
+  toolbarRow: {
     flexDirection: "row",
     alignItems: "center",
+    justifyContent: "space-between",
+    gap: 8,
+    marginBottom: 8,
     flexWrap: "wrap",
-    gap: 10,
-    marginBottom: 10,
+  },
+  healthWrap: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    flexShrink: 1,
+    minWidth: 0,
   },
   healthDot: {
-    width: 9,
-    height: 9,
-    borderRadius: 5,
+    width: 8,
+    height: 8,
+    borderRadius: 4,
   },
   healthText: {
-    color: "#B9C4D2",
-    fontSize: 13,
-    flexShrink: 1,
-    maxWidth: "72%",
-  },
-  linkButton: {
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 6,
-    backgroundColor: "#1A212B",
-    borderWidth: 1,
-    borderColor: "#2A3544",
-  },
-  linkButtonText: {
-    color: "#00E6A8",
-    fontSize: 13,
-  },
-  sourcePanel: {
-    backgroundColor: "#151B24",
-    borderWidth: 1,
-    borderColor: "#2A3544",
-    borderRadius: 10,
-    padding: 12,
-    marginBottom: 10,
-  },
-  sourcePanelTitle: {
-    color: "#B9C4D2",
+    color: Colors.text.secondary,
     fontSize: 12,
-    marginBottom: 8,
+    flexShrink: 1,
   },
-  sourceInput: {
-    height: 40,
-    borderRadius: 7,
-    backgroundColor: "#0F141B",
-    borderWidth: 1,
-    borderColor: "#334052",
-    color: "#FFFFFF",
-    paddingHorizontal: 10,
-    fontSize: 13,
-    marginBottom: 8,
-  },
-  sourcePanelButtons: {
+  toolbarActions: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 10,
+    gap: 6,
   },
-  primarySmallButton: {
-    backgroundColor: "rgba(0,230,168,0.18)",
+  toolPill: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+    paddingHorizontal: 11,
+    minHeight: 36,
+    borderRadius: 18,
+    backgroundColor: Colors.surface.overlay,
     borderWidth: 1,
-    borderColor: "#00E6A8",
-    borderRadius: 7,
-    paddingHorizontal: 14,
-    paddingVertical: 8,
+    borderColor: Colors.surface.border,
+    justifyContent: "center",
   },
-  primarySmallText: {
-    color: "#00E6A8",
-    fontSize: 13,
-    fontWeight: "600",
+  toolPillFocused: {
+    ...FOCUS_RING,
+    backgroundColor: Colors.brand.accent,
+    borderColor: Colors.brand.accent,
   },
-  sourceConfigMsg: {
-    color: "#00E6A8",
+  toolPillText: {
+    color: Colors.brand.accent,
     fontSize: 12,
-    marginTop: 8,
+    fontWeight: "700",
   },
-  provenanceText: {
-    color: "#6F7B8B",
-    fontSize: 11,
-    marginTop: 6,
+  toolPillTextFocused: {
+    color: Colors.brand.onAccent,
   },
+
+  // 搜索栏
   searchRow: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 10,
+    gap: 8,
     marginBottom: 8,
   },
   searchInputWrap: {
     flex: 1,
+    minWidth: 0,
   },
   searchInput: {
     flex: 1,
   },
   searchButton: {
-    backgroundColor: "#00E6A8",
-    paddingHorizontal: 22,
-    paddingVertical: 11,
-    borderRadius: 8,
+    backgroundColor: Colors.brand.accent,
+    paddingHorizontal: 20,
     minHeight: 42,
+    borderRadius: 21,
     justifyContent: "center",
+    alignItems: "center",
+    borderWidth: 1,
+    borderColor: Colors.brand.accent,
+  },
+  searchButtonFocused: {
+    ...FOCUS_ON_ACCENT,
+    backgroundColor: Colors.brand.accent,
+    transform: [{ scale: 1.04 }],
   },
   searchButtonText: {
-    color: "#04201A",
+    color: Colors.brand.onAccent,
     fontSize: 15,
-    fontWeight: "bold",
+    fontWeight: "800",
   },
-  topButton: {
+  ghostButton: {
     paddingHorizontal: 14,
-    paddingVertical: 9,
-    minHeight: 40,
-    borderRadius: 8,
-    backgroundColor: "#1A212B",
-    borderWidth: 2,
-    borderColor: "#2A3544",
+    minHeight: 42,
+    borderRadius: 21,
+    backgroundColor: Colors.surface.overlay,
+    borderWidth: 1,
+    borderColor: Colors.surface.border,
     justifyContent: "center",
     alignItems: "center",
   },
-  topButtonText: {
-    color: "#FFFFFF",
-    fontSize: 14,
-    fontWeight: "500",
+  ghostButtonFocused: {
+    ...FOCUS_RING,
+    backgroundColor: "rgba(0,230,168,0.24)",
+    transform: [{ scale: 1.04 }],
   },
-  topButtonFocused: {
-    borderColor: "#00E6A8",
-    borderWidth: 2,
-    backgroundColor: "#00E6A8",
+  ghostButtonText: {
+    color: Colors.text.primary,
+    fontSize: 13,
+    fontWeight: "600",
   },
-  topButtonTextFocused: {
-    color: "#04201A",
-  },
+
+  // 胶囊行
   chipsScroll: {
     flexGrow: 0,
     marginBottom: 6,
   },
   chipsContent: {
+    alignItems: "center",
     gap: 8,
-    paddingRight: 12,
+    paddingVertical: 3,
+  },
+  chipsGroupLabel: {
+    color: Colors.text.tertiary,
+    fontSize: 11,
+    fontWeight: "700",
+    letterSpacing: 0.5,
+    marginRight: 2,
+  },
+  chipsDivider: {
+    width: 1,
+    height: 18,
+    backgroundColor: Colors.surface.border,
+    marginHorizontal: 4,
   },
   chip: {
     paddingHorizontal: 13,
-    paddingVertical: 7,
-    borderRadius: 16,
-    backgroundColor: "#1A212B",
+    minHeight: 36,
+    borderRadius: 18,
+    justifyContent: "center",
+    backgroundColor: Colors.surface.overlay,
     borderWidth: 1,
-    borderColor: "#2A3544",
+    borderColor: Colors.surface.border,
   },
   chipCategory: {
     paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 14,
+    minHeight: 36,
+    borderRadius: 18,
+    justifyContent: "center",
     backgroundColor: "rgba(0,230,168,0.08)",
     borderWidth: 1,
-    borderColor: "rgba(0,230,168,0.25)",
+    borderColor: "rgba(0,230,168,0.28)",
   },
   chipFocused: {
-    backgroundColor: "#00E6A8",
-    borderColor: "#00E6A8",
+    ...FOCUS_ON_ACCENT,
+    backgroundColor: Colors.brand.accent,
+    transform: [{ scale: 1.05 }],
+  },
+  chipCategoryFocused: {
+    ...FOCUS_ON_ACCENT,
+    backgroundColor: Colors.brand.accent,
+    transform: [{ scale: 1.05 }],
   },
   chipText: {
-    color: "#ECEDEE",
+    color: Colors.text.primary,
     fontSize: 14,
   },
   chipCategoryText: {
-    color: "#00E6A8",
+    color: Colors.brand.accent,
     fontSize: 13,
-  },
-  chipTextFocused: {
-    color: "#04201A",
     fontWeight: "600",
   },
+  chipTextFocused: {
+    color: Colors.brand.onAccent,
+    fontWeight: "800",
+  },
   resultHint: {
-    color: "#8793A5",
-    fontSize: 13,
+    color: Colors.text.tertiary,
+    fontSize: 12,
     marginTop: 2,
     marginBottom: 8,
   },
+
+  // 歌曲列表
   list: {
     flex: 1,
   },
   listContent: {
-    paddingBottom: 28,
+    paddingBottom: 24,
+    gap: 6,
   },
   songRow: {
     flexDirection: "row",
     alignItems: "center",
     gap: 8,
-    marginBottom: 6,
   },
   songMain: {
     flex: 1,
-    backgroundColor: "#151B24",
-    borderWidth: 2,
-    borderColor: "#1E2632",
-    borderRadius: 10,
-    paddingHorizontal: 16,
+    minWidth: 0,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    backgroundColor: Colors.surface.raised,
+    borderWidth: 1,
+    borderColor: Colors.surface.border,
+    borderRadius: 12,
+    paddingHorizontal: 12,
     paddingVertical: 10,
+    minHeight: 58,
   },
   songMainFocused: {
-    borderColor: "#00E6A8",
+    ...FOCUS_RING,
+    backgroundColor: "rgba(0,230,168,0.20)",
+    transform: [{ scale: 1.01 }],
+  },
+  songIcon: {
+    width: 34,
+    height: 34,
+    borderRadius: 10,
+    alignItems: "center",
+    justifyContent: "center",
     backgroundColor: "rgba(0,230,168,0.12)",
+    flexShrink: 0,
+  },
+  songIconFocused: {
+    backgroundColor: "rgba(0,230,168,0.28)",
+  },
+  songInfo: {
+    flex: 1,
+    minWidth: 0,
   },
   songTitleLine: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 8,
+    gap: 6,
   },
   songTitle: {
-    color: "#FFFFFF",
-    fontSize: 17,
-    fontWeight: "600",
+    color: Colors.text.primary,
+    fontSize: 16,
+    fontWeight: "700",
     flexShrink: 1,
   },
   songTitleFocused: {
-    color: "#00E6A8",
+    color: "#EFFFFA",
+  },
+  rowFocusBadge: {
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 9,
+    backgroundColor: "#9CFFE4",
+    borderWidth: 1,
+    borderColor: "#FFFFFF",
+  },
+  rowFocusBadgeText: {
+    fontSize: 10,
+    fontWeight: "900",
+    color: "#04140F",
   },
   badgeAcc: {
-    fontSize: 11,
-    color: "#00E6A8",
+    fontSize: 10,
+    fontWeight: "700",
+    color: Colors.brand.accent,
     backgroundColor: "rgba(0,230,168,0.14)",
     paddingHorizontal: 6,
-    paddingVertical: 2,
-    borderRadius: 4,
+    paddingVertical: 1,
+    borderRadius: 5,
     overflow: "hidden",
   },
   badgeMv: {
-    fontSize: 11,
+    fontSize: 10,
+    fontWeight: "700",
     color: "#7CC4FF",
     backgroundColor: "rgba(124,196,255,0.14)",
     paddingHorizontal: 6,
-    paddingVertical: 2,
-    borderRadius: 4,
+    paddingVertical: 1,
+    borderRadius: 5,
     overflow: "hidden",
   },
   songMeta: {
-    color: "#8793A5",
-    fontSize: 13,
-    marginTop: 4,
+    color: Colors.text.tertiary,
+    fontSize: 12,
+    marginTop: 3,
   },
   rowActions: {
     flexDirection: "row",
     gap: 6,
   },
   miniBtn: {
-    minWidth: 54,
+    minWidth: 52,
+    minHeight: 42,
     paddingHorizontal: 10,
-    paddingVertical: 10,
-    borderRadius: 8,
-    backgroundColor: "#1A212B",
-    borderWidth: 2,
-    borderColor: "#2A3544",
+    borderRadius: 12,
+    backgroundColor: Colors.surface.overlay,
+    borderWidth: 1,
+    borderColor: Colors.surface.border,
     alignItems: "center",
+    justifyContent: "center",
+  },
+  miniBtnAccent: {
+    borderColor: "rgba(0,230,168,0.45)",
+    backgroundColor: "rgba(0,230,168,0.10)",
   },
   miniBtnFocused: {
-    backgroundColor: "#00E6A8",
-    borderColor: "#00E6A8",
+    ...FOCUS_ON_ACCENT,
+    backgroundColor: Colors.brand.accent,
+    transform: [{ scale: 1.05 }],
   },
   miniBtnText: {
-    color: "#ECEDEE",
+    color: Colors.text.primary,
     fontSize: 13,
+    fontWeight: "600",
+  },
+  miniBtnAccentText: {
+    color: Colors.brand.accent,
+    fontWeight: "800",
   },
   miniBtnTextFocused: {
-    color: "#04201A",
-    fontWeight: "bold",
+    color: Colors.brand.onAccent,
+    fontWeight: "800",
   },
   emptyBox: {
-    paddingVertical: 50,
+    paddingVertical: 48,
     alignItems: "center",
+    gap: 12,
+  },
+  emptyIcon: {
+    width: 56,
+    height: 56,
+    borderRadius: 16,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: "rgba(0,230,168,0.12)",
   },
   emptyText: {
-    color: "#8793A5",
-    fontSize: 16,
+    color: Colors.text.tertiary,
+    fontSize: 15,
+    textAlign: "center",
+  },
+
+  // 曲源设置弹窗
+  modalOverlay: {
+    flex: 1,
+    backgroundColor: "rgba(0,0,0,0.72)",
+    alignItems: "center",
+    justifyContent: "center",
+    padding: 16,
+  },
+  sourcePanel: {
+    width: "100%",
+    maxWidth: 560,
+    backgroundColor: Colors.surface.base,
+    borderWidth: 1,
+    borderColor: Colors.surface.border,
+    borderRadius: 16,
+    padding: 16,
+  },
+  sourcePanelHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    marginBottom: 8,
+  },
+  sourcePanelTitle: {
+    color: Colors.text.primary,
+    fontSize: 20,
+    fontWeight: "800",
+  },
+  modalClose: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: Colors.surface.overlay,
+    borderWidth: 1,
+    borderColor: Colors.surface.border,
+  },
+  modalCloseFocused: {
+    ...FOCUS_RING,
+    backgroundColor: "rgba(0,230,168,0.24)",
+  },
+  sourcePanelHint: {
+    color: Colors.text.secondary,
+    fontSize: 12,
+    lineHeight: 18,
+    marginBottom: 10,
+  },
+  sourceInput: {
+    minHeight: 42,
+    borderRadius: 10,
+    backgroundColor: Colors.surface.overlay,
+    borderWidth: 1,
+    borderColor: Colors.surface.border,
+    color: Colors.text.primary,
+    paddingHorizontal: 12,
+    fontSize: 13,
+    marginBottom: 8,
+  },
+  sourcePanelButtons: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+  },
+  primarySmallButton: {
+    backgroundColor: Colors.brand.accent,
+    borderWidth: 1,
+    borderColor: Colors.brand.accent,
+    borderRadius: 20,
+    paddingHorizontal: 16,
+    minHeight: 42,
+    justifyContent: "center",
+    alignItems: "center",
+  },
+  primarySmallText: {
+    color: Colors.brand.onAccent,
+    fontSize: 14,
+    fontWeight: "800",
+  },
+  sourceConfigMsg: {
+    color: Colors.brand.accent,
+    fontSize: 12,
+    marginTop: 8,
+  },
+  provenanceText: {
+    color: Colors.text.tertiary,
+    fontSize: 11,
+    marginTop: 6,
   },
 });

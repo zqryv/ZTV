@@ -4,7 +4,37 @@
 
 ## ✨ ZTV 功能
 
-### 本轮优化（v2.8.1 · 自动更新 88% 中断根治 + v2rayN 风格「国内更新」开关 + 续传与降级强化）
+### 本轮优化（v2.8.1 · 首页 / 电视 / ok台 / 在线音乐四界面重设计 + 显示完整无裁切 + 版本统一 2.8.1）
+
+- **显示不完整 / 裁切 / 重叠的根因修复（`hooks/useResponsiveLayout.ts`、`components/VideoCard.tv.tsx`、`components/VideoCard.tablet.tsx`、`components/VideoCard.mobile.tsx`、`components/CustomScrollView.tsx`）**
+  - **根因**：TV 端 `VideoCard.tv` 写死 160×240、自带左右外边距，`useResponsiveLayout` 的电视分支又固定 5 列 160 宽，`CustomScrollView` 旧实现再用 `space-around` + 额外 `marginRight` 拼行 —— 卡片实际宽度大于格子宽度，相邻卡片互相压住、最右一列被屏幕裁切，行距与列距也不一致。
+  - **标尺改为按宽度均分**：`getLayoutConfig` 的 `tv` / `setTopBox` 分支按可用宽度（屏宽 − 2×间距）与目标卡片宽度反推列数（电视 4~8 列、机顶盒 3~7 列），`cardWidth = floor((可用宽度 − 间距×(列数−1)) / 列数)`，`cardHeight` 按海报比例（电视 1.5、机顶盒 1.44）推导；行宽贴近且绝不超出可用宽度。
+  - **卡片去写死尺寸与多余外边距**：`VideoCard.tv/tablet/mobile` 统一读取 `useResponsiveLayout()` 的 `cardWidth/cardHeight`，`wrapper` 不再自带 margin；TV 卡片宽度不足时仍保证标题 2 行可读。
+  - **网格重写为等宽格子 + flex gap**：`CustomScrollView` 每行总宽严格等于可用宽度，行/列间距统一取 `spacing`；加载、加载更多使用品牌色指示器与统一文案；「回到顶部」按钮只在真正滚动后出现（不再有透明按钮拦截遥控器点击），TV 返回键在下滚后先回到顶部。
+- **统一页头与统一焦点环（新增 `components/ui/ScreenHeader.tsx`，四界面共用）**
+  - 页头统一为「返回圆钮（可选）+ 翡翠绿圆角徽标 + 22~26px 加粗标题 + 12px 副标题 + 右侧等宽圆形操作按钮」，副标题统一展示 `v2.8.1`。
+  - 四界面所有可聚焦控件统一焦点视觉：4px 亮薄荷描边 `#9CFFE4` + 翡翠绿发光阴影 + 轻微放大（`focusTint`），主按钮 / 已选中胶囊聚焦时保留实心翡翠绿底并换白色亮边（`focusOnAccent`）；曲目卡片聚焦显示「▶ 已选中 / ▶」角标。全部改用 `Colors` 语义令牌，不再散落硬编码色值。
+- **首页重设计（`app/index.tsx`）**
+  - 顶部由「品牌 + 7 个圆形小图标」拥挤布局精简为统一页头 + 4 个操作按钮（搜索 / 收藏 / 检查更新 / 设置，登录时另有退出），副标题显示 `影视 · 直播 · 音乐 · v2.8.1`。
+  - 把原来混在分类里的功能入口抽出来，做成首屏一屏可见的 4 张大卡片：**电视**（`/live?slot=tv`）、**ok台**（`/live?slot=mtv`）、**在线音乐**（`/music`）、**收音机**（`/radio`），一步直达；手机端自动 2×2 排列。
+  - 内容分类（最近播放 / 热门剧集 / 电视剧 / 电影 / 综艺 / 豆瓣 Top250）改为统一胶囊（选中实心翡翠绿 + 聚焦亮边），子分类标签紧随其后；保留原有数据加载、双击返回退出、播放记录刷新、API 配置提示与分页加载逻辑。
+- **电视 / ok台外壳重设计（`app/live.tsx`）**
+  - **电视播放画面保持绝对纯净**：正常播放时整页不渲染任何文字（线路角标仍在 `LivePlayer` 内，仅在多线路时出现）；保留左右换台、下键打开频道列表。
+  - 频道列表弹窗重做：24px 标题「选择频道」+ 频道总数 + 圆形关闭按钮；分组改为一行横向胶囊（不再用窄列挤压移动端列表），频道项统一卡片样式，当前频道带翡翠绿圆点与「播放中」标记，遥控器默认聚焦当前频道。
+  - 未配置 / 加载失败引导页去掉 emoji，改为卡片式空状态（徽标图标 + 标题 + 说明 + 电视/ok台切换胶囊 + 主按钮「前往设置」+ 遥控器提示）；非 TV 端继续使用 `ResponsiveNavigation + ResponsiveHeader`（标题「直播」/「ok台」），ok台槽位仍直接渲染 `KaraokeScreen`。
+- **ok台卡拉OK重设计（`components/karaoke/KaraokeScreen.tsx`）**
+  - **痛点**：旧版顶部纵向堆叠 7 层（标题栏 → 源状态行 → 可展开源面板 → 搜索栏 → 热门词行 → 分类行 → 结果提示 → 列表），首屏歌曲列表被严重挤压，且源面板展开会把列表整体推走。
+  - **新结构**：统一页头（返回 + 徽标 + 「ok台 · 卡拉OK」+ `v2.8.1` + 伴奏K歌/原唱MV 分段切换）→ 一行紧凑源状态与维护工具条（状态圆点 + 「检测/维护源」+「曲源设置」）→ 搜索栏（输入框 + 搜索 + 精选热榜）→ 热门词与分类合并为同一行胶囊 → 单行结果提示 → 歌曲列表。
+  - 曲源设置由内联展开面板改为居中弹窗（两个地址输入 + 保存并刷新曲库 + 收起 + 来源说明），打开/关闭不再挤压曲目列表；返回键优先关闭弹窗 / 播放器。
+  - 歌曲行重做为紧凑卡片：左侧音乐图标 + 歌名/伴奏·MV 角标/歌手·时长·来源，右侧独立「伴奏」「MV」直达按钮（MV 为强调色），主行与按钮均有统一焦点环，主行聚焦显示「▶ 已选中」。保留每 5 分钟自动检测（`5 * 60 * 1000`）与全部既有 testID / 播放器调用参数。
+- **在线音乐重设计（`modules/music/MusicScreen.tsx`）**
+  - 页头改用统一视觉：实心翡翠绿徽标 + 标题「在线音乐」+ 副标题 `ZTV MUSIC · v2.8.1 · 曲源说明`；非 TV 端由外层 `ResponsiveHeader` 承担返回与标题，页头不再重复显示大标题，只保留精简操作区（清除重复标题层级）。
+  - **筛选面板默认收起**（原先 TV 上默认展开，把首屏曲目挤到下半屏），点右上角筛选按钮才展开；面板改用可滚动容器并限制最大高度为内容区 32%，小屏不再裁切筛选项；按钮展开时高亮描边以便识别。
+  - 保留全宽结果区（`resultsMain` / `resultsContent` / `maxHeight: m.contentHeight` / `gridCardWidth`）、1:1 方形封面卡片、聚焦 `#9CFFE4` 4px 亮边 + 「▶ 已选中」角标、播放中卡片「播放中」角标、底部紧凑迷你播放条与可展开播放器、添加音源弹窗四字段（名称 / 艺术家 / 分类 / 地址，均支持遥控器 OK 输入）、音质弹窗；搜索 / 推荐 / 榜单 / 收藏 / 最近全部板块与原有功能链路不变。
+- **版本号统一 2.8.1**：首页、ok台、在线音乐界面副标题通过 `APP_DISPLAY_VERSION` 展示 `v2.8.1`（电视播放画面按纯净要求不显示文字）；`package.json`、`app.json`、`desktop/package.json`、鸿蒙 `oh-package.json5` 与 `AppScope/app.json5`（versionName 2.8.1 / versionCode 2008001）、`build-info.json` 保持一致，`npm run verify:version` 19/19，未引入任何其它版本字面量。
+- **验证方式**：`npx tsc --noEmit` 通过；`npx eslint` 改动文件通过；`npx jest --runInBand` 全部套件通过（新增 `hooks/__tests__/useResponsiveLayout.test.ts` 校验 1080p 电视 / 4K / 机顶盒网格行宽不溢出，音乐页与 ok台测试增加 `v2.8.1` 版本展示断言）；`verify:version`(19/19)、`verify:refactor`(101/101)、`verify:modules`(47/47)、`verify:matrix`(246/246)、`verify:karaoke`(9/9)、`verify:live-tv`(13/13)、`verify:harmony`、`verify:harmony-version`、`verify:audio` 全部通过。
+
+### 上一轮优化（v2.8.1 · 自动更新 88% 中断根治 + v2rayN 风格「国内更新」开关 + 续传与降级强化）
 
 - **88% 中断根因定位与修复（`services/updateDownloader.ts`、`services/updateService.ts`、`services/updateSources.ts`、`utils/updateErrors.ts`、`stores/updateStore.ts`）**
   - **根因链**：① 分块下载器「单块全源失败即一票否决」——任一 worker 抛错即 `pool.abort()` 中止整轮，已下约 80–90% 分块虽保留但下载被判失败；② 自动续传条件过窄——要求所有失败类别都属于 `network-unreachable / stalled / http-status`，而分块超时文案「下载超时（N 秒无响应）」被 `classifyUpdateFailure` 归入 `unknown`，最后几块超时直接判不可重试；③ 续传轮开始前未清理 90 秒 `TIMEOUT_COOLDOWN_MS` 冷却，最快的主源（自有 Pages）在续传时仍被排除，只剩慢源/失效镜像再次失败；④ `updateStore` 进度 `Math.max(lastPercent, progress)` 单调锁死——增量失败回退整包、校验失败换源重下时真实进度从 0 重算，界面却一直停在 88%；⑤ 拼装与 SHA-256 校验阶段无进度回报，进度停在 99%；⑥ `failureByUrl` 源失败一次后即便后来成功仍保留旧失败明细，最终汇总误判类别；⑦ 缺少面向国内用户的「只走国内源」快速通道；⑧ 鸿蒙原生 `NativeDownloader` 写偏移 bug（`offset: skip` 忽略 `from`，非续传首块写到文件开头导致坏包）、无分块重试、整包 60s 读超时单请求。
@@ -20,7 +50,7 @@
 - **版本号统一 2.8.1**：本轮改动全程不引入其它版本字面量，`verify:version` 19/19、`verify:harmony-version`（versionName 2.8.1 / versionCode 2008001）通过，更新界面显示、配置文件与安装包版本信息均为 2.8.1。
 - **验证方式**：`npx tsc --noEmit` 通过；`npx eslint` 改动文件 0 error；`npx jest services stores components utils` 30 suites / 326 tests 全部通过（含新增尾段分块连续失败自动续传、`resetTransientCooldowns` 保留 fatal 冷却、国内开关默认关闭/开启后候选不含直连/关闭恢复、中文超时归类 `stalled`、`UpdateSection` 开关渲染等用例）；`verify:version`、`verify:harmony`、`verify:harmony-version`、`verify:refactor`、`verify:modules`、`verify:matrix`、`verify:audio`、`verify:live-tv`、`verify:karaoke` 全部通过。
 
-### 上一轮优化（v2.8.1 · 直播画面彻底无杂字 + 添加视频源焦点修复 + ok台卡拉OK）
+### 更早优化（一）（v2.8.1 · 直播画面彻底无杂字 + 添加视频源焦点修复 + ok台卡拉OK）
 
 - **电视直播画面左上角彻底纯净（`components/LivePlayer.tsx`、`app/live.tsx`）**
   - 彻底移除播放器内残留的 `channelTitle` 左上角浮层（含样式与传参）与页面层的 3 秒切台标题定时器，播放直播画面时左上角不再出现「电视」「音乐台」、源名称或频道名等任何文字；仅保留右下角多线路时的线路小角标。
@@ -37,7 +67,7 @@
   - **源地址自动维护机制**：启动立即检测 + 每 5 分钟周期检测 + 应用回前台检测 + 手动「检测/维护源」按钮；主/备搜索自动切换、曲库镜像多地址热更新并自动把可用镜像置顶替换失效地址、主机健康分与 90 秒冷却到期自愈、播放直链带稳定 rid 现取新签名避免过期；支持界面配置自定义 `catalog.json` 与兼容 API 地址。
 - **版本号统一 2.8.1**：应用版本字段、界面版本显示及新增卡拉OK文件均纳入 `verifyAppVersion.js` 守卫，不含任何其它应用版本号。
 
-### 更早优化（v2.8.1 · 电视/音乐台界面精简统一 + 更新提速根因修复与国内加速）
+### 更早优化（二）（v2.8.1 · 电视/音乐台界面精简统一 + 更新提速根因修复与国内加速）
 
 版本号全端显示统一为 **2.8.1**（自动发版的 `v2.8.1-N` 序号标签在版本归一后也只显示 `2.8.1`，`verifyAppVersion.js` 扩展至更新状态与界面文件）。
 

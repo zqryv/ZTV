@@ -183,7 +183,7 @@ const createMobileStyles = (cardWidth: number, cardHeight: number, spacing: numb
   return StyleSheet.create({
     wrapper: {
       width: cardWidth,
-      marginBottom: spacing,
+      marginBottom: 0,
     },
     pressable: {
       alignItems: 'flex-start',

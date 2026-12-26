@@ -102,6 +102,7 @@ describe("KaraokeScreen ok台卡拉OK界面", () => {
       });
       const texts = collectTexts(tree!.toJSON()).join(" ");
       expect(texts).toContain("ok台 · 卡拉OK");
+      expect(texts).toContain("2.8.1");
       expect(texts).not.toContain("音乐台");
       expect(tree!.root.findByProps({ testID: "karaoke-tab-mv" })).toBeTruthy();
       expect(tree!.root.findByProps({ testID: "karaoke-maintain-button" })).toBeTruthy();

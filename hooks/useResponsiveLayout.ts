@@ -58,7 +58,7 @@ const getDeviceType = (width: number): DeviceType => {
 const Platform_isTV = () => Boolean((Platform as any)?.isTV);
 const Platform_OS = () => String((Platform as any)?.OS ?? "");
 
-const getLayoutConfig = (
+export const getLayoutConfig = (
   deviceType: DeviceType,
   width: number,
   height: number,
@@ -84,12 +84,16 @@ const getLayoutConfig = (
       cardWidth = ((width - spacing * 2) / columns) * 0.9;
       cardHeight = cardWidth * 1.35;
       break;
-    case "setTopBox":
-      // 机顶盒常见 720p/1080p，遥控器操作需要更大的卡片与间距
-      columns = 4;
-      cardWidth = ((width - spacing * 2) / columns) * 0.9;
-      cardHeight = cardWidth * 1.4;
+    case "setTopBox": {
+      // 机顶盒 / 低分辨率电视：按可用宽度均匀铺满，卡片宽度与高度同比例推导，
+      // 不再使用写死的 4 列导致右侧留下大片空白或卡片互相覆盖。
+      const usable = Math.max(320, width - spacing * 2);
+      const target = usable >= 1200 ? 210 : 176;
+      columns = Math.max(3, Math.min(7, Math.floor((usable + spacing) / (target + spacing))));
+      cardWidth = Math.floor((usable - spacing * (columns - 1)) / columns);
+      cardHeight = Math.round(cardWidth * 1.44);
       break;
+    }
     case "phone":
       columns = isPortrait ? 3 : 4;
       cardWidth = ((width - spacing) / columns) * 0.85;
@@ -106,11 +110,18 @@ const getLayoutConfig = (
       cardHeight = cardWidth * 1.45;
       break;
     case "tv":
-    default:
-      columns = 5;
-      cardWidth = 160;
-      cardHeight = 240;
+    default: {
+      // v2.8.1 第十八轮：电视网格按实际逻辑分辨率均分铺满，
+      // 卡片宽高随屏幕收敛（1080p 约 7 列 / 251px 宽，4K 不放大成巨幅），
+      // 并保证「卡片宽 × 列数 + 间距 × (列数 - 1) === 可用宽度」，不再出现
+      // 旧版 5 列固定 160px 宽、右侧留白且卡片互相压住的裁切问题。
+      const usable = Math.max(320, width - spacing * 2);
+      const target = width >= 2400 ? 300 : width >= 1600 ? 246 : 200;
+      columns = Math.max(4, Math.min(8, Math.floor((usable + spacing) / (target + spacing))));
+      cardWidth = Math.floor((usable - spacing * (columns - 1)) / columns);
+      cardHeight = Math.round(cardWidth * 1.5);
       break;
+    }
   }
 
   return {

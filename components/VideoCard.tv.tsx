@@ -56,7 +56,7 @@ const VideoCard = forwardRef<View, VideoCardProps>(
 
     const scale = useRef(new Animated.Value(1)).current;
 
-    const deviceType = useResponsiveLayout().deviceType;
+    const { deviceType, cardWidth, cardHeight } = useResponsiveLayout();
 
     const animatedStyle = {
       transform: [{ scale }],
@@ -160,13 +160,15 @@ const VideoCard = forwardRef<View, VideoCardProps>(
           style={({ pressed }) => [
             styles.pressable,
             {
+              width: cardWidth,
+              height: cardHeight + 52,
               zIndex: pressed ? 999 : 1, // 确保按下时有最高优先级
             },
           ]}
           // activeOpacity={1}
           delayLongPress={1000}
         >
-          <View style={styles.card}>
+          <View style={[styles.card, { width: cardWidth, height: cardHeight }]}>
             <PosterImage poster={poster} api={api} style={styles.poster} />
             {isFocused && (
               <View style={styles.overlay}>
@@ -203,8 +205,10 @@ const VideoCard = forwardRef<View, VideoCardProps>(
               </View>
             )}
           </View>
-          <View style={styles.infoContainer}>
-            <ThemedText numberOfLines={1}>{title}</ThemedText>
+          <View style={[styles.infoContainer, { width: cardWidth }]}>
+            <ThemedText numberOfLines={2} style={[styles.tvTitle, cardWidth >= 240 && styles.tvTitleLarge]}>
+              {title}
+            </ThemedText>
             {isContinueWatching && (
               <View style={styles.infoRow}>
                 <ThemedText style={styles.continueLabel}>
@@ -223,25 +227,20 @@ VideoCard.displayName = "VideoCard";
 
 export default VideoCard;
 
-const CARD_WIDTH = 160;
-const CARD_HEIGHT = 240;
-
 const styles = StyleSheet.create({
   wrapper: {
-    marginHorizontal: 8,
+    // 网格容器已经按 cardWidth + 间距排布，卡片自身不再额外加左右外边距，
+    // 否则 180px 的卡片放进 160px 的格子会与相邻卡片重叠并被屏幕边缘裁切。
+    marginHorizontal: 0,
   },
   pressable: {
-    width: CARD_WIDTH + 20,
-    height: CARD_HEIGHT + 60,
     justifyContent: 'center',
     alignItems: "center",
     overflow: "visible",
   },
   card: {
-    marginTop: 10,
-    width: CARD_WIDTH,
-    height: CARD_HEIGHT,
-    borderRadius: 8,
+    marginTop: 6,
+    borderRadius: 10,
     backgroundColor: "#222",
     overflow: "hidden",
   },
@@ -291,11 +290,19 @@ const styles = StyleSheet.create({
     marginLeft: 4,
   },
   infoContainer: {
-    width: CARD_WIDTH,
     marginTop: 8,
     alignItems: "flex-start",
-    marginBottom: 16,
-    paddingHorizontal: 4,
+    marginBottom: 6,
+    paddingHorizontal: 2,
+  },
+  tvTitle: {
+    fontSize: 15,
+    fontWeight: "600",
+    lineHeight: 20,
+  },
+  tvTitleLarge: {
+    fontSize: 18,
+    lineHeight: 24,
   },
   infoRow: {
     flexDirection: "row",

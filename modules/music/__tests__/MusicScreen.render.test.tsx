@@ -344,6 +344,7 @@ describe("MusicScreen（MUSIC-UI-R2）", () => {
     const text = textOf(tree);
 
     expect(text).toContain("在线音乐");
+    expect(text).toContain("2.8.1");
     expect(text).toContain("晴天");
     expect(text).toContain("七里香");
     expect(text).toContain("精选榜单");

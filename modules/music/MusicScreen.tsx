@@ -86,6 +86,7 @@ import {
 } from "@/constants/AudioLibrary";
 import { MUSIC_PROVIDERS, MusicProvider, QUALITY_LABELS } from "@/services/musicApi";
 import { MUSIC_CHARTS, loadChart } from "@/services/onlineMusic";
+import { APP_DISPLAY_VERSION } from "@/constants/UpdateConfig";
 import Logger from "@/utils/Logger";
 
 const logger = Logger.withTag("MusicScreen");
@@ -214,7 +215,8 @@ export default function MusicScreen() {
   const [genre, setGenre] = useState<string>("全部");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [discoverOpen, setDiscoverOpen] = useState(isWide);
+  // 筛选面板默认收起：首屏直接展示曲目网格，不再被筛选条挤到屏幕下方
+  const [discoverOpen, setDiscoverOpen] = useState(false);
   const [lyricsVisible, setLyricsVisible] = useState(false);
   const [volumeVisible, setVolumeVisible] = useState(false);
 
@@ -882,17 +884,25 @@ export default function MusicScreen() {
   // ── 页头 ────────────────────────────────────────────────────────────────
   const pageHeader = (
     <View style={dyn.pageHeader}>
-      <View style={dyn.pageTitleRow}>
-        <LinearGradient colors={["#00E6A8", "#00B884"]} style={dyn.badge}>
-          <Music2 size={metrics.body + 4} color={Colors.brand.onAccent} />
-        </LinearGradient>
+      {metrics.deviceType === "tv" ? (
+        <View style={dyn.pageTitleRow}>
+          <View style={dyn.badge}>
+            <Music2 size={metrics.body + 4} color={Colors.brand.onAccent} />
+          </View>
+          <View style={dyn.pageTitleText}>
+            <ThemedText style={dyn.pageTitle}>在线音乐</ThemedText>
+            <ThemedText style={dyn.pageSubtitle} numberOfLines={1}>
+              ZTV MUSIC · v{APP_DISPLAY_VERSION} · {sourceDescription}
+            </ThemedText>
+          </View>
+        </View>
+      ) : (
         <View style={dyn.pageTitleText}>
-          <ThemedText style={dyn.pageTitle}>在线音乐</ThemedText>
           <ThemedText style={dyn.pageSubtitle} numberOfLines={1}>
-            ZTV MUSIC · {sourceDescription}
+            ZTV MUSIC · v{APP_DISPLAY_VERSION} · {sourceDescription}
           </ThemedText>
         </View>
-      </View>
+      )}
       <View style={dyn.headerActions}>
         <FocusablePressable
           style={dyn.roundButton}
@@ -903,7 +913,7 @@ export default function MusicScreen() {
           <ThemedText style={dyn.qualityBadge}>{quality === "999" ? "SQ" : `${quality}K`}</ThemedText>
         </FocusablePressable>
         <FocusablePressable
-          style={dyn.roundButton}
+          style={[dyn.roundButton, discoverOpen && dyn.roundButtonActive]}
           onPress={() => setDiscoverOpen((v) => !v)}
           accessibilityLabel={discoverOpen ? "收起筛选" : "展开筛选"}
           focusStyle={dyn.roundButtonFocused}
@@ -1036,7 +1046,12 @@ export default function MusicScreen() {
 
   // ── 筛选面板（可折叠） ───────────────────────────────────────────────────
   const filterPanel = discoverOpen ? (
-    <View style={dyn.discoverPanel}>
+    <ScrollView
+      style={dyn.discoverPanel}
+      showsVerticalScrollIndicator={false}
+      nestedScrollEnabled
+      keyboardShouldPersistTaps="handled"
+    >
       <ThemedText style={dyn.fieldLabel}>音源</ThemedText>
       <ScrollView horizontal showsHorizontalScrollIndicator={false} style={dyn.filterBar}>
         {MUSIC_SOURCES.map((s) =>
@@ -1101,7 +1116,7 @@ export default function MusicScreen() {
           </ScrollView>
         </>
       )}
-    </View>
+    </ScrollView>
   ) : null;
 
   // ── 结果标题行 ───────────────────────────────────────────────────────────
@@ -1777,9 +1792,10 @@ const createStyles = (m: MusicMetrics, spacing: number, gridCardWidth: number) =
     badge: {
       width: m.headerHeight,
       height: m.headerHeight,
-      borderRadius: m.radiusSm,
+      borderRadius: Math.round(m.headerHeight * 0.3),
       alignItems: "center",
       justifyContent: "center",
+      backgroundColor: Colors.brand.accent,
     },
     pageTitle: { fontSize: m.pageTitle, fontWeight: "bold" },
     pageSubtitle: { fontSize: m.caption, color: Colors.text.tertiary, marginTop: 2 },
@@ -1794,6 +1810,7 @@ const createStyles = (m: MusicMetrics, spacing: number, gridCardWidth: number) =
       borderWidth: 1,
       borderColor: Colors.surface.border,
     },
+    roundButtonActive: { borderColor: Colors.brand.accent, backgroundColor: "rgba(0,230,168,0.14)" },
     roundButtonFocused: { ...focusRing(m), ...focusTint, transform: [{ scale: 1.06 }] },
     roundButtonAccent: { backgroundColor: Colors.brand.accent, borderColor: Colors.brand.accent },
     roundButtonAccentFocused: { ...focusRing(m), ...focusOnAccent, transform: [{ scale: 1.06 }] },
@@ -1856,7 +1873,7 @@ const createStyles = (m: MusicMetrics, spacing: number, gridCardWidth: number) =
       paddingHorizontal: m.cardPadding,
       paddingVertical: m.gapSm,
       marginBottom: m.gapSm,
-      maxHeight: m.contentHeight * 0.36,
+      maxHeight: Math.round(m.contentHeight * 0.32),
     },
     fieldLabel: { fontSize: m.caption, color: Colors.text.tertiary, marginBottom: 3, marginTop: 2 },
     filterBar: { flexGrow: 0, marginBottom: 4 },

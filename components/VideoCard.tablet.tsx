@@ -217,8 +217,8 @@ const createTabletStyles = (cardWidth: number, cardHeight: number, spacing: numb
   return StyleSheet.create({
     wrapper: {
       width: cardWidth,
-      marginHorizontal: spacing / 2,
-      marginBottom: spacing,
+      marginHorizontal: 0,
+      marginBottom: 0,
     },
     pressable: {
       alignItems: 'center',
