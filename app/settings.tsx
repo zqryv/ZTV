@@ -178,8 +178,8 @@ export default function SettingsScreen() {
   const renderSettingsContent = () => (
     // <KeyboardAvoidingView style={{ flex: 1, backgroundColor }} behavior={Platform.OS === "ios" ? "padding" : "height"}>
     <KeyboardAwareScrollView
-      enableOnAndroid={deviceType !== "tv"}
-      extraScrollHeight={deviceType === "tv" ? 0 : 20}
+      enableOnAndroid={true}
+      extraScrollHeight={20}
       keyboardOpeningTime={0}
       keyboardShouldPersistTaps="always"
       scrollEnabled={true}

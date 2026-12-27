@@ -4,7 +4,18 @@
 
 ## ✨ ZTV 功能
 
-### 本轮优化（v2.8.1 · 视频播放卡顿排查 + 新增视频缓存机制 + 播放性能优化）
+### 本轮优化（v2.8.1 · 修复设置页 API 输入框无法输入与更新按钮点不动，对照初始版本恢复焦点交互）
+
+- **排查结论（对照仓库初始版本 v1.0.2 逐项比较）**
+  - **根因一（`components/settings/SettingsSection.tsx`）**：可聚焦区块的外层 `Pressable` 被额外加上 `focusable={false}`、`accessible={false}`、`tabIndex={-1}`，使 `onFocus / onBlur / onPress` 与遥控器 OK 进入输入框的路径失效；按 v1.0.2 恢复 Pressable 的正常焦点可达性，非焦点区块仍显式 `focusable={false}`（只作用于容器自身，不削弱子控件可达性）。
+  - **根因二（`components/settings/APIConfigSection.tsx`）**：`TextInput` 的 `selection` 被做成受控 prop，并在每次 `onSelectionChange` 写回 state；输入时原生光标被反复回写覆盖，遥控器 / Android TV 下出现字符吞掉、光标锁死，进而使焦点无法向下移动到更新区。改为仅在 `onFocus` 时用 `setNativeProps` 一次性把光标移到 `https://` 之后，保留初始版本的输入体验但不再受控回写。
+  - **根因三（`components/settings/APIConfigSection.tsx`）**：遥控器 `select` 监听依赖 `isSectionFocused`，聚焦状态一变就解绑重绑，首次按 OK 可能由旧闭包（false）消费而丢失。改用 `sectionFocusedRef` 读取聚焦态，保持 handler 引用稳定；`app/settings.tsx` 的 `KeyboardAwareScrollView` 也恢复与初始版本一致的 `enableOnAndroid={true}` / `extraScrollHeight={20}`。
+  - **更新区不再受阻**：焦点链恢复后，设置页「自动检查更新 / 国内更新」开关与「立即检查 / 立即更新 / 取消下载」按钮均可被遥控器与触摸正常聚焦、点击；新增真实渲染交互测试钉住按钮与开关的 `onPress` 行为。
+- **改动文件**：`components/settings/SettingsSection.tsx`、`components/settings/APIConfigSection.tsx`、`app/settings.tsx`；新增 `components/settings/__tests__/SettingsInteraction.test.tsx`；补充 `components/settings/__tests__/UpdateSection.render.test.tsx`。
+- **版本号不变**：全项目统一保持 **2.8.1**（`package.json`、`app.json`、`desktop/package.json`、鸿蒙 `oh-package.json5` 与 `AppScope/app.json5` versionName 2.8.1 / versionCode 2008001、`build-info.json`、`constants/UpdateConfig.ts` 的 `APP_DISPLAY_VERSION`），未新增或改动任何版本号数值。
+- **验证方式**：`npx tsc --noEmit` 通过；改动文件 ESLint 0 error；`npx jest --runInBand` **43 suites / 481 tests** 全部通过（新增 3 个焦点/输入测试与 1 个更新按钮交互测试）；`verify:version`(19/19)、`verify:harmony`(43/43)、`verify:harmony-version` OK 2.8.1/2008001、`verify:refactor`(101/101)、`verify:modules`(47/47)、`verify:matrix`(246/246)、`verify:audio`(14/14)、`verify:live-tv`(13/13)、`verify:karaoke`(9/9) 全部通过。
+
+### 上一轮优化（v2.8.1 · 视频播放卡顿排查 + 新增视频缓存机制 + 播放性能优化）
 
 - **卡顿排查结论（确认：此前软件没有任何视频缓存）**
   - 点播视频由 `app/play.tsx` 的 `expo-av <Video source={{ uri }}>` 直接请求远程地址，**此前仅有收音机/音频离线缓存（`services/offlineCache.ts`）与去广告播放列表临时文件（`services/hlsAdFilter.ts`），没有任何视频文件缓存、下一集预取或清洗结果复用**。
@@ -25,7 +36,7 @@
 - **版本号统一 2.8.1**：本轮未引入任何其它版本字面量，`package.json`、`app.json`、`desktop/package.json`、鸿蒙 `oh-package.json5` 与 `AppScope/app.json5`（versionName 2.8.1 / versionCode 2008001）、`build-info.json` 保持一致；`npm run verify:version` 19/19、`verify:harmony-version` 通过。本轮版本号相关文件范围为：新增缓存与设置界面不新增版本常量（统一复用 `APP_DISPLAY_VERSION = "2.8.1"`），版本校验覆盖上述配置文件与更新/卡拉OK相关源码。
 - **验证方式**：`npx tsc --noEmit` 通过；`npx eslint` 改动文件 0 error / 0 warning；`npx jest --runInBand` 42 suites / 477 tests 全部通过（新增 `services/__tests__/videoCache.test.ts` 21 个用例：直链判定、缓存键、配置收敛、下载成功/过小/失败/超配额/关闭开关/并发去重、LRU 淘汰、文件丢失自愈、清理、播放列表缓存增删查/TTL 过期/无广告结论、预取命中复用不再请求）；`verify:version`(19/19)、`verify:harmony`(43/43)、`verify:harmony-version` OK、`verify:refactor`(101/101)、`verify:modules`(47/47)、`verify:matrix`(246/246)、`verify:audio`(14/14)、`verify:live-tv`(13/13)、`verify:karaoke`(9/9) 全部通过。
 
-### 上一轮优化（v2.8.1 · 首页 / 电视 / ok台 / 在线音乐四界面重设计 + 显示完整无裁切 + 版本统一 2.8.1）
+### 更早优化（一）（v2.8.1 · 首页 / 电视 / ok台 / 在线音乐四界面重设计 + 显示完整无裁切 + 版本统一 2.8.1）
 
 - **显示不完整 / 裁切 / 重叠的根因修复（`hooks/useResponsiveLayout.ts`、`components/VideoCard.tv.tsx`、`components/VideoCard.tablet.tsx`、`components/VideoCard.mobile.tsx`、`components/CustomScrollView.tsx`）**
   - **根因**：TV 端 `VideoCard.tv` 写死 160×240、自带左右外边距，`useResponsiveLayout` 的电视分支又固定 5 列 160 宽，`CustomScrollView` 旧实现再用 `space-around` + 额外 `marginRight` 拼行 —— 卡片实际宽度大于格子宽度，相邻卡片互相压住、最右一列被屏幕裁切，行距与列距也不一致。

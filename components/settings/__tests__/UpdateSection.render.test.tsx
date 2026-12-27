@@ -216,7 +216,7 @@ describe("UpdateSection 真实渲染", () => {
     expect(text).toContain("国内更新");
     expect(text).toContain("已开启：只走自有 Pages 与国内加速镜像");
 
-    useUpdateStore.setState({ domesticUpdateEnabled: false });
+    act(() => useUpdateStore.setState({ domesticUpdateEnabled: false }));
     const off = renderSection();
     expect(off.text).toContain("自动选择线路");
 
@@ -228,5 +228,56 @@ describe("UpdateSection 真实渲染", () => {
     expect(switches.length).toBeGreaterThanOrEqual(2);
     const labels = switches.map((n: any) => String(n.props?.accessibilityLabel ?? ""));
     expect(labels.some((label: string) => label.includes("国内更新"))).toBe(true);
+  });
+
+  it("更新区按钮可操作：立即检查、自动检查开关与立即更新均能触发对应动作", () => {
+    const checkSpy = jest
+      .spyOn(useUpdateStore.getState(), "checkForUpdate")
+      .mockResolvedValue(undefined);
+    const downloadSpy = jest
+      .spyOn(useUpdateStore.getState(), "startDownload")
+      .mockResolvedValue(undefined);
+    const autoCheckSpy = jest
+      .spyOn(useUpdateStore.getState(), "setAutoCheckEnabled")
+      .mockResolvedValue(undefined);
+
+    useUpdateStore.setState({
+      checking: false,
+      downloading: false,
+      updateAvailable: true,
+      remoteVersion: "2.9.0",
+      inAppInstall: true,
+    });
+    const { tree } = renderSection();
+
+    const findByLabel = (label: string) =>
+      tree.root.findAll(
+        (node: any) => node.type === "View" && node.props?.accessibilityLabel === label,
+      );
+
+    const checkBtn = findByLabel("立即检查更新");
+    expect(checkBtn.length).toBe(1);
+    expect(checkBtn[0].props.disabled).toBeFalsy();
+    act(() => checkBtn[0].props.onPress());
+    expect(checkSpy).toHaveBeenCalledWith(false);
+
+    const updateBtn = findByLabel("立即更新并安装");
+    expect(updateBtn.length).toBe(1);
+    act(() => updateBtn[0].props.onPress());
+    expect(downloadSpy).toHaveBeenCalledTimes(1);
+
+    const autoSwitch = tree.root.findAll(
+      (node: any) =>
+        node.type === "View" &&
+        node.props?.accessibilityRole === "switch" &&
+        String(node.props?.accessibilityLabel ?? "").includes("自动检查更新"),
+    );
+    expect(autoSwitch.length).toBe(1);
+    act(() => autoSwitch[0].props.onPress());
+    expect(autoCheckSpy).toHaveBeenCalledTimes(1);
+
+    checkSpy.mockRestore();
+    downloadSpy.mockRestore();
+    autoCheckSpy.mockRestore();
   });
 });

@@ -31,18 +31,18 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({ children, onFo
   }
 
   if (!focusable) {
-    return <ThemedView style={styles.section}>{children}</ThemedView>;
+    // 非焦点区块显式退出焦点链，但绝不设置 accessible={false} / tabIndex={-1}，
+    // 否则会连带削弱其内部输入框与按钮的可达性（早期版本交互回归根因之一）。
+    return <ThemedView style={styles.section} focusable={false}>{children}</ThemedView>;
   }
 
+  // 与初始版本一致：外层 Pressable 正常参与 TV / Web 焦点链，
+  // 使 APIConfigSection 的 onFocus / onPress 与遥控器 select 进入输入框的路径生效。
   return (
     <ThemedView style={[styles.section, isFocused && styles.sectionFocused]}>
       <Pressable
         android_ripple={Platform.isTV||deviceType !=='tv'? {color:'transparent'}:{color:Colors.dark.link}}
         style={styles.sectionPressable}
-        // 外层容器本身不参与 TV 焦点竞争，避免抢走内部输入框 / 按钮的焦点
-        focusable={false}
-        accessible={false}
-        tabIndex={-1}
         onFocus={handleFocus}
         onBlur={handleBlur}
         onPress={handlePress}

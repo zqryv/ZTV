@@ -48,25 +48,27 @@ export const APIConfigSection = forwardRef<APIConfigSectionRef, APIConfigSection
       },
     }));
 
+    const sectionFocusedRef = useRef(false);
+
     const handleSectionFocus = () => {
+      sectionFocusedRef.current = true;
       setIsSectionFocused(true);
       onFocus?.();
     };
 
     const handleSectionBlur = () => {
+      sectionFocusedRef.current = false;
       setIsSectionFocused(false);
       onBlur?.();
     };
 
-    // TV遥控器事件处理
-    const handleTVEvent = React.useCallback(
-      (event: any) => {
-        if (isSectionFocused && event.eventType === "select") {
-          inputRef.current?.focus();
-        }
-      },
-      [isSectionFocused]
-    );
+    // TV 遥控器事件处理：用 ref 读取聚焦状态，保持 handler 引用稳定。
+    // 否则聚焦态一变就会解绑 / 重绑监听，首次按 OK 可能仍由旧闭包（false）处理而丢失。
+    const handleTVEvent = React.useCallback((event: any) => {
+      if (sectionFocusedRef.current && event.eventType === "select") {
+        inputRef.current?.focus();
+      }
+    }, []);
 
     const handlePress = () => {
       inputRef.current?.focus();
@@ -74,17 +76,6 @@ export const APIConfigSection = forwardRef<APIConfigSectionRef, APIConfigSection
     }
 
     useSafeTVEventHandler(handleTVEvent);
-
-    const [selection, setSelection] = useState<{ start: number; end: number }>({
-      start: 0,
-      end: 0,
-    });
-    // 当用户手动移动光标或选中文本时，同步到 state（可选）
-    const onSelectionChange = ({
-      nativeEvent: { selection },
-    }: any) => {
-      setSelection(selection);
-    };
 
     return (
       <SettingsSection focusable onFocus={handleSectionFocus} onBlur={handleSectionBlur}
@@ -109,19 +100,15 @@ export const APIConfigSection = forwardRef<APIConfigSectionRef, APIConfigSection
               autoCorrect={false}
               onFocus={() => {
                 setIsInputFocused(true);
-                // 将光标移动到文本末尾（位于 https:// 之后，方便直接输入域名）
+                // 与初始版本一致：仅在获得焦点时把光标移动到文本末尾（位于 https:// 之后），
+                // 不把 selection 做成受控 prop —— 受控 selection 会在每次按键后随
+                // onSelectionChange 回写，导致遥控器 / Android TV 输入时光标反复被拉回、
+                // 字符吞掉甚至焦点锁死在输入框。
                 const end = displayUrl.length;
-                setSelection({ start: end, end: end });
-                // 有时需要延迟一下，让系统先完成 focus 再设置 selection
-                //（在 Android 上更可靠）
                 setTimeout(() => {
-                  // 对于受控的 selection 已经生效，这里仅作保险
                   inputRef.current?.setNativeProps({ selection: { start: end, end: end } });
                 }, 0);
               }}
-              selection={selection}
-              onSelectionChange={onSelectionChange} // 可选
-
               onBlur={() => setIsInputFocused(false)}
             />
           </Animated.View>
