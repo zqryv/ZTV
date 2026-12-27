@@ -1,61 +1,71 @@
 /**
- * 电视源移植与溯源（v2.8.1 · 第十四轮）单元测试：
- *  - 内置快照 M3U 生成与解析一致性；
- *  - builtin:// 源加载不依赖任何网络请求；
+ * 电视源通用能力单元测试（v2.8.1 · CK-TV 移植绑定源移除后）：
+ *  - M3U 文本组装与解析一致性（用户自定义源）；
+ *  - 候选线路去重；
  *  - 央视 HTML5 接口返回解析过滤（音频/伪 m3u8/非可信域）与 pa:// 双接口动态取流；
- *  - 内置源默认绑定、历史废弃源过滤、disabledBuiltinIds 防复活与用户自定义源共存。
+ *  - 默认配置不预置任何源、历史废弃源过滤、用户自定义源与绑定保留。
  */
 import {
-  BUILTIN_TV_M3U_URL,
-  BUILTIN_TV_SOURCE_ID,
+  buildLiveTvM3u,
   fetchCntvLiveUrls,
   extractCntvHlsUrls,
   getStaticStreamCandidates,
   isSafeCntvPlayUrl,
-} from "@/services/liveTv";
-import {
-  buildLiveTvM3u,
-  findChannelSourceEntry,
+  isValidCntvCode,
 } from "@/services/liveTv";
 import { fetchAndParseM3u, parseM3U, testM3uUrl } from "@/services/m3u";
-import {
-  normalizeLiveSourcesConfig,
-  BUILTIN_TV_PRESET_SOURCE,
-} from "@/constants/LiveSources";
-import { LIVE_TV_CHANNELS } from "@/constants/LiveChannelSources";
+import { normalizeLiveSourcesConfig } from "@/constants/LiveSources";
 
-describe("内置电视源与溯源（ck_tv 移植）", () => {
-  it("内置频道表字段与溯源信息完整，M3U 快照可无损解析", () => {
-    expect(LIVE_TV_CHANNELS.length).toBeGreaterThanOrEqual(50);
-    const m3uText = buildLiveTvM3u();
+const SAMPLE_CHANNELS = [
+  { tvgId: "cctv1", name: "CCTV-1 综合", group: "央视", url: "https://example.com/cctv1.m3u8" },
+  { tvgId: "hunan", name: "湖南卫视", group: "卫视", url: "https://example.com/hn.m3u8", urls: ["https://example.com/hn-bak.m3u8"] },
+];
+
+describe("电视源通用能力（用户自定义 M3U）", () => {
+  it("M3U 文本组装可被 parseM3U 无损解析（名称/分组/ID 一致）", () => {
+    const m3uText = buildLiveTvM3u(SAMPLE_CHANNELS);
+    expect(m3uText.startsWith("#EXTM3U")).toBe(true);
     const parsed = parseM3U(m3uText);
-    expect(parsed).toHaveLength(LIVE_TV_CHANNELS.length);
+    expect(parsed).toHaveLength(SAMPLE_CHANNELS.length);
     parsed.forEach((ch, i) => {
-      expect(ch.id).toBe(LIVE_TV_CHANNELS[i].tvgId);
-      expect(ch.group).toBe(LIVE_TV_CHANNELS[i].group);
-      expect(LIVE_TV_CHANNELS[i].origin).toBeTruthy();
-      expect(LIVE_TV_CHANNELS[i].upstreamFileUrl).toContain(LIVE_TV_CHANNELS[i].upstreamCommit);
+      expect(ch.id).toBe(SAMPLE_CHANNELS[i].tvgId);
+      expect(ch.name).toBe(SAMPLE_CHANNELS[i].name);
+      expect(ch.group).toBe(SAMPLE_CHANNELS[i].group);
     });
   });
 
-  it("builtin:// 快照加载与测试连接完全不发起网络请求", async () => {
-    const fetchSpy = jest.spyOn(global, "fetch");
-    const list = await fetchAndParseM3u(BUILTIN_TV_M3U_URL);
-    const res = await testM3uUrl(BUILTIN_TV_M3U_URL);
-    expect(list).toHaveLength(LIVE_TV_CHANNELS.length);
-    expect(res.ok).toBe(true);
-    expect(res.channelCount).toBe(LIVE_TV_CHANNELS.length);
-    expect(fetchSpy).not.toHaveBeenCalled();
-    fetchSpy.mockRestore();
+  it("静态候选线路去重且把当前频道地址放在首位", () => {
+    const list = getStaticStreamCandidates({
+      id: "hunan",
+      url: "https://example.com/hn.m3u8",
+      urls: ["https://example.com/hn.m3u8", "https://example.com/hn-bak.m3u8", "ftp://bad"],
+    });
+    expect(list[0]).toBe("https://example.com/hn.m3u8");
+    expect(list).toContain("https://example.com/hn-bak.m3u8");
+    expect(list).not.toContain("ftp://bad");
+    expect(new Set(list).size).toBe(list.length);
   });
 
-  it("静态候选线路去重且把当前频道地址放在首位", () => {
-    const ch = LIVE_TV_CHANNELS[0];
-    const list = getStaticStreamCandidates({ id: ch.tvgId, url: ch.url });
-    expect(list[0]).toBe(ch.url);
-    expect(new Set(list).size).toBe(list.length);
-    const entry = findChannelSourceEntry({ id: ch.tvgId, url: "" });
-    expect(entry?.tvgId).toBe(ch.tvgId);
+  it("用户远程 M3U 源正常拉取解析；测试连接返回频道数", async () => {
+    const m3uText = buildLiveTvM3u(SAMPLE_CHANNELS);
+    const mockFetch = jest.fn(async () => ({
+      ok: true,
+      status: 200,
+      statusText: "OK",
+      text: async () => m3uText,
+    })) as unknown as typeof fetch;
+    const originalFetch = global.fetch;
+    global.fetch = mockFetch;
+    try {
+      const channels = await fetchAndParseM3u("https://user.example/live.m3u8");
+      expect(channels).toHaveLength(SAMPLE_CHANNELS.length);
+      const res = await testM3uUrl("https://user.example/live.m3u8", 5000);
+      expect(res.ok).toBe(true);
+      expect(res.channelCount).toBe(SAMPLE_CHANNELS.length);
+      expect(mockFetch).toHaveBeenCalledTimes(2);
+    } finally {
+      global.fetch = originalFetch;
+    }
   });
 
   it("央视接口解析过滤 /audio/ 音频流、png 伪 m3u8、http 与非白名单主机", () => {
@@ -95,12 +105,14 @@ describe("内置电视源与溯源（ck_tv 移植）", () => {
     const failFetch = jest.fn(async () => { throw new Error("network down"); }) as unknown as typeof fetch;
     await expect(fetchCntvLiveUrls("pa://cctv_p2p_hdtest", 100, failFetch)).resolves.toEqual([]);
     await expect(fetchCntvLiveUrls("bad-code", 100, mockFetch)).resolves.toEqual([]);
+    expect(isValidCntvCode("pa://cctv_p2p_hd4k")).toBe(true);
+    expect(isValidCntvCode("builtin://tv-cktv")).toBe(false);
   });
 
-  it("默认配置绑定内置电视源；历史废弃源过滤并补位；删除内置源不复活；自定义源共存", () => {
+  it("默认配置不预置任何源；历史废弃源过滤；用户自定义源与绑定保留", () => {
     const fresh = normalizeLiveSourcesConfig(null);
-    expect(fresh.sources).toHaveLength(1);
-    expect(fresh.bindings).toEqual({ tv: BUILTIN_TV_SOURCE_ID, mtv: null });
+    expect(fresh.sources).toHaveLength(0);
+    expect(fresh.bindings).toEqual({ tv: null, mtv: null });
 
     const legacy = normalizeLiveSourcesConfig({
       version: 1,
@@ -108,24 +120,28 @@ describe("内置电视源与溯源（ck_tv 移植）", () => {
       bindings: { tv: "builtin-tv-cn", mtv: null },
     });
     expect(legacy.sources.some((s) => s.id === "builtin-tv-cn")).toBe(false);
-    expect(legacy.bindings.tv).toBe(BUILTIN_TV_SOURCE_ID);
+    expect(legacy.bindings.tv).toBeNull();
 
-    const removed = normalizeLiveSourcesConfig({
+    // CK-TV 移植绑定源 id 也不再作为有效内置源出现
+    const cktv = normalizeLiveSourcesConfig({
       version: 1,
-      sources: [],
-      bindings: { tv: null, mtv: null },
-      disabledBuiltinIds: [BUILTIN_TV_SOURCE_ID],
+      sources: [{ id: "preset-tv-cktv", name: "内置", url: "builtin://tv-cktv", createdAt: 0 }],
+      bindings: { tv: "preset-tv-cktv", mtv: null },
     });
-    expect(removed.sources).toHaveLength(0);
-    expect(removed.bindings.tv).toBeNull();
+    expect(cktv.sources).toHaveLength(0);
+    expect(cktv.bindings.tv).toBeNull();
 
-    // 显式清除绑定但保留源时不强行回绑
-    const cleared = normalizeLiveSourcesConfig({
+    // 用户自定义源保留且绑定生效
+    const user = normalizeLiveSourcesConfig({
       version: 1,
-      sources: [BUILTIN_TV_PRESET_SOURCE, { id: "u1", name: "自定义", url: "https://u.example/l.m3u", createdAt: 5 }],
+      sources: [
+        { id: "u1", name: "我的源", url: "https://u.example/l.m3u", createdAt: 5 },
+        { id: "u1", name: "重复", url: "https://other.example/l.m3u", createdAt: 6 },
+      ],
       bindings: { tv: "u1", mtv: null },
     });
-    expect(cleared.sources).toHaveLength(2);
-    expect(cleared.bindings.tv).toBe("u1");
+    expect(user.sources).toHaveLength(1);
+    expect(user.sources[0].name).toBe("我的源");
+    expect(user.bindings.tv).toBe("u1");
   });
 });

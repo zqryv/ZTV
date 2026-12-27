@@ -4,7 +4,25 @@
 
 ## ✨ ZTV 功能
 
-### 本轮优化（v2.8.1 · 对照 OrionTV v1.3.14 统一设置页「更新 / API 设置」、首页入口同轨、缓存观感优化并重新部署）
+### 本轮优化（v2.8.1 · 对照 OrionTV 最新版补齐设置页功能、移除 CK-TV 移植绑定电视台源、ok台更名 K歌 并整合 KTV 曲源）
+
+- **对照 [OrionTV 最新版 v1.3.14](https://github.com/orion-lib/OrionTV/releases/tag/v1.3.14) 逐项核查设置页（结论：无缺失功能项）**
+  - `RemoteInputSection`（遥控器输入）、`APIConfigSection`（API 地址设置）、`UpdateSection`（自动检查 / 国内更新 / 立即更新 / 进度 / 诊断）与 OrionTV 的 `LiveStreamSection` / 设置区块行为逐项对齐；ZTV 设置页为 OrionTV 的超集：TV 源管理覆盖其单一 M3U 输入，更新区全平台可见（OrionTV 仅 Android）。
+  - 区块规格完全一致：`SettingsSection` padding 20 / marginBottom 16 / borderRadius 12 / border `#333`，焦点高亮 `#007AFF` 蓝 + `#007AFF10` 底色；TV 端上下键 section 导航（`currentFocusIndex`）与 `saveButtonRef` 焦点锚点保留，本轮未改动设置页交互结构，确认改动不影响其它设置功能。
+- **移除 CK-TV 移植绑定的电视台源**
+  - 删除 `constants/LiveChannelSources.ts`（1121 行 ck_tv 频道快照，含 CKTV_UPSTREAM / LIVE_TV_CHANNELS / CKTV_REJECTED_SOURCES）；`constants/LiveSources.ts` 默认配置改为无预置源（`PRESET_LIVE_SOURCES = []`、`sources: []`、`bindings.tv / mtv = null`），电视入口改为「用户自行添加 M3U 源」模式（对齐 OrionTV LiveStreamSection 行为）。
+  - 保留通用能力：M3U 组装 / 解析（`services/m3u.ts`、`services/liveTv.ts` 的 `buildLiveTvM3u` / `parseM3U`）、候选线路去重（`getStaticStreamCandidates`）、央视 `pa://` 动态取流（`fetchCntvLiveUrls` 双接口 + `isSafeCntvPlayUrl` 白名单）。
+  - 旧配置自动迁移：`normalizeLiveSourcesConfig` 过滤 `id === "preset-tv-cktv"` 或 `url` 以 `builtin://` 开头的 CK-TV 残留源，绑定自动失效；`services/storage.ts` `restoreBuiltin()` 不再硬编码 CK-TV id；`TVSourcesSection` 地址校验去掉 `builtin://` 分支，溯源文案改为通用用户源说明（iptv-org 识别 + 域名提取）。
+- **ok台 → K歌 品牌更名（KTV 歌曲为主）**
+  - `LIVE_SLOT_LABELS.mtv = "K歌"`；首页入口 `{ title: "K歌", type: "live", slot: "mtv" }` 紧跟「豆瓣 Top250」之后；`app/live.tsx` mtv 槽位渲染 `KaraokeScreen`，非 TV 端页头 `ResponsiveHeader title="K歌"`。
+  - `components/karaoke/KaraokeScreen.tsx` 页头 `title="K歌 · KTV点歌"`、`subtitle="KTV 歌曲搜索点唱 · 伴奏K歌 / 原唱MV · v2.8.1"`；提示文案、空状态、曲库标签（`sourceLabel: "KTV曲库"`）全部由「卡拉OK / ok台」改为 KTV / K歌。
+- **GitHub K歌/点歌开源项目调研与核心曲源整合**
+  - 调研结论写入 `constants/KaraokeConfig.ts` 注释：**maidong-ktv**（ktv668899/maidong-ktv，1220 star）仍为最成熟的 KTV 点歌开源项目，作为核心曲源；备选溯源 `Mrtangji/junyao-ktv`、`baiji6/baiji-music`、`Zencok/baka-plugins`（KARAOKE_UPSTREAM 4 项）。排除 UltraStar-Deluxe/USDX（西方 SingStar 歌谱格式）、vicwomg/pikaraoke（依赖 YouTube）、KaraokeEternal/LocalKTV（需自托管服务端，经自定义兼容 API 保留接入能力）。
+  - 歌曲链路保持可用：酷我搜索（www.kuwo.cn 主 + search.kuwo.cn 备）+ 内置 15 首实测种子（`BUILTIN_KARAOKE_SEEDS`，rid/accRid/vid）+ `public/karaoke/catalog.json` 热更新曲库（23 首，jsDelivr/gh-proxy 7 镜像）+ 自定义 Maidong/junyao 兼容 API，用户可直接搜索、点播 KTV 歌曲（伴奏 / 原唱 MV / LRC 歌词）。
+- **版本号保持 2.8.1**：`package.json`、`app.json`、`desktop/package.json`、鸿蒙 `oh-package.json5` / `AppScope/app.json5`（versionName 2.8.1 / versionCode 2008001）、`build-info.json`、`constants/UpdateConfig.ts` 均保持 2.8.1 未变；`build-info.json` 构建指纹随源码改动重新生成。
+- **验证方式**：`npx tsc --noEmit` 通过；`npx jest --runInBand` **44 suites / 484 tests** 全部通过；`verify:version`(19/19)、`verify:refactor`(101/101)、`verify:karaoke`(9/9 离线 + 在线链路)、`verify:audio`(14/14)、`verify:live-tv`(7/7 离线 + 在线抽样) 全部通过。
+
+### 上一轮优化（v2.8.1 · 对照 OrionTV v1.3.14 统一设置页「更新 / API 设置」、首页入口同轨、缓存观感优化并重新部署）
 
 - **「装了新版本设置页问题依旧」排查结论**
   - **发版链路正常**：`fd6d246` 的 `ZTV Release (all platforms)` 与 `Deploy ZTV Web to GitHub Pages` 均成功，Release 资产于 2026-12-27 06:41 更新，Pages 远端 `build-info.json` 为 `736fe7fbfb214f48`；因此不是 CI 失败、未推送或下载到了旧包。
@@ -18,7 +36,7 @@
 - **版本号与部署**：全项目统一保持 **2.8.1**（`package.json`、`app.json`、`desktop/package.json`、鸿蒙 `oh-package.json5` / `AppScope/app.json5` versionName 2.8.1 / versionCode 2008001、`build-info.json`、`constants/UpdateConfig.ts`），同步刷新 `build-info.json` 构建指纹；推送后由 `auto-tag.yml` 自动递增序号 tag 并触发 `release.yml` 重新构建各平台安装包与 `pages.yml` 重新部署。
 - **验证方式**：`npx tsc --noEmit` 通过；改动文件 ESLint 0 error / 0 warning；`npx jest --runInBand` **44 suites / 484 tests** 全部通过（新增 `stores/__tests__/homeCategories.test.ts` 3 个用例）；`verify:version`(19/19)、`verify:harmony`(43/43)、`verify:harmony-version` OK 2.8.1/2008001、`verify:refactor`(101/101)、`verify:modules`(47/47)、`verify:matrix`(246/246)、`verify:audio`(14/14)、`verify:live-tv`(13/13)、`verify:karaoke`(9/9) 全部通过。
 
-### 上一轮优化（v2.8.1 · 修复设置页 API 输入框无法输入与更新按钮点不动，对照初始版本恢复焦点交互）
+### 更早优化（三）（v2.8.1 · 修复设置页 API 输入框无法输入与更新按钮点不动，对照初始版本恢复焦点交互）
 
 - **排查结论（对照仓库初始版本 v1.0.2 逐项比较）**
   - **根因一（`components/settings/SettingsSection.tsx`）**：可聚焦区块的外层 `Pressable` 被额外加上 `focusable={false}`、`accessible={false}`、`tabIndex={-1}`，使 `onFocus / onBlur / onPress` 与遥控器 OK 进入输入框的路径失效；按 v1.0.2 恢复 Pressable 的正常焦点可达性，非焦点区块仍显式 `focusable={false}`（只作用于容器自身，不削弱子控件可达性）。
@@ -508,9 +526,10 @@
 
 | 文件 | 说明 |
 | --- | --- |
-| `constants/LiveSources.ts` | TV / MUSIC 槽位与 M3U 源类型定义、配置清洗工具、内置默认源 |
+| `constants/LiveSources.ts` | TV / K歌（mtv）槽位与 M3U 源类型定义、配置清洗工具；无预置源，用户自行添加，CK-TV 残留自动过滤 |
+| `constants/KaraokeConfig.ts`、`services/karaoke.ts`、`components/karaoke/*` | K歌（KTV 点歌）曲源配置（maidong-ktv 等上游溯源）、酷我搜索 + 内置种子 + 热更新曲库 + 自定义兼容 API |
 | `stores/settingsStore.ts`、`services/storage.ts` | 多源持久化、绑定关系、旧 `m3uUrl` 自动迁移 |
-| `components/settings/TVSourcesSection.tsx` | 多源管理界面（增删改、源名称编辑、`https://` 固定前缀、测试连接、入口绑定） |
+| `components/settings/TVSourcesSection.tsx` | 多源管理界面（增删改、源名称编辑、`https://` 地址校验、测试连接、电视/K歌入口绑定） |
 | `components/settings/APIConfigSection.tsx` | API 地址输入框固定显示 `https://` 前缀 |
 | `app/settings.tsx` | 用新模块替换原单一直播源输入框 |
 | `stores/homeStore.ts`、`app/index.tsx` | 首页分类置末 TV / MUSIC，追加音乐播放、收音机入口并跳转 |

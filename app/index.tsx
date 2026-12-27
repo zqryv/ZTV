@@ -205,7 +205,7 @@ export default function HomeScreen() {
 
   /**
    * 分类与功能入口同轨展示：保持 homeStore 的原始顺序，
-   * 「电视 / ok台 / 在线音乐 / 广播」紧跟在「豆瓣 Top250」之后，
+   * 「电视 / K歌 / 在线音乐 / 广播」紧跟在「豆瓣 Top250」之后，
    * 与其余分类胶囊尺寸、间距、焦点规则完全一致；点击由 handleCategorySelect 跳转对应页面。
    */
   const contentCategories = categories;

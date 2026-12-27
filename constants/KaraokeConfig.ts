@@ -1,5 +1,5 @@
 /**
- * ok台（卡拉OK）曲源配置与溯源清单。
+ * K歌（KTV）曲源配置与溯源清单。
  *
  * 应用版本恒为 2.8.1（本文件禁止写入其它 x.y.z 版本字面量，verifyAppVersion.js 会校验）。
  *
@@ -16,6 +16,14 @@
  *   与固定请求头（Secret / Cookie / Referer / UA）。
  * - Zencok/baka-plugins、baiji-music 与 moshstudio/wuji-sources
  *   借鉴：酷我搜索接口参数与 convert_url / convert_url_with_sign 音频取流协议。
+ *
+ * 2026-12-27 复核（「ok台」更名「K歌」这一轮）：重新搜索 GitHub K歌/点歌类开源项目，
+ * 确认 maidong-ktv（1.2k+ star，仍在活跃维护）仍是最成熟的电视 KTV 点歌开源方案，
+ * 其曲库目录协议与点歌交互继续作为核心曲源；同时评估并排除：
+ * - UltraStar-Deluxe/USDX：面向西方 SingStar 玩法的 .txt 歌谱格式，无中文 KTV 曲库直连能力；
+ * - vicwomg/pikaraoke：基于 YouTube 的自制 karaoke，依赖外网视频平台，不适合电视直连点歌；
+ * - KaraokeEternal / Junhua9981/LocalKTV 等自托管 KTV：需用户自行部署服务端，
+ *   已通过「自定义兼容 API」入口保留接入能力，但不作为内置核心曲源。
  */
 
 export interface KaraokeUpstreamRef {
@@ -144,7 +152,7 @@ export const KARAOKE_HOT_KEYWORDS: string[] = [
   "小幸运",
 ];
 
-/** 精选分类（点击后按对应关键词检索卡拉OK曲库） */
+/** 精选分类（点击后按对应关键词检索 KTV 曲库） */
 export const KARAOKE_CATEGORIES: { label: string; query: string }[] = [
   { label: "周杰伦", query: "周杰伦" },
   { label: "张学友", query: "张学友" },

@@ -1,5 +1,5 @@
 /**
- * ok台卡拉OK曲源服务单元测试（注入 mock fetch，覆盖搜索、伴奏三层兜底、MV 双通道与降级、LRC、曲库镜像故障切换、源健康）。
+ * K歌（KTV）曲源服务单元测试（注入 mock fetch，覆盖搜索、伴奏三层兜底、MV 双通道与降级、LRC、曲库镜像故障切换、源健康）。
  */
 import {
   __resetKaraokeForTests,

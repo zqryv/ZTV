@@ -1,7 +1,7 @@
 /**
  * 首页分类顺序与入口同轨展示回归防护（v2.8.1）。
  *
- * 依据 OrionTV 最新版首页结构：电视 / ok台 / 在线音乐 / 广播 不再是顶部独立大卡片，
+ * 依据 OrionTV 最新版首页结构：电视 / K歌 / 在线音乐 / 广播 不再是顶部独立大卡片，
  * 而是紧跟「豆瓣 Top250」之后的内容分类胶囊，与其余分类尺寸、焦点规则完全一致。
  */
 import { readFileSync } from "fs";
@@ -21,7 +21,7 @@ describe("首页分类与功能入口", () => {
     expect(doubanIndex).toBeGreaterThanOrEqual(0);
     expect(titles.slice(doubanIndex + 1, doubanIndex + 5)).toEqual([
       "电视",
-      "ok台",
+      "K歌",
       "在线音乐",
       "收音机",
     ]);

@@ -323,10 +323,11 @@ check("在线曲库覆盖网易云 / 酷我 / QQ / JOOX",
     loadTs("services/musicApi.ts").MUSIC_PROVIDERS.some((p) => p.id === id)));
 check("电台地区检索码保持兼容", !!service.RADIO_COUNTRY_CODES["中国"] && !!service.RADIO_COUNTRY_CODES["欧美"]);
 
-check("内置曲目 / 电台保持清空，电视源已移植 ck_tv 可用源并默认绑定",
+check("内置曲目 / 电台保持清空，CK-TV 移植绑定电视台源已移除（电视源由用户 M3U 提供）",
   library.BUILTIN_TRACKS.length === 0 && library.BUILTIN_RADIO_STATIONS.length === 0 &&
-  loadTs("constants/LiveSources.ts").DEFAULT_LIVE_SOURCES.sources.length === 1 &&
-  loadTs("constants/LiveSources.ts").DEFAULT_LIVE_SOURCES.bindings.tv === "preset-tv-cktv");
+  loadTs("constants/LiveSources.ts").DEFAULT_LIVE_SOURCES.sources.length === 0 &&
+  loadTs("constants/LiveSources.ts").DEFAULT_LIVE_SOURCES.bindings.tv === null &&
+  loadTs("constants/LiveSources.ts").DEFAULT_LIVE_SOURCES.bindings.mtv === null);
 
 check("收音机保留失焦停止与资源释放", has("modules/radio/RadioScreen.tsx", "useFocusEffect") &&
   has("modules/radio/RadioScreen.tsx", "audioPlayer.stop()"));
@@ -508,17 +509,17 @@ check("更新 v3.1：清单旧缓存不抢先命中 + 增量清单对冲 + 网�
   has("utils/updateErrors.ts", "no-source") &&
   has("components/UpdateModal.tsx", "失败原因"));
 
-// 当前版本 2.8.1 第十四轮：ck_tv 电视源移植 + 溯源链 + 更新通道吸收
-check("电视源移植：内置快照随包 + 60 台实测源 + 默认绑定电视入口",
-  has("constants/LiveChannelSources.ts", "LIVE_TV_CHANNELS") &&
-  has("constants/LiveChannelSources.ts", "upstreamCommit") &&
-  has("constants/LiveChannelSources.ts", "CKTV_REJECTED_SOURCES") &&
-  has("constants/LiveSources.ts", "preset-tv-cktv") &&
-  has("services/liveTv.ts", "builtin://tv-cktv") &&
+// 当前版本 2.8.1：移除 CK-TV 移植绑定电视台源，电视源改由用户自行添加 M3U（对齐 OrionTV 最新版）
+check("CK-TV 绑定源移除：频道快照文件删除、通用 M3U 能力保留、用户源可增删改测绑",
+  !exists("constants/LiveChannelSources.ts") &&
+  has("constants/LiveSources.ts", "PRESET_LIVE_SOURCES") &&
+  has("services/liveTv.ts", "buildLiveTvM3u") &&
+  has("services/liveTv.ts", "getStaticStreamCandidates") &&
   has("services/liveTv.ts", "vdn.live.cntv.cn/api2/liveHtml5.do") &&
   has("services/liveTv.ts", "Referer") &&
-  has("services/m3u.ts", "isBuiltinLiveUrl") &&
-  has("services/m3u.ts", "M3U_FETCH_TIMEOUT_MS"));
+  has("services/m3u.ts", "M3U_FETCH_TIMEOUT_MS") &&
+  has("components/settings/TVSourcesSection.tsx", "live-source-add-button") &&
+  has("components/settings/TVSourcesSection.tsx", "testM3uUrl"));
 check("电视播放多线路自动切换与央视 pa:// 动态兜底",
   has("components/LivePlayer.tsx", "candidateUrls") &&
   has("components/LivePlayer.tsx", "resolveDynamicUrls") &&
@@ -526,9 +527,9 @@ check("电视播放多线路自动切换与央视 pa:// 动态兜底",
   has("components/LivePlayer.tsx", "重新连接") &&
   has("app/live.tsx", "getStaticStreamCandidates") &&
   has("app/live.tsx", "fetchCntvLiveUrls"));
-check("设置页展示电视源来源链路与恢复内置源入口",
+check("设置页展示电视源管理设计与来源说明（用户 M3U 源）",
   has("components/settings/TVSourcesSection.tsx", "describeSourceProvenance") &&
-  has("components/settings/TVSourcesSection.tsx", "恢复内置精选源") &&
+  has("components/settings/TVSourcesSection.tsx", "添加视频源") &&
   has("components/settings/TVSourcesSection.tsx", "provenanceBox") &&
   has("services/storage.ts", "disabledBuiltinIds") &&
   has("services/storage.ts", "restoreBuiltin"));
@@ -540,7 +541,7 @@ check("更新通道吸收 ck_tv 有效部分：edgeone 镜像 + 官方 Asset API
   has("services/updateService.ts", "officialApiUrl") &&
   has("services/updateDownloader.ts", 'Accept: "application/octet-stream"'));
 
-// 当前版本 2.8.1 第十六轮：彻底清空直播左上角浮层、修复添加视频源焦点、音乐台更名 ok台卡拉OK
+// 当前版本 2.8.1：彻底清空直播左上角浮层、修复添加视频源焦点、音乐台更名 K歌（KTV 点歌）
 check("电视直播画面左上角无任何文字浮层（无槽位胶囊/源名/频道名）",
   !has("app/live.tsx", "slotChip") &&
   !has("app/live.tsx", "sourceName") &&
@@ -548,11 +549,12 @@ check("电视直播画面左上角无任何文字浮层（无槽位胶囊/源名
   !hasCode("components/LivePlayer.tsx", "channelTitle") &&
   !has("components/LivePlayer.tsx", "overlay") &&
   has("app/live.tsx", ">选择频道</Text>"));
-check("音乐台更名为 ok台并接入卡拉OK界面与播放器",
-  loadTs("constants/LiveSources.ts").LIVE_SLOT_LABELS.mtv === "ok台" &&
-  has("stores/homeStore.ts", 'title: "ok台"') &&
+check("音乐台更名为 ok台再更名为 K歌（KTV 点歌界面与播放器接入）",
+  loadTs("constants/LiveSources.ts").LIVE_SLOT_LABELS.mtv === "K歌" &&
+  has("stores/homeStore.ts", 'title: "K歌"') &&
+  !has("stores/homeStore.ts", 'title: "ok台"') &&
   has("app/live.tsx", "KaraokeScreen") &&
-  has("components/karaoke/KaraokeScreen.tsx", "ok台 · 卡拉OK") &&
+  has("components/karaoke/KaraokeScreen.tsx", "K歌 · KTV点歌") &&
   has("components/karaoke/KaraokePlayer.tsx", "Audio.Sound") &&
   has("components/karaoke/KaraokePlayer.tsx", "<Video"));
 check("添加视频源不再劫持遥控器焦点，完成与添加按钮可保存",

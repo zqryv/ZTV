@@ -347,7 +347,7 @@ export class LiveSourcesManager {
   }
 
   /**
-   * 兼容旧调用方：不从旧 m3uUrl 回填，返回规范化后的配置（含默认内置精选源）。
+   * 兼容旧调用方：不从旧 m3uUrl 回填，返回规范化后的配置（CK-TV 绑定源移除后默认无预置源）。
    */
   static async migrateLegacyM3uUrl(): Promise<LiveSourcesConfig> {
     return normalizeLiveSourcesConfig(null);
@@ -405,13 +405,13 @@ export class LiveSourcesManager {
     return next;
   }
 
-  /** 恢复被用户删除的内置精选源（清除 disabledBuiltinIds 后重新合并；电视未绑定则顺手绑定） */
+  /**
+   * 恢复被用户删除的内置精选源：清除 disabledBuiltinIds 后按当前内置源定义重新合并。
+   * CK-TV 移植绑定源移除后内置源列表为空，此方法保留为通用能力（未来新增内置源时无需改动）。
+   */
   static async restoreBuiltin(): Promise<LiveSourcesConfig> {
     const config = await this.get();
-    const presetId = "preset-tv-cktv";
-    const bindings = { ...config.bindings };
-    if (!bindings.tv) bindings.tv = presetId;
-    await this.save({ ...config, disabledBuiltinIds: [], bindings });
+    await this.save({ ...config, disabledBuiltinIds: [] });
     return this.get();
   }
 

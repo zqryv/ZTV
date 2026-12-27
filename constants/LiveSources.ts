@@ -1,15 +1,15 @@
 /**
- * 直播源（TV / MUSIC）相关的类型与常量定义（v2.8.1 第十四轮：移植 ck_tv 可用电视源）。
+ * 直播源（电视 / K歌）相关的类型与常量定义（v2.8.1）。
  *
- * - 新增内置精选源 preset-tv-cktv：频道快照本地随包生成（builtin://tv-cktv），
- *   默认绑定到首页「电视」入口，频道列表不受远程清单托管限制。
- * - 用户自定义源的增删改查保持不变；历史已下线源（builtin-tv-cn / builtin-mtv-intl
- *   及 builtin-* 前缀）仍会被过滤，不会被重新注入。
- * - 用户主动删除内置精选源时记录到 disabledBuiltinIds，重启不会自动复活；
- *   可在「设置 → TV 源设置」一键恢复内置源。
+ * 设计说明：
+ * - 已移除 CK-TV 移植绑定的内置电视台源（preset-tv-cktv / builtin://tv-cktv），
+ *   电视入口不再预置任何频道快照，改由用户自行添加 M3U 直播源（行为对齐 OrionTV
+ *   最新版的「直播源地址」配置：用户提供一个 M3U 地址即可加载频道）。
+ * - 用户自定义源支持增删改查、测试连接与入口绑定；历史已下线源
+ *   （builtin-tv-cn / builtin-mtv-intl 及 builtin-* 前缀）仍会被过滤，不会重新注入。
+ * - 「ok台」已更名为「K歌」，以 KTV 歌曲为主要内容（内置 KTV 曲库 + 酷我搜索，
+ *   无需绑定 M3U）。
  */
-import { BUILTIN_TV_M3U_URL, BUILTIN_TV_SOURCE_ID } from "./LiveChannelSources";
-import { LIVE_TV_CHANNELS } from "./LiveChannelSources";
 
 /** 首页直播入口槽位 */
 export type LiveSourceSlot = "tv" | "mtv";
@@ -43,8 +43,6 @@ export interface M3uTestResult {
 
 export const LIVE_SOURCE_SLOTS: LiveSourceSlot[] = ["tv", "mtv"];
 
-export { BUILTIN_TV_SOURCE_ID, BUILTIN_TV_M3U_URL };
-
 /** 历史已下线源 id：仅用于过滤旧配置，不再作为可注入的默认数据 */
 export const LEGACY_BUILTIN_TV_SOURCE_ID = "builtin-tv-cn";
 export const LEGACY_BUILTIN_MTV_SOURCE_ID = "builtin-mtv-intl";
@@ -53,37 +51,42 @@ const LEGACY_BUILTIN_IDS = new Set(["builtin-tv-cn", "builtin-mtv-intl"]);
 const isLegacyOrOldBuiltinLiveSourceId = (id: string): boolean =>
   LEGACY_BUILTIN_IDS.has(id) || id.startsWith("builtin-");
 
-/** 槽位显示名（内部键仍为 mtv 以兼容既有存储；展示名已更名为 ok台） */
+/**
+ * CK-TV 移植绑定源的残留痕迹：旧版本保存的配置里可能出现
+ * id 为 preset-tv-cktv 或地址为 builtin:// 前缀的源，移除内置源后统一过滤，
+ * 避免旧绑定把已不存在的快照源继续带给用户。
+ */
+const CKTV_REMOVED_SOURCE_ID = "preset-tv-cktv";
+const isRemovedCktvLiveSource = (item: { id: string; url: string }): boolean =>
+  item.id === CKTV_REMOVED_SOURCE_ID || item.url.startsWith("builtin://");
+
+/** 槽位显示名（内部键仍为 mtv 以兼容既有存储；展示名已更名为 K歌） */
 export const LIVE_SLOT_LABELS: Record<LiveSourceSlot, string> = {
   tv: "电视",
-  mtv: "ok台",
+  mtv: "K歌",
 };
 
 export const LIVE_SLOT_DESCRIPTIONS: Record<LiveSourceSlot, string> = {
-  tv: "首页「电视」入口使用的直播源",
-  mtv: "首页「ok台」卡拉OK入口（内置卡拉OK曲源与自动维护，无需绑定 M3U）",
+  tv: "首页「电视」入口使用的直播源（添加 M3U 地址后即可加载频道）",
+  mtv: "首页「K歌」入口（KTV 歌曲搜索与点播，内置 KTV 曲库，无需绑定 M3U）",
 };
 
-/** 内置精选电视源（快照随包、60 台实测可播，含 25 个官方动态取流频道） */
-export const BUILTIN_TV_PRESET_SOURCE: M3uSource = {
-  id: BUILTIN_TV_SOURCE_ID,
-  name: `内置精选电视（ck_tv 移植 · ${LIVE_TV_CHANNELS.length} 台实测）`,
-  url: BUILTIN_TV_M3U_URL,
-  createdAt: 0,
-};
-
-export const PRESET_LIVE_SOURCES: M3uSource[] = [BUILTIN_TV_PRESET_SOURCE];
+/**
+ * 内置精选源列表：CK-TV 移植绑定源已移除，当前不再预置任何内置电视台源，
+ * 电视入口由用户添加自己的 M3U 直播源（与 OrionTV 最新版行为一致）。
+ */
+export const PRESET_LIVE_SOURCES: M3uSource[] = [];
 const PRESET_IDS = new Set(PRESET_LIVE_SOURCES.map((s) => s.id));
 
-/** 默认配置：内置精选源绑定电视入口；mtv 槽位已升级为卡拉OK「ok台」（无需 M3U 绑定） */
+/** 默认配置：不预置任何源、两个入口均未绑定；用户添加源后可自行绑定 */
 export const DEFAULT_LIVE_SOURCES: LiveSourcesConfig = {
   version: 1,
-  sources: [BUILTIN_TV_PRESET_SOURCE],
-  bindings: { tv: BUILTIN_TV_SOURCE_ID, mtv: null },
+  sources: [],
+  bindings: { tv: null, mtv: null },
   disabledBuiltinIds: [],
 };
 
-/** 判断是否为内置精选源 id */
+/** 判断是否为内置精选源 id（当前内置源列表为空，恒为 false；保留以兼容存储层调用） */
 export const isPresetLiveSourceId = (id: string): boolean => PRESET_IDS.has(id);
 
 /** 生成源 id（不依赖 crypto，兼容旧版 Android TV 的 Hermes 运行时） */
@@ -136,7 +139,8 @@ export const normalizeLiveSourcesConfig = (raw: unknown): LiveSourcesConfig => {
         isLegacyOrOldBuiltinLiveSourceId(item.id) ||
         PRESET_IDS.has(item.id) ||
         typeof item.url !== "string" ||
-        !item.url.trim()
+        !item.url.trim() ||
+        isRemovedCktvLiveSource({ id: item.id, url: item.url.trim() })
       ) {
         continue;
       }
@@ -156,33 +160,12 @@ export const normalizeLiveSourcesConfig = (raw: unknown): LiveSourcesConfig => {
   const sources = [...activePresets, ...userSources];
   const validIds = new Set(sources.map((s) => s.id));
 
-  // 首次安装或旧版「空配置」（无任何源、绑定全空）自动绑定内置精选源到电视入口；
-  // 非空配置中用户显式把 tv 绑定设为 null（点「清除」）则尊重用户选择。
-  const hadOnlyLegacySources =
-    Array.isArray(input.sources) &&
-    input.sources.length > 0 &&
-    input.sources.every(
-      (item) =>
-        item &&
-        typeof item === "object" &&
-        typeof (item as M3uSource).id === "string" &&
-        isLegacyOrOldBuiltinLiveSourceId((item as M3uSource).id)
-    );
-  const wasUnseeded =
-    !isObject ||
-    !Array.isArray(input.sources) ||
-    input.sources.length === 0 ||
-    hadOnlyLegacySources ||
-    !input.bindings ||
-    !("tv" in rawBindings);
-
+  // 仅保留配置中仍然有效的绑定；当前无内置源，默认两个入口均未绑定。
   const bindings: Record<LiveSourceSlot, string | null> = { tv: null, mtv: null };
   LIVE_SOURCE_SLOTS.forEach((slot) => {
     const id = rawBindings[slot];
     if (typeof id === "string" && validIds.has(id)) {
       bindings[slot] = id;
-    } else if (slot === "tv" && wasUnseeded && !disabledSet.has(BUILTIN_TV_SOURCE_ID)) {
-      bindings[slot] = BUILTIN_TV_SOURCE_ID;
     }
   });
 

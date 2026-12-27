@@ -1,7 +1,7 @@
 /**
- * ok台 卡拉OK 主界面（替代原「音乐台」入口）。
+ * K歌 KTV 点歌主界面（原「ok台」入口更名而来，以 KTV 歌曲为主要内容）。
  *
- * - 搜索：酷我主/备双搜索 + 远程/缓存卡拉OK曲库 + 自定义兼容 API；热词胶囊一键点歌（电视免打字）。
+ * - 搜索：酷我主/备双搜索 + 远程/缓存 KTV 曲库 + 自定义兼容 API；热词胶囊一键点歌（电视免打字）。
  * - 播放：点击歌曲行按当前选定模式（伴奏K歌 / 原唱MV）播放；行内另有「伴奏」「MV」直达按钮。
  * - 源自动维护：挂载立即检测 + 每 5 分钟周期检测 + 回前台检测 + 手动「源检测/维护」按钮；
  *   曲库多镜像热更新、首选镜像自动替换、失效节点自动冷却并在到期后自愈。
@@ -130,7 +130,7 @@ export default function KaraokeScreen() {
   const [tracks, setTracks] = useState<KaraokeTrack[]>(() => buildBuiltinKaraokeTracks(true));
   const [catalog, setCatalog] = useState<KaraokeTrack[]>([]);
   const [searching, setSearching] = useState(false);
-  const [resultHint, setResultHint] = useState("内置精选卡拉OK曲目 · 可直接点唱或输入歌名/歌手搜索");
+  const [resultHint, setResultHint] = useState("内置精选 KTV 曲目 · 可直接点唱或输入歌名/歌手搜索");
   const [health, setHealth] = useState<KaraokeSourceStatus>(() => getKaraokeSourceStatus());
   const [maintaining, setMaintaining] = useState(false);
   const [showSourcePanel, setShowSourcePanel] = useState(false);
@@ -209,13 +209,13 @@ export default function KaraokeScreen() {
       const prefer = modeOverride || preferredMode;
       setSearching(true);
       setKeyword(q);
-      setResultHint(`正在搜索「${q}」的卡拉OK${prefer === "accompaniment" ? "伴奏" : "原唱 MV"}…`);
+      setResultHint(`正在搜索「${q}」的 KTV ${prefer === "accompaniment" ? "伴奏" : "原唱 MV"}…`);
       try {
         const res = await searchKaraokeTracks(q, { limit: 50, prefer });
         if (searchSeqRef.current !== seq) return;
         if (res.tracks.length > 0) {
           setTracks(res.tracks);
-          setResultHint(`找到 ${res.tracks.length} 首「${q}」相关曲目 · 来源：${res.sources.join("、") || "卡拉OK曲库"}`);
+          setResultHint(`找到 ${res.tracks.length} 首「${q}」相关曲目 · 来源：${res.sources.join("、") || "KTV 曲库"}`);
         } else {
           // 搜索全失败时尝试从本地曲库匹配
           setTracks([]);
@@ -344,8 +344,8 @@ export default function KaraokeScreen() {
         onBack={() => router.back()}
         backLabel="返回首页"
         icon={<Mic2 size={isTV ? 22 : 18} color={Colors.brand.onAccent} />}
-        title="ok台 · 卡拉OK"
-        subtitle={`点歌 · 伴奏K歌 / 原唱MV · v${APP_DISPLAY_VERSION}`}
+        title="K歌 · KTV点歌"
+        subtitle={`KTV 歌曲搜索点唱 · 伴奏K歌 / 原唱MV · v${APP_DISPLAY_VERSION}`}
         style={{ paddingHorizontal: spacing }}
         right={isMobile ? undefined : modeTabsNode}
       />
@@ -418,7 +418,7 @@ export default function KaraokeScreen() {
             onChangeText={setKeyword}
             onSubmit={() => void runSearch(keyword)}
             onClear={() => resetToBuiltin(preferredMode)}
-            placeholder="输入歌名或歌手搜卡拉OK（如：稻香 伴奏 / 张学友）"
+            placeholder="输入歌名或歌手搜 KTV 歌曲（如：稻香 伴奏 / 张学友）"
             dense
             style={styles.searchInput}
           />
@@ -501,7 +501,7 @@ export default function KaraokeScreen() {
               <Mic2 size={28} color={Colors.brand.accent} />
             </View>
             <Text style={styles.emptyText}>
-              {searching ? "正在检索卡拉OK曲库…" : "暂无匹配曲目，试试上方热门歌曲或歌手名"}
+              {searching ? "正在检索 KTV 曲库…" : "暂无匹配曲目，试试上方热门歌曲或歌手名"}
             </Text>
           </View>
         }

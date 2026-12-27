@@ -1,6 +1,5 @@
 import Logger from '@/utils/Logger';
 import { M3uTestResult } from '@/constants/LiveSources';
-import { getBuiltinLiveM3u, isBuiltinLiveUrl } from './liveTv';
 
 const logger = Logger.withTag('M3U');
 
@@ -68,11 +67,6 @@ export const M3U_FETCH_TIMEOUT_MS = 8000;
 
 export const fetchAndParseM3u = async (m3uUrl: string): Promise<Channel[]> => {
   try {
-    // 内置快照源：本地生成，离线也可立即加载，不依赖远程清单托管
-    if (isBuiltinLiveUrl(m3uUrl)) {
-      const localText = getBuiltinLiveM3u(m3uUrl);
-      return localText ? parseM3U(localText) : [];
-    }
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), M3U_FETCH_TIMEOUT_MS);
     try {
@@ -97,7 +91,7 @@ export const fetchAndParseM3u = async (m3uUrl: string): Promise<Channel[]> => {
 };
 
 /**
- * 测试 M3U 地址可用性：内置源本地校验频道数；远程源带超时拉取并解析，返回频道数量。
+ * 测试 M3U 地址可用性：远程源带超时拉取并解析，返回频道数量。
  * 超时后主动 Abort，避免 Android TV 上长时间卡住 UI。
  */
 export const testM3uUrl = async (
@@ -108,17 +102,6 @@ export const testM3uUrl = async (
   const trimmed = (url || '').trim();
   if (!trimmed) {
     return { ok: false, channelCount: 0, error: 'M3U 地址不能为空', durationMs: 0 };
-  }
-
-  if (isBuiltinLiveUrl(trimmed)) {
-    const localText = getBuiltinLiveM3u(trimmed);
-    const channels = localText ? parseM3U(localText) : [];
-    return {
-      ok: channels.length > 0,
-      channelCount: channels.length,
-      error: channels.length > 0 ? undefined : '内置频道列表为空',
-      durationMs: Date.now() - startTime,
-    };
   }
 
   const controller = new AbortController();

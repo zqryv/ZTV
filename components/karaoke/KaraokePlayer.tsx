@@ -1,5 +1,5 @@
 /**
- * ok台 卡拉OK 专用播放器：
+ * K歌 KTV 专用播放器：
  * - 原唱 MV 模式：expo-av Video 全屏播放 MP4（多直链回退 + 签名失效自动重取）。
  * - 伴奏 K 歌模式：expo-av Audio.Sound 独立实例（不占用音乐页单例）播放伴奏 MP3，
  *   大屏滚动 LRC 歌词（当前句高亮放大）+ 播放进度 + 原唱/伴奏一键切换。
@@ -558,7 +558,7 @@ export default function KaraokePlayer({
         <View style={styles.loadingOverlay} pointerEvents="none">
           <ActivityIndicator size="large" color="#00E6A8" />
           <Text style={styles.loadingText}>
-            {effectiveMode === "mv" ? "正在连接 MV 高清线路…" : "正在加载卡拉OK伴奏…"}
+            {effectiveMode === "mv" ? "正在连接 MV 高清线路…" : "正在加载 KTV 伴奏…"}
           </Text>
         </View>
       ) : null}

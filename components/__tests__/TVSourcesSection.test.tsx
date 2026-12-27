@@ -12,7 +12,6 @@ import { TVSourcesSection } from "../settings/TVSourcesSection";
 const mockAddLiveSource = jest.fn(async () => ({}));
 const mockUpdateLiveSource = jest.fn(async () => ({}));
 const mockRemoveLiveSource = jest.fn(async () => ({}));
-const mockRestoreBuiltin = jest.fn(async () => ({}));
 const mockBindLiveSource = jest.fn(async () => ({}));
 const mockOnChanged = jest.fn();
 const mockTVHandlerHook = jest.fn();
@@ -40,14 +39,14 @@ jest.mock("@/services/m3u", () => ({
 
 jest.mock("@/stores/settingsStore", () => ({
   useSettingsStore: () => ({
+    // CK-TV 移植绑定源已移除：列表初始为用户自定义源
     liveSources: [
-      { id: "preset-tv-cktv", name: "内置精选电视源", url: "builtin://tv-cktv", createdAt: 0 },
+      { id: "src-user-1", name: "我的电视直播源", url: "https://example.com/live.m3u8", createdAt: 0 },
     ],
-    liveBindings: { tv: "preset-tv-cktv", mtv: null },
+    liveBindings: { tv: "src-user-1", mtv: null },
     addLiveSource: mockAddLiveSource,
     updateLiveSource: mockUpdateLiveSource,
     removeLiveSource: mockRemoveLiveSource,
-    restoreBuiltinLiveSources: mockRestoreBuiltin,
     bindLiveSource: mockBindLiveSource,
     remoteInputEnabled: false,
   }),

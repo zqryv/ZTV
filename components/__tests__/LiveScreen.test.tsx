@@ -1,7 +1,7 @@
 /**
- * 电视 / ok台直播界面结构测试：
+ * 电视 / K歌直播界面结构测试：
  * - 电视直播播放画面左上角不再出现「电视」「音乐台」或频道名浮层，且 LivePlayer 不再接收 channelTitle；
- * - 槽位 mtv（ok台）直接渲染卡拉OK界面。
+ * - 槽位 mtv（K歌）直接渲染 KTV 点歌界面。
  */
 import React from "react";
 import renderer from "react-test-renderer";
@@ -32,7 +32,7 @@ jest.mock("@/components/karaoke/KaraokeScreen", () => {
     ReactLocal.createElement(
       View,
       { testID: "karaoke-screen-entry" },
-      ReactLocal.createElement(Text, null, "ok台 · 卡拉OK")
+      ReactLocal.createElement(Text, null, "K歌 · KTV点歌")
     );
 });
 
@@ -46,14 +46,15 @@ jest.mock("@/services/m3u", () => ({
 
 jest.mock("@/services/liveTv", () => ({
   fetchCntvLiveUrls: jest.fn(async () => []),
-  findChannelSourceEntry: () => undefined,
   getStaticStreamCandidates: (ch: { url: string }) => [ch.url],
+  isValidCntvCode: (code: string) => /^pa:\/\/cctv_p2p_hd[a-z0-9]+$/i.test(code || ""),
 }));
 
 jest.mock("@/stores/settingsStore", () => ({
   useSettingsStore: () => ({
-    liveSources: [{ id: "preset-tv-cktv", name: "内置精选电视源", url: "builtin://tv-cktv" }],
-    liveBindings: { tv: "preset-tv-cktv", mtv: null },
+    // CK-TV 移植绑定源已移除：电视入口绑定用户自行添加的 M3U 源
+    liveSources: [{ id: "src-user-1", name: "我的电视直播源", url: "https://example.com/live.m3u8", createdAt: 0 }],
+    liveBindings: { tv: "src-user-1", mtv: null },
     loadLiveSources: mockLoadLiveSources,
   }),
 }));
@@ -82,7 +83,7 @@ function collectTexts(node: any): string[] {
   return [];
 }
 
-describe("LiveScreen 播放画面纯净与 ok台入口", () => {
+describe("LiveScreen 播放画面纯净与 K歌入口", () => {
   beforeEach(() => {
     mockSlot = "tv";
     mockLivePlayerProps.length = 0;
@@ -107,7 +108,7 @@ describe("LiveScreen 播放画面纯净与 ok台入口", () => {
     }
   }, 15000);
 
-  it("mtv 槽位（ok台）渲染卡拉OK界面而不是 M3U 播放器", async () => {
+  it("mtv 槽位（K歌）渲染 KTV 点歌界面而不是 M3U 播放器", async () => {
     mockSlot = "mtv";
     const spy = jest.spyOn(console, "error").mockImplementation(() => undefined);
     try {

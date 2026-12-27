@@ -17,8 +17,8 @@ import KaraokeScreen from "@/components/karaoke/KaraokeScreen";
 import { fetchAndParseM3u, getPlayableUrl, Channel } from "@/services/m3u";
 import {
   fetchCntvLiveUrls,
-  findChannelSourceEntry,
   getStaticStreamCandidates,
+  isValidCntvCode,
 } from "@/services/liveTv";
 import { ThemedView } from "@/components/ThemedView";
 import { ThemedText } from "@/components/ThemedText";
@@ -35,7 +35,7 @@ import { LIVE_SLOT_LABELS, isLiveSourceSlot, LiveSourceSlot } from "@/constants/
 export default function LiveScreen() {
   const router = useRouter();
   const params = useLocalSearchParams<{ slot?: string }>();
-  // 当前入口槽位：tv 为纯电视直播，mtv 为卡拉OK「ok台」
+  // 当前入口槽位：tv 为纯电视直播，mtv 为 KTV 点歌「K歌」
   const [activeSlot, setActiveSlot] = useState<LiveSourceSlot>(() =>
     isLiveSourceSlot(params.slot) ? params.slot : "tv"
   );
@@ -61,7 +61,7 @@ export default function LiveScreen() {
     setActiveSlot(isLiveSourceSlot(params.slot) ? params.slot : "tv");
   }, [params.slot]);
 
-  // 加载多源配置（自动合并内置精选电视源与用户自定义源）
+  // 加载用户自定义直播源配置（CK-TV 移植绑定源已移除，频道全部来自用户添加的 M3U）
   useEffect(() => {
     loadLiveSources();
   }, [loadLiveSources]);
@@ -80,9 +80,11 @@ export default function LiveScreen() {
     () => (currentChannel ? getStaticStreamCandidates(currentChannel) : []),
     [currentChannel]
   );
-  const currentChannelCode = currentChannel
-    ? findChannelSourceEntry(currentChannel)?.code
-    : undefined;
+  // 动态取流频道号：用户 M3U 的 tvg-id 若为 pa:// 央视频道号则启用官方接口现取兜底
+  const currentChannelCode =
+    currentChannel && isValidCntvCode(currentChannel.tvgId || "")
+      ? currentChannel.tvgId
+      : undefined;
   const handleResolveDynamicUrls = React.useCallback(async (): Promise<string[]> => {
     if (!currentChannelCode) return [];
     return fetchCntvLiveUrls(currentChannelCode, 5000);
@@ -149,7 +151,7 @@ export default function LiveScreen() {
     [channels, currentChannelIndex]
   );
 
-  // 电视直播仅处理换台与频道列表：不劫持频道名浮层，不干扰 ok台 内部遥控器操作
+  // 电视直播仅处理换台与频道列表：不劫持频道名浮层，不干扰 K歌 内部遥控器操作
   const handleTVEvent = useCallback(
     (event: HWEvent) => {
       if (deviceType !== "tv" || activeSlot !== "tv") return;
@@ -187,10 +189,10 @@ export default function LiveScreen() {
         <ThemedText style={dynamicStyles.emptySubtitle}>
           {m3uUrl
             ? `当前源「${boundSource?.name || ""}」未解析到任何频道，请检查地址是否正确或在设置中测试连接。`
-            : `可在设置中添加 M3U 源、恢复内置精选源，并将它绑定到 ${LIVE_SLOT_LABELS[activeSlot]} 入口。`}
+            : `可在设置中添加 M3U 直播源，并将它绑定到 ${LIVE_SLOT_LABELS[activeSlot]} 入口。`}
         </ThemedText>
 
-        {/* 入口切换（电视 / ok台） */}
+        {/* 入口切换（电视 / K歌） */}
         <View style={dynamicStyles.slotSwitcher}>
           {(["tv", "mtv"] as LiveSourceSlot[]).map((slot) => {
             const selected = activeSlot === slot;
@@ -336,18 +338,18 @@ export default function LiveScreen() {
     </>
   );
 
-  // ok台：进入即渲染卡拉OK点歌与播放界面，不走 M3U 空状态引导
+  // K歌：进入即渲染 KTV 点歌与播放界面，不走 M3U 空状态引导
   if (activeSlot === "mtv") {
-    const okContent = (
+    const karaokeContent = (
       <ThemedView style={[commonStyles.container, dynamicStyles.container]}>
         <KaraokeScreen />
       </ThemedView>
     );
-    if (deviceType === "tv") return okContent;
+    if (deviceType === "tv") return karaokeContent;
     return (
       <ResponsiveNavigation>
-        <ResponsiveHeader title="ok台" showBackButton />
-        {okContent}
+        <ResponsiveHeader title="K歌" showBackButton />
+        {karaokeContent}
       </ResponsiveNavigation>
     );
   }

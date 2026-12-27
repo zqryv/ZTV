@@ -24,28 +24,17 @@ import {
   M3uSource,
   M3uTestResult,
 } from "@/constants/LiveSources";
-import {
-  CKTV_UPSTREAM,
-  LIVE_TV_CHANNELS,
-} from "@/constants/LiveChannelSources";
-import { BUILTIN_TV_M3U_URL } from "@/services/liveTv";
 
-/** 给每个源（内置 / 用户自定义）生成可读的来源链路说明 */
+/**
+ * 给每个用户自定义源生成可读的来源说明。
+ * CK-TV 移植绑定的内置电视台源已移除，所有电视源均由用户自行添加（对齐 OrionTV 最新版行为）。
+ */
 export const describeSourceProvenance = (source: M3uSource): string[] => {
-  if (isPresetLiveSourceId(source.id) || source.url === BUILTIN_TV_M3U_URL) {
-    const dynamicCount = LIVE_TV_CHANNELS.filter((c) => c.code).length;
-    return [
-      `来源链路：官方直播源 / 央视网 HTML5 接口（${dynamicCount} 台支持动态取流） → ck_tv（${CKTV_UPSTREAM.repoUrl}） → 本项目本地快照`,
-      `上游代码基线：src/lib/live.ts @ ${CKTV_UPSTREAM.liveTsCommit.slice(0, 10)} · src/lib/live-iptv.ts @ ${CKTV_UPSTREAM.liveIptvCommit.slice(0, 10)}`,
-      `上游清单与原始文件地址：${CKTV_UPSTREAM.upstreamCnM3uRaw}（镜像可用 ${CKTV_UPSTREAM.upstreamCnM3uMirrors[0]}）`,
-      `逐项频道溯源与剔除原因：constants/LiveChannelSources.ts（实测日期 ${CKTV_UPSTREAM.verifiedAt}，校验脚本 scripts/verifyLiveTvSources.js）`,
-    ];
-  }
   const hostMatch = source.url.match(/^https?:\/\/([^/]+)/i);
   const host = hostMatch ? hostMatch[1] : "";
-  if (/iptv-org|ck_tv/.test(source.url)) {
+  if (/iptv-org/.test(source.url)) {
     return [
-      `来源类型：用户添加的上游清单（原始出处：${source.url.includes("iptv-org") ? "iptv-org/iptv 开源直播清单" : "ck_tv 仓库"}）`,
+      `来源类型：用户添加的上游清单（原始出处：iptv-org/iptv 开源直播清单）`,
       `完整地址：${source.url}`,
     ];
   }
@@ -73,7 +62,6 @@ export const TVSourcesSection = forwardRef<TVSourcesSectionRef, TVSourcesSection
       addLiveSource,
       updateLiveSource,
       removeLiveSource,
-      restoreBuiltinLiveSources,
       bindLiveSource,
       remoteInputEnabled,
     } = useSettingsStore();
@@ -139,7 +127,7 @@ export const TVSourcesSection = forwardRef<TVSourcesSectionRef, TVSourcesSection
         Toast.show({ type: "error", text1: "请输入视频源地址" });
         return;
       }
-      if (!/^https?:\/\/[^\s/]+/i.test(url) && !url.startsWith("builtin://")) {
+      if (!/^https?:\/\/[^\s/]+/i.test(url)) {
         Toast.show({ type: "error", text1: "地址格式不正确，请输入 http:// 或 https:// 开头的地址" });
         return;
       }
@@ -229,7 +217,7 @@ export const TVSourcesSection = forwardRef<TVSourcesSectionRef, TVSourcesSection
           视频源设置（电视 M3U）
         </ThemedText>
         <ThemedText style={styles.hint}>
-          管理内置精选源与自定义视频源，为首页「电视」入口指定要加载的源；「ok台」为卡拉OK栏目，使用内置卡拉OK曲库。
+          管理自定义视频源，为首页「电视」入口指定要加载的 M3U 直播源；「K歌」为 KTV 点歌栏目，使用内置 KTV 曲库与在线搜索，无需绑定 M3U。
         </ThemedText>
         {showRemoteHint && (
           <ThemedText style={styles.remoteHint}>
@@ -276,22 +264,22 @@ export const TVSourcesSection = forwardRef<TVSourcesSectionRef, TVSourcesSection
             );
           })}
           <View style={styles.bindRow}>
-            <ThemedText style={styles.bindLabel}>ok台 入口</ThemedText>
-            <ThemedText style={styles.bindValue}>卡拉OK曲库（内置多源自动维护）</ThemedText>
+            <ThemedText style={styles.bindLabel}>K歌 入口</ThemedText>
+            <ThemedText style={styles.bindValue}>KTV 歌曲库（内置 KTV 曲源 + 在线搜索，无需绑定 M3U）</ThemedText>
           </View>
         </View>
 
-        {/* 来源链路与防封说明 */}
+        {/* 源管理设计说明（对齐 OrionTV 最新版：用户提供 M3U 直播源地址） */}
         <View style={styles.provenanceBox}>
-          <ThemedText style={styles.provenanceTitle}>电视源出处与防限制设计</ThemedText>
+          <ThemedText style={styles.provenanceTitle}>电视源管理设计</ThemedText>
           <ThemedText style={styles.provenanceText}>
-            · 原始出处：各电视台官方 CDN / 央视网官方接口 vdn.live.cntv.cn（{LIVE_TV_CHANNELS.filter((c) => c.code).length} 个卫视带 pa:// 频道号，静态地址失效时自动向官方接口现取新地址）。
+            · 源由用户自行添加：填写任意 M3U / M3U8 直播源地址即可加载频道，应用不预置任何电视台源（CK-TV 移植绑定源已移除）。
           </ThemedText>
           <ThemedText style={styles.provenanceText}>
-            · 中间出处：GitHub 开源项目 1837620622/ck_tv（{CKTV_UPSTREAM.verifiedAt} 快照），其候选清单上游为 iptv-org/iptv 的 cn.m3u。
+            · 可用性保障：支持「测试连接」校验地址有效性；央视等频道带 pa:// 频道号时，静态地址失效会自动向官方接口现取新地址。
           </ThemedText>
           <ThemedText style={styles.provenanceText}>
-            · 本地保障：内置频道列表随安装包生成（{BUILTIN_TV_M3U_URL}），不依赖 GitHub raw 等远程清单域名；单频道支持多备用线路自动切换。
+            · 单频道支持多备用线路自动切换；源地址归属与维护由源提供方决定。
           </ThemedText>
         </View>
 
@@ -299,24 +287,9 @@ export const TVSourcesSection = forwardRef<TVSourcesSectionRef, TVSourcesSection
         <View style={styles.listBlock}>
           <View style={styles.sourceListHeader}>
             <ThemedText style={styles.subTitle}>直播源列表（{liveSources.length}）</ThemedText>
-            <StyledButton
-              text="恢复内置精选源"
-              variant="ghost"
-              onPress={async () => {
-                const next = await restoreBuiltinLiveSources();
-                markChanged();
-                Toast.show({
-                  type: "success",
-                  text1: "已恢复内置精选源",
-                  text2: next.bindings.tv ? "已绑定到电视入口" : undefined,
-                });
-              }}
-              style={styles.smallButton}
-              textStyle={styles.smallButtonText}
-            />
           </View>
           {liveSources.length === 0 ? (
-            <ThemedText style={styles.formHint}>当前没有可用直播源，点击上方「恢复内置精选源」即可找回。</ThemedText>
+            <ThemedText style={styles.formHint}>当前没有可用直播源，在下方表单填写名称与 M3U 地址即可添加。</ThemedText>
           ) : (
             <ScrollView style={styles.listScroll} nestedScrollEnabled>
               {liveSources.map((source) => {
@@ -370,7 +343,7 @@ export const TVSourcesSection = forwardRef<TVSourcesSectionRef, TVSourcesSection
                         style={styles.smallButton}
                         textStyle={styles.smallButtonText}
                       />
-                      {!isPresetLiveSourceId(source.id) && source.url !== BUILTIN_TV_M3U_URL ? (
+                      {!isPresetLiveSourceId(source.id) ? (
                         <StyledButton
                           text="编辑"
                           variant="ghost"

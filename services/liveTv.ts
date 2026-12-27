@@ -1,34 +1,38 @@
 /**
- * 内置电视直播：本地 M3U 快照、多线路候选组装、央视网官方 HTML5 接口动态取流。
+ * 电视直播通用辅助：M3U 文本组装、候选线路与央视官方 HTML5 接口动态取流。
  *
- * 取流与动态解析思路移植自 ck_tv（src/app/api/live/route.ts），做了两点 TV 适配：
- * 1. React Native 原生 fetch 无浏览器 CORS 限制，不需要把跨域头当成可用性硬条件；
- * 2. ck_tv 对 pa:// 频道默认退到纯音频（kind: 'audio'），本项目的 LivePlayer 是视频播放器，
- *    因此这里只保留 pathname 含 .m3u8 的非 /audio/ 视频流，并校验可信 CDN 后缀。
+ * 说明（v2.8.1）：
+ * - CK-TV 移植绑定的内置电视台源（频道快照 / builtin:// 本地源）已移除；
+ *   电视入口的频道完全来自用户自行添加的 M3U 直播源（行为对齐 OrionTV 最新版）。
+ * - 本模块只保留与具体频道数据无关的通用能力：
+ *   1) 把频道条目组装成标准 M3U 文本（tvg-id 稳定关联分组与备用线路）；
+ *   2) 候选线路去重（用户源地址可作为多线路自动切换的起点）；
+ *   3) 央视官方 liveHtml5.do / live.do 动态取流（pa:// 频道号 → 最新 HLS 地址），
+ *      并对返回地址做安全校验（https、可信 CDN、非音频流、pathname 含 .m3u8）。
  */
-import {
-  BUILTIN_TV_M3U_URL,
-  BUILTIN_TV_SOURCE_ID,
-  LIVE_TV_CHANNELS,
-  LiveChannelSourceEntry,
-} from "@/constants/LiveChannelSources";
 
-export { BUILTIN_TV_M3U_URL, BUILTIN_TV_SOURCE_ID };
-
-export const isBuiltinLiveUrl = (url: string): boolean =>
-  typeof url === "string" && url.startsWith("builtin://");
+export interface LiveTvChannelLike {
+  /** 稳定频道编号（写入 M3U tvg-id） */
+  tvgId?: string;
+  id?: string;
+  name: string;
+  /** 频道分组（央视 / 卫视 / 地方 / 国际） */
+  group?: string;
+  /** 首选 HLS 地址 */
+  url?: string;
+  /** 同频道备用地址（可选） */
+  urls?: string[];
+}
 
 const M3U_HEADER = "#EXTM3U";
 
-/** 由内置频道表生成标准 M3U 文本（tvg-id 用于稳定关联备用线路与溯源信息） */
-export const buildLiveTvM3u = (
-  entries: LiveChannelSourceEntry[] = LIVE_TV_CHANNELS,
-): string => {
+/** 由频道条目列表生成标准 M3U 文本（tvg-id 用于稳定关联备用线路与分组信息） */
+export const buildLiveTvM3u = (entries: LiveTvChannelLike[] = []): string => {
   const lines: string[] = [M3U_HEADER];
   for (const item of entries) {
-    const url = item.url || item.urls[0];
+    const url = item.url || (item.urls && item.urls[0]) || "";
     if (!url || !item.name) continue;
-    const safeId = String(item.tvgId).replace(/"/g, "");
+    const safeId = String(item.tvgId || item.id || "").replace(/"/g, "");
     const safeGroup = String(item.group || "其他").replace(/"/g, "");
     lines.push(`#EXTINF:-1 tvg-id="${safeId}" group-title="${safeGroup}",${item.name}`);
     lines.push(url);
@@ -36,43 +40,22 @@ export const buildLiveTvM3u = (
   return `${lines.join("\n")}\n`;
 };
 
-/** 根据源地址（builtin://tv-cktv 或源 id）取本地快照 M3U；非内置地址返回 null */
-export const getBuiltinLiveM3u = (sourceUrl: string): string | null => {
-  if (sourceUrl === BUILTIN_TV_M3U_URL || sourceUrl === BUILTIN_TV_SOURCE_ID) {
-    return buildLiveTvM3u();
-  }
-  return null;
-};
-
-/** 按稳定 tvgId 或已知流地址查找频道的溯源与线路记录 */
-export const findChannelSourceEntry = (
-  channel: { id?: string; url?: string },
-): LiveChannelSourceEntry | undefined => {
-  const id = channel.id || "";
-  if (id) {
-    const byId = LIVE_TV_CHANNELS.find((item) => item.tvgId === id);
-    if (byId) return byId;
-  }
-  const u = channel.url || "";
-  if (u) return LIVE_TV_CHANNELS.find((item) => item.urls.includes(u));
-  return undefined;
-};
-
 /**
- * 静态候选线路：首选 channel.url，其后接注册表内同频道其它备用线路（去重）。
+ * 静态候选线路：首选 channel.url，其后接同频道备用地址（去重）。
+ * 用户 M3U 源没有注册表时退化为单地址，多线路切换逻辑仍然可用。
  */
 export const getStaticStreamCandidates = (channel: {
   id?: string;
   url: string;
+  urls?: string[];
 }): string[] => {
-  const entry = findChannelSourceEntry(channel);
-  const pool = [channel.url, ...((entry && entry.urls) || [])].filter(
+  const pool = [channel.url, ...((channel.urls as string[]) || [])].filter(
     (u): u is string => typeof u === "string" && /^https?:\/\//i.test(u),
   );
   return Array.from(new Set(pool));
 };
 
-/** 央视网/央视频官方 HTML5 接口（与 ck_tv CNTV_PATHS 一致） */
+/** 央视官方 HTML5 直播接口（动态取流通道） */
 export const CNTV_API_ENDPOINTS = [
   "https://vdn.live.cntv.cn/api2/liveHtml5.do",
   "https://vdn.live.cntv.cn/api2/live.do",

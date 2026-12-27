@@ -122,19 +122,20 @@ function check(name, ok, detail = "") {
     `${library.BUILTIN_PLAYLISTS.length} 个歌单`);
 
   const liveSources = loadTs("constants/LiveSources.ts");
-  check("内置精选电视源已启用并绑定电视入口（ck_tv 移植）",
-    liveSources.DEFAULT_LIVE_SOURCES.sources.length === 1 &&
-    liveSources.DEFAULT_LIVE_SOURCES.bindings.tv === liveSources.BUILTIN_TV_SOURCE_ID &&
-    liveSources.DEFAULT_LIVE_SOURCES.bindings.mtv === null);
+  check("CK-TV 移植绑定电视台源已移除，默认不预置任何源",
+    liveSources.DEFAULT_LIVE_SOURCES.sources.length === 0 &&
+    liveSources.DEFAULT_LIVE_SOURCES.bindings.tv === null &&
+    liveSources.DEFAULT_LIVE_SOURCES.bindings.mtv === null &&
+    liveSources.PRESET_LIVE_SOURCES.length === 0);
   const normalized = liveSources.normalizeLiveSourcesConfig({
     version: 1,
     sources: [{ id: "builtin-tv-cn", name: "旧内置源", url: "https://example.com/a.m3u8", createdAt: 0 }],
     bindings: { tv: "builtin-tv-cn", mtv: null },
   });
-  check("历史废弃内置直播源不重新注入，改用新版内置精选源",
+  check("历史废弃内置直播源不重新注入，电视入口保持未绑定待用户添加",
     normalized.sources.every((s) => s.id !== "builtin-tv-cn") &&
-    normalized.sources.length === 1 &&
-    normalized.bindings.tv === liveSources.BUILTIN_TV_SOURCE_ID);
+    normalized.sources.length === 0 &&
+    normalized.bindings.tv === null);
 
   const storeText = read("stores/audioStore.ts");
   check("用户自定义音源增删与持久化保留",

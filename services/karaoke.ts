@@ -1,5 +1,5 @@
 /**
- * ok台（卡拉OK）曲源服务。
+ * K歌（KTV）曲源服务。
  *
  * 纯 TypeScript 实现（不 import react-native / expo-av），便于 Jest 与 Node 校验脚本直接加载测试。
  *
@@ -434,7 +434,7 @@ export const parseCatalogPayload = (payload: unknown): KaraokeTrack[] => {
       hasMv: Boolean(mvVid) || Boolean(item.hasMv) || (!isAcc && Boolean(rid)),
       isAccompaniment: isAcc,
       directUrl,
-      sourceLabel: "卡拉OK曲库",
+      sourceLabel: "KTV曲库",
     });
   }
   return out;
@@ -647,7 +647,7 @@ export const searchKaraokeTracks = async (
   // 本地/远程卡拉OK曲库命中合并
   const catalogHits = searchCatalogTracks(catalogList, query, limit);
   if (catalogHits.length > 0) {
-    sources.push("卡拉OK曲库");
+    sources.push("KTV曲库");
     for (const hit of catalogHits) {
       if (!collected.some((t) => t.id === hit.id)) collected.push(hit);
     }
@@ -1342,7 +1342,7 @@ export const checkKaraokeSourceHealth = async (
   } else if (searchOk && !audioOk) {
     label = "搜索正常 · 音频取流源异常（失败节点已自动冷却）";
   } else if (!searchOk && audioOk) {
-    label = "主搜索异常 · 已启用备用搜索与内置卡拉OK曲库";
+    label = "主搜索异常 · 已启用备用搜索与内置 KTV 曲库";
   } else if (!searchOk && !audioOk) {
     label = "在线主曲源暂不可用 · 已启用本地曲库与缓存兜底，将自动重试恢复";
   }

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * ok台（卡拉OK）曲源与第 16 轮四项需求校验脚本。
+ * K歌（KTV）曲源校验脚本（原「ok台」已更名「K歌」，以 KTV 歌曲为主要内容）。
  * 用法：
  *   node scripts/verifyKaraokeSources.js           # 离线结构 / 曲库 / 溯源校验
  *   node scripts/verifyKaraokeSources.js --online  # 附加实网搜索、伴奏/MV 206 探活、歌词、健康检测
@@ -81,14 +81,16 @@ check(
     settingsSectionCode.includes("focusable={false}"),
 );
 
-// 3. 更名 ok台
+// 3. 更名 K歌（ok台 → K歌，以 KTV 歌曲为主要内容；CK-TV 移植绑定电视台源已移除）
 check(
-  "槽位标签与首页入口均由音乐台更名为 ok台",
-  labels.LIVE_SLOT_LABELS.mtv === "ok台" &&
-    hasCode("stores/homeStore.ts", 'title: "ok台"') &&
+  "槽位标签与首页入口均由音乐台更名为 K歌，KTV 点歌界面与播放器接入",
+  labels.LIVE_SLOT_LABELS.mtv === "K歌" &&
+    hasCode("stores/homeStore.ts", 'title: "K歌"') &&
     !hasCode("stores/homeStore.ts", 'title: "音乐台"') &&
     hasCode("app/live.tsx", "KaraokeScreen") &&
-    labels.DEFAULT_LIVE_SOURCES.bindings.tv === "preset-tv-cktv",
+    hasCode("components/karaoke/KaraokeScreen.tsx", "K歌 · KTV点歌") &&
+    labels.DEFAULT_LIVE_SOURCES.sources.length === 0 &&
+    labels.DEFAULT_LIVE_SOURCES.bindings.tv === null,
 );
 
 // 4. 卡拉OK曲库与 GitHub 开源溯源

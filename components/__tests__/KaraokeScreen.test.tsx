@@ -1,5 +1,5 @@
 /**
- * ok台 卡拉OK 主界面测试：更名展示、模式切换、歌曲行直达播放与源维护按钮。
+ * K歌 KTV 点歌主界面测试：品牌展示（ok台已更名 K歌）、模式切换、歌曲行直达播放与源维护按钮。
  */
 import React from "react";
 import renderer, { act } from "react-test-renderer";
@@ -86,14 +86,14 @@ function collectTexts(node: any): string[] {
   return [];
 }
 
-describe("KaraokeScreen ok台卡拉OK界面", () => {
+describe("KaraokeScreen K歌KTV点歌界面", () => {
   jest.setTimeout(20000);
   beforeEach(() => {
     mockSearchFn.mockClear();
     mockHealthFn.mockClear();
   });
 
-  it("显示 ok台 · 卡拉OK 标题与伴奏/MV 切换，点击歌曲行直达播放器", async () => {
+  it("显示 K歌 · KTV点歌 标题与伴奏/MV 切换，点击歌曲行直达播放器", async () => {
     const spy = jest.spyOn(console, "error").mockImplementation(() => undefined);
     let tree: renderer.ReactTestRenderer | null = null;
     try {
@@ -101,9 +101,10 @@ describe("KaraokeScreen ok台卡拉OK界面", () => {
         tree = renderer.create(<KaraokeScreen />);
       });
       const texts = collectTexts(tree!.toJSON()).join(" ");
-      expect(texts).toContain("ok台 · 卡拉OK");
+      expect(texts).toContain("K歌 · KTV点歌");
       expect(texts).toContain("2.8.1");
       expect(texts).not.toContain("音乐台");
+      expect(texts).not.toContain("ok台");
       expect(tree!.root.findByProps({ testID: "karaoke-tab-mv" })).toBeTruthy();
       expect(tree!.root.findByProps({ testID: "karaoke-maintain-button" })).toBeTruthy();
 
@@ -125,7 +126,7 @@ describe("KaraokeScreen ok台卡拉OK界面", () => {
     }
   });
 
-  it("点击热门关键词调用卡拉OK搜索服务", async () => {
+  it("点击热门关键词调用 K歌搜索服务", async () => {
     const spy = jest.spyOn(console, "error").mockImplementation(() => undefined);
     let tree: renderer.ReactTestRenderer | null = null;
     try {
