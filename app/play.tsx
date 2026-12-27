@@ -1,5 +1,5 @@
-import React, { useEffect, useRef, useCallback, memo, useMemo } from "react";
-import { StyleSheet, TouchableOpacity, BackHandler, AppState, AppStateStatus, View } from "react-native";
+import React, { useEffect, useRef, useCallback, memo, useMemo, useState } from "react";
+import { StyleSheet, TouchableOpacity, BackHandler, AppState, AppStateStatus, View, Text } from "react-native";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { Video } from "expo-av";
 import { useKeepAwake } from "expo-keep-awake";
@@ -70,6 +70,32 @@ const createResponsiveStyles = (deviceType: string) => {
       justifyContent: "center",
       alignItems: "center",
       zIndex: 10,
+    },
+    loadingHint: {
+      marginTop: 12,
+      paddingHorizontal: 14,
+      paddingVertical: 6,
+      borderRadius: 14,
+      backgroundColor: "rgba(0, 230, 168, 0.14)",
+      color: "#9CFFE4",
+      fontSize: 13,
+    },
+    cacheHintBadge: {
+      position: "absolute",
+      left: 20,
+      bottom: 20,
+      paddingHorizontal: 14,
+      paddingVertical: 8,
+      borderRadius: 16,
+      backgroundColor: "rgba(0, 0, 0, 0.68)",
+      borderWidth: 1,
+      borderColor: "rgba(0, 230, 168, 0.55)",
+      zIndex: 8,
+    },
+    cacheHintText: {
+      color: "#9CFFE4",
+      fontSize: 13,
+      fontWeight: "600",
     },
   });
 };
@@ -142,15 +168,38 @@ export default function PlayScreen() {
     episodeIndex,
   });
 
-  // 观看当前集时后台预取下一集（清洗播放列表 / 直链视频）
-  useVideoCachePrefetch({
+  const isPlaying = usePlayerStore((s) => !!(s.status && s.status.isLoaded && s.status.isPlaying));
+
+  // 观看当前集时后台预取下一集（清洗播放列表 / 直链视频）；
+  // 当前集边看边缓存只在稳定播放后进行，避免起播抢带宽
+  const { prefetching, nextCached } = useVideoCachePrefetch({
     episodes,
     currentEpisodeIndex,
     source,
     id,
+    playing: isPlaying,
   });
 
   const localPlaybackUrl = filteredUrl || cachedUri;
+  const usingLocalCache =
+    !!localPlaybackUrl && /^(file:|\/)/i.test(localPlaybackUrl);
+
+  // 轻量缓存观感提示：命中本地缓存或下一集预取完成时短暂展示，3 秒自动消失，不遮挡画面
+  const [cacheHint, setCacheHint] = useState<string | null>(null);
+  useEffect(() => {
+    const message = usingLocalCache
+      ? "已启用本地缓存 · 秒开更流畅"
+      : nextCached
+        ? "下一集已缓存 · 切换无需等待"
+        : null;
+    if (!message) {
+      setCacheHint(null);
+      return;
+    }
+    setCacheHint(message);
+    const timer = setTimeout(() => setCacheHint(null), 3000);
+    return () => clearTimeout(timer);
+  }, [usingLocalCache, nextCached, currentEpisodeIndex]);
 
   const onLocalCacheError = useCallback(() => {
     if (filteredUrl) {
@@ -306,10 +355,22 @@ export default function PlayScreen() {
 
         <SeekingBar />
 
+        {/* 缓存观感提示：命中本地缓存 / 下一集预取完成后短暂展示，不抢焦点、不遮挡控制条 */}
+        {!!cacheHint && !isLoading && (
+          <View style={dynamicStyles.cacheHintBadge} pointerEvents="none">
+            <Text style={dynamicStyles.cacheHintText}>{cacheHint}</Text>
+          </View>
+        )}
+
         {/* 只在Video组件存在且正在加载时显示加载动画覆盖层 */}
         {currentEpisode?.url && isLoading && (
           <View style={dynamicStyles.loadingContainer}>
             <VideoLoadingAnimation showProgressBar />
+            <Text style={dynamicStyles.loadingHint}>
+              {prefetching
+                ? "正在缓冲 · 后台缓存加速中…"
+                : "已启用播放缓存 · 正在为你加速加载…"}
+            </Text>
           </View>
         )}
 

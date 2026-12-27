@@ -4,7 +4,21 @@
 
 ## ✨ ZTV 功能
 
-### 本轮优化（v2.8.1 · 修复设置页 API 输入框无法输入与更新按钮点不动，对照初始版本恢复焦点交互）
+### 本轮优化（v2.8.1 · 对照 OrionTV v1.3.14 统一设置页「更新 / API 设置」、首页入口同轨、缓存观感优化并重新部署）
+
+- **「装了新版本设置页问题依旧」排查结论**
+  - **发版链路正常**：`fd6d246` 的 `ZTV Release (all platforms)` 与 `Deploy ZTV Web to GitHub Pages` 均成功，Release 资产于 2026-12-27 06:41 更新，Pages 远端 `build-info.json` 为 `736fe7fbfb214f48`；因此不是 CI 失败、未推送或下载到了旧包。
+  - **真正根因是上轮修复未对齐 OrionTV 正确实现**：① `APIConfigSection` 仍强制 `displayUrl = apiBaseUrl || "https://"`，用户删空或被预填前缀时无法改成 `http://IP:端口`，表现为「无法输入」；② `UpdateSection` 使用与 API 设置完全不同规格的翡翠绿大卡片，`app/settings.tsx` 又删掉了 OrionTV 仍保留的 TV 上下键 `currentFocusIndex` / `saveButtonRef` 导航，遥控器难以稳定到达更新区；③ 仓库内 `build-info.json` 停留在旧指纹 `251ea86a220684a1`，而 CI 打包前临时生成新指纹未回写仓库，易造成客户端构建指纹认知不一致（本轮已同步刷新并提交）。
+- **对照 [OrionTV v1.3.14](https://github.com/orion-lib/OrionTV/releases/tag/v1.3.14) 统一设置页「更新」与「API 设置」**
+  - `components/settings/APIConfigSection.tsx`：`value={apiBaseUrl}` 直接绑定，去掉强制 `https://` 前缀（保存时由 `settingsStore.saveSettings` 按 IP / 端口 / 域名自动补齐协议），保留非受控光标一次定位与稳定遥控器 handler。
+  - `components/settings/UpdateSection.tsx`：外层改用 `ThemedView`，容器规格（padding 20 / marginBottom 16 / borderRadius 12 / border 1px `#333`）、标题 16 bold、焦点高亮（`#007AFF` 蓝 + `#007AFF10` 底色）与 `SettingsSection` 完全一致；所有开关与按钮统一 `focusStyle`；保留 ZTV 2.8.1 的自动检查 / 国内更新 / 立即更新 / 进度 / 诊断能力。
+  - `app/settings.tsx`：按 OrionTV 恢复 TV 端 `currentFocusIndex` 上下键 section 导航与 `saveButtonRef` 焦点锚点（Web 端仍由焦点桥接单轨处理，避免双轨冲突），「更新」与「API 设置」同轨可达。
+- **首页入口回归分类胶囊（`app/index.tsx`、`stores/homeStore.ts`）**：删除顶部 4 张独立大卡片，保持 `categories` 原始顺序，使「电视 / ok台 / 在线音乐 / 广播」紧跟「豆瓣 Top250」之后，与其余分类胶囊尺寸、间距、焦点样式完全一致；点击仍由 `handleCategorySelect` 一步直达对应页面（广播显示为「广播」，跳转 `/radio`）。
+- **视频缓存逻辑与观感优化（`hooks/useVideoCachePrefetch.ts`、`app/play.tsx`）**：当前集边看边缓存改为「稳定播放 20 秒 + WiFi」后才启动，避免起播阶段与拉流抢带宽；预取 hook 返回 `prefetching / nextCached` 状态；播放页在命中本地缓存、下一集预取完成时短暂展示「已启用本地缓存 · 秒开更流畅」「下一集已缓存 · 切换无需等待」轻量徽标（3 秒自动消失、不抢焦点），加载态补充缓存加速提示。
+- **版本号与部署**：全项目统一保持 **2.8.1**（`package.json`、`app.json`、`desktop/package.json`、鸿蒙 `oh-package.json5` / `AppScope/app.json5` versionName 2.8.1 / versionCode 2008001、`build-info.json`、`constants/UpdateConfig.ts`），同步刷新 `build-info.json` 构建指纹；推送后由 `auto-tag.yml` 自动递增序号 tag 并触发 `release.yml` 重新构建各平台安装包与 `pages.yml` 重新部署。
+- **验证方式**：`npx tsc --noEmit` 通过；改动文件 ESLint 0 error / 0 warning；`npx jest --runInBand` **44 suites / 484 tests** 全部通过（新增 `stores/__tests__/homeCategories.test.ts` 3 个用例）；`verify:version`(19/19)、`verify:harmony`(43/43)、`verify:harmony-version` OK 2.8.1/2008001、`verify:refactor`(101/101)、`verify:modules`(47/47)、`verify:matrix`(246/246)、`verify:audio`(14/14)、`verify:live-tv`(13/13)、`verify:karaoke`(9/9) 全部通过。
+
+### 上一轮优化（v2.8.1 · 修复设置页 API 输入框无法输入与更新按钮点不动，对照初始版本恢复焦点交互）
 
 - **排查结论（对照仓库初始版本 v1.0.2 逐项比较）**
   - **根因一（`components/settings/SettingsSection.tsx`）**：可聚焦区块的外层 `Pressable` 被额外加上 `focusable={false}`、`accessible={false}`、`tabIndex={-1}`，使 `onFocus / onBlur / onPress` 与遥控器 OK 进入输入框的路径失效；按 v1.0.2 恢复 Pressable 的正常焦点可达性，非焦点区块仍显式 `focusable={false}`（只作用于容器自身，不削弱子控件可达性）。
@@ -15,7 +29,7 @@
 - **版本号不变**：全项目统一保持 **2.8.1**（`package.json`、`app.json`、`desktop/package.json`、鸿蒙 `oh-package.json5` 与 `AppScope/app.json5` versionName 2.8.1 / versionCode 2008001、`build-info.json`、`constants/UpdateConfig.ts` 的 `APP_DISPLAY_VERSION`），未新增或改动任何版本号数值。
 - **验证方式**：`npx tsc --noEmit` 通过；改动文件 ESLint 0 error；`npx jest --runInBand` **43 suites / 481 tests** 全部通过（新增 3 个焦点/输入测试与 1 个更新按钮交互测试）；`verify:version`(19/19)、`verify:harmony`(43/43)、`verify:harmony-version` OK 2.8.1/2008001、`verify:refactor`(101/101)、`verify:modules`(47/47)、`verify:matrix`(246/246)、`verify:audio`(14/14)、`verify:live-tv`(13/13)、`verify:karaoke`(9/9) 全部通过。
 
-### 上一轮优化（v2.8.1 · 视频播放卡顿排查 + 新增视频缓存机制 + 播放性能优化）
+### 更早优化（二）（v2.8.1 · 视频播放卡顿排查 + 新增视频缓存机制 + 播放性能优化）
 
 - **卡顿排查结论（确认：此前软件没有任何视频缓存）**
   - 点播视频由 `app/play.tsx` 的 `expo-av <Video source={{ uri }}>` 直接请求远程地址，**此前仅有收音机/音频离线缓存（`services/offlineCache.ts`）与去广告播放列表临时文件（`services/hlsAdFilter.ts`），没有任何视频文件缓存、下一集预取或清洗结果复用**。

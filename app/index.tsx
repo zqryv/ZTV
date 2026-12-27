@@ -21,12 +21,8 @@ import {
   Settings,
   LogOut,
   Heart,
-  Music2,
-  Radio,
   Zap,
   RefreshCw,
-  Tv,
-  Mic2,
 } from "lucide-react-native";
 import useHomeStore, { RowItem, Category, isEntryCategory } from "@/stores/homeStore";
 import useAuthStore from "@/stores/authStore";
@@ -41,15 +37,6 @@ import { ScreenHeader } from "@/components/ui/ScreenHeader";
 import { FocusablePressable } from "@/components/FocusablePressable";
 
 const LOAD_MORE_THRESHOLD = 200;
-
-interface QuickEntry {
-  key: string;
-  title: string;
-  subtitle: string;
-  Icon: React.ComponentType<any>;
-  tint: string;
-  onPress: () => void;
-}
 
 const FOCUS_RING = {
   borderWidth: 4,
@@ -216,44 +203,12 @@ export default function HomeScreen() {
     }
   };
 
-  /** 顶部四个功能入口：从分类里抽出来，做成一屏可见的大卡片，一步直达 */
-  const quickEntries: QuickEntry[] = [
-    {
-      key: "tv",
-      title: "电视",
-      subtitle: "央视 · 卫视直播",
-      Icon: Tv,
-      tint: "rgba(0,230,168,0.18)",
-      onPress: () => router.push({ pathname: "/live", params: { slot: "tv" } }),
-    },
-    {
-      key: "mtv",
-      title: "ok台",
-      subtitle: "卡拉OK 点歌",
-      Icon: Mic2,
-      tint: "rgba(255,59,71,0.18)",
-      onPress: () => router.push({ pathname: "/live", params: { slot: "mtv" } }),
-    },
-    {
-      key: "music",
-      title: "在线音乐",
-      subtitle: "搜索 · 榜单 · 收藏",
-      Icon: Music2,
-      tint: "rgba(124,140,255,0.20)",
-      onPress: () => router.push("/music"),
-    },
-    {
-      key: "radio",
-      title: "收音机",
-      subtitle: "电台 · 音乐流",
-      Icon: Radio,
-      tint: "rgba(255,184,107,0.18)",
-      onPress: () => router.push("/radio"),
-    },
-  ];
-
-  /** 内容分类：剔除功能入口，入口已由上方大卡片承载，分类只保留点播内容 */
-  const contentCategories = categories.filter((c) => !isEntryCategory(c));
+  /**
+   * 分类与功能入口同轨展示：保持 homeStore 的原始顺序，
+   * 「电视 / ok台 / 在线音乐 / 广播」紧跟在「豆瓣 Top250」之后，
+   * 与其余分类胶囊尺寸、间距、焦点规则完全一致；点击由 handleCategorySelect 跳转对应页面。
+   */
+  const contentCategories = categories;
 
   const renderContentItem = ({ item }: { item: RowItem; index: number }) => (
     <VideoCard
@@ -330,66 +285,6 @@ export default function HomeScreen() {
       {/* 统一页头：品牌 + 版本 + 精简快捷按钮 */}
       {pageHeader}
 
-      {/* 四个功能入口卡片：一步直达 电视 / ok台 / 在线音乐 / 收音机 */}
-      <View style={[styles.entryRow, { paddingHorizontal: spacing, gap: spacing * 0.75, marginBottom: spacing }]}>
-        {quickEntries.map((entry) => {
-          const { Icon } = entry;
-          const compact = isMobile;
-          return (
-            <FocusablePressable
-              key={entry.key}
-              onPress={entry.onPress}
-              style={[
-                styles.entryCard,
-                {
-                  paddingHorizontal: compact ? spacing : spacing * 1.1,
-                  paddingVertical: compact ? spacing * 0.9 : spacing * 1.1,
-                  minHeight: isTV ? 82 : compact ? 62 : 70,
-                  flexBasis: compact ? "48%" : 0,
-                },
-                { backgroundColor: Colors.surface.raised, borderColor: Colors.surface.border },
-              ]}
-              focusStyle={styles.entryCardFocused}
-              accessibilityLabel={`${entry.title}入口`}
-            >
-              {({ focused }) => (
-                <>
-                  <View
-                    style={[
-                      styles.entryIcon,
-                      {
-                        width: isTV ? 44 : compact ? 34 : 38,
-                        height: isTV ? 44 : compact ? 34 : 38,
-                        borderRadius: 12,
-                        backgroundColor: entry.tint,
-                      },
-                    ]}
-                  >
-                    <Icon size={isTV ? 23 : compact ? 18 : 20} color={Colors.brand.accent} />
-                  </View>
-                  <View style={styles.entryTextWrap}>
-                    <ThemedText
-                      style={[styles.entryTitle, { fontSize: isTV ? 19 : compact ? 15 : 16 }]}
-                      numberOfLines={1}
-                    >
-                      {entry.title}
-                    </ThemedText>
-                    <ThemedText style={styles.entrySubtitle} numberOfLines={1}>
-                      {entry.subtitle}
-                    </ThemedText>
-                  </View>
-                  {focused ? (
-                    <View style={styles.focusBadge}>
-                      <ThemedText style={styles.focusBadgeText}>▶</ThemedText>
-                    </View>
-                  ) : null}
-                </>
-              )}
-            </FocusablePressable>
-          );
-        })}
-      </View>
-
       {/* 内容分类胶囊 */}
       <ThemedText style={[styles.sectionLabel, { paddingHorizontal: spacing }]}>内容分类</ThemedText>
       <View style={[styles.categoryContainer, { marginBottom: spacing * 0.5 }]}>
@@ -400,6 +295,7 @@ export default function HomeScreen() {
         >
           {contentCategories.map((item) => {
             const isSelected = selectedCategory?.title === item.title;
+            const displayTitle = item.type === "radio" ? "广播" : item.title;
             return (
               <FocusablePressable
                 key={item.title}
@@ -414,7 +310,7 @@ export default function HomeScreen() {
                   isSelected && styles.pillActive,
                 ]}
                 focusStyle={isSelected ? styles.pillFocusedActive : styles.pillFocused}
-                accessibilityLabel={item.title}
+                accessibilityLabel={displayTitle}
               >
                 {({ focused }) => (
                   <ThemedText
@@ -425,7 +321,7 @@ export default function HomeScreen() {
                       focused && !isSelected && styles.pillTextFocused,
                     ]}
                   >
-                    {item.title}
+                    {displayTitle}
                   </ThemedText>
                 )}
               </FocusablePressable>
@@ -553,56 +449,6 @@ const styles = StyleSheet.create({
   roundButtonFocusedActive: {
     ...FOCUS_ON_ACCENT,
     transform: [{ scale: 1.06 }],
-  },
-  entryRow: {
-    flexDirection: "row",
-    flexWrap: "wrap",
-    alignItems: "stretch",
-  },
-  entryCard: {
-    flexGrow: 1,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 10,
-    borderRadius: 14,
-    borderWidth: 1,
-    minWidth: 0,
-  },
-  entryCardFocused: {
-    ...FOCUS_RING,
-    backgroundColor: "rgba(0,230,168,0.20)",
-    transform: [{ scale: 1.03 }],
-  },
-  entryIcon: {
-    alignItems: "center",
-    justifyContent: "center",
-    flexShrink: 0,
-  },
-  entryTextWrap: {
-    flex: 1,
-    minWidth: 0,
-  },
-  entryTitle: {
-    fontWeight: "800",
-    color: Colors.text.primary,
-  },
-  entrySubtitle: {
-    fontSize: 11,
-    color: Colors.text.tertiary,
-    marginTop: 2,
-  },
-  focusBadge: {
-    paddingHorizontal: 7,
-    paddingVertical: 2,
-    borderRadius: 9,
-    backgroundColor: "#9CFFE4",
-    borderWidth: 1,
-    borderColor: "#FFFFFF",
-  },
-  focusBadgeText: {
-    fontSize: 10,
-    fontWeight: "900",
-    color: "#04140F",
   },
   sectionLabel: {
     fontSize: 12,

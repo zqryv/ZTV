@@ -31,11 +31,9 @@ export const APIConfigSection = forwardRef<APIConfigSectionRef, APIConfigSection
     const inputAnimationStyle = useButtonAnimation(isSectionFocused, 1.01);
     const deviceType = useResponsiveLayout().deviceType;
 
-    // 输入框始终以 https:// 开头：用户未配置时显示该前缀，直接输入域名即可组成完整地址。
-    // 注意 store 仍保持为空字符串，避免误把前缀当成有效地址发起请求。
-    const DEFAULT_SCHEME = "https://";
-    const displayUrl = apiBaseUrl || DEFAULT_SCHEME;
-
+    // 与 OrionTV 最新版一致：输入框直接绑定 apiBaseUrl，不预置强制 https:// 前缀。
+    // 保存时 settingsStore.saveSettings 会按 IP / 端口 / 域名自动补齐 http:// 或 https://，
+    // 因此预填前缀只会让用户无法删除或改成 http://，是 TV 端「API 无法输入」的直接原因。
     const handleUrlChange = (url: string) => {
       setApiBaseUrl(url);
       onChanged();
@@ -92,19 +90,18 @@ export const APIConfigSection = forwardRef<APIConfigSectionRef, APIConfigSection
             <TextInput
               ref={inputRef}
               style={[styles.input, isInputFocused && styles.inputFocused]}
-              value={displayUrl}
+              value={apiBaseUrl}
               onChangeText={handleUrlChange}
-              placeholder="https://example.com （或 IP:端口，如 192.168.1.5:3000）"
+              placeholder="输入服务器地址（如 https://example.com 或 192.168.1.5:3000）"
               placeholderTextColor="#888"
               autoCapitalize="none"
               autoCorrect={false}
               onFocus={() => {
                 setIsInputFocused(true);
-                // 与初始版本一致：仅在获得焦点时把光标移动到文本末尾（位于 https:// 之后），
-                // 不把 selection 做成受控 prop —— 受控 selection 会在每次按键后随
-                // onSelectionChange 回写，导致遥控器 / Android TV 输入时光标反复被拉回、
-                // 字符吞掉甚至焦点锁死在输入框。
-                const end = displayUrl.length;
+                // 仅在获得焦点时把光标移动到文本末尾，不把 selection 做成受控 prop ——
+                // 受控 selection 会在每次按键后随 onSelectionChange 回写，导致遥控器 /
+                // Android TV 输入时光标反复被拉回、字符吞掉甚至焦点锁死在输入框。
+                const end = apiBaseUrl.length;
                 setTimeout(() => {
                   inputRef.current?.setNativeProps({ selection: { start: end, end: end } });
                 }, 0);

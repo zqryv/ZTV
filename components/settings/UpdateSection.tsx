@@ -24,6 +24,7 @@
 import React, { useMemo } from "react";
 import { View, StyleSheet, ActivityIndicator } from "react-native";
 import { ThemedText } from "../ThemedText";
+import { ThemedView } from "../ThemedView";
 import { FocusablePressable } from "../FocusablePressable";
 import { useUpdateStore } from "@/stores/updateStore";
 import { APP_DISPLAY_VERSION, TARGET_LABELS, UPDATE_CONFIG, normalizeAppVersion } from "@/constants/UpdateConfig";
@@ -33,7 +34,18 @@ import { useResponsiveLayout } from "@/hooks/useResponsiveLayout";
 import { formatEta, formatSpeed } from "@/services/updateDiagnostics";
 import { formatUpdateTime, describeCheckResult, describeAutoCheck, describeDomesticUpdate } from "./updateFormat";
 
-export function UpdateSection() {
+/** 与 SettingsSection.sectionFocused 完全一致的焦点高亮规格（OrionTV 蓝色主题） */
+const SETTINGS_FOCUS_STYLE = {
+  borderColor: Colors.dark.primary,
+  backgroundColor: "#007AFF10",
+  shadowColor: Colors.dark.primary,
+  shadowOffset: { width: 0, height: 0 },
+  shadowOpacity: 0.8,
+  shadowRadius: 10,
+  elevation: 5,
+};
+
+export function UpdateSection({ onFocus }: { onFocus?: () => void } = {}) {
   const {
     currentVersion,
     currentBuildId,
@@ -100,7 +112,7 @@ export function UpdateSection() {
   };
 
   return (
-    <View style={dyn.sectionContainer}>
+    <ThemedView style={dyn.sectionContainer}>
       <View style={dyn.sectionHeader}>
         <ThemedText style={dyn.sectionTitle}>应用更新</ThemedText>
         <View style={[dyn.badge, updateAvailable ? dyn.badgeNew : dyn.badgeOk]}>
@@ -112,6 +124,9 @@ export function UpdateSection() {
 
       {/* ── 自动检查开关（本版核心新增） ───────────────────────────────── */}
       <FocusablePressable
+        focusRing={false}
+        focusStyle={SETTINGS_FOCUS_STYLE}
+        onFocus={onFocus}
         style={[dyn.toggleRow, autoCheckEnabled && dyn.toggleRowOn]}
         onPress={toggleAutoCheck}
         accessibilityRole="switch"
@@ -134,6 +149,8 @@ export function UpdateSection() {
 
       {/* ── 国内更新开关（参考 v2rayN：开启后下载明显提速） ─────────────── */}
       <FocusablePressable
+        focusRing={false}
+        focusStyle={SETTINGS_FOCUS_STYLE}
         style={[dyn.toggleRow, domesticOn && dyn.toggleRowOn]}
         onPress={toggleDomestic}
         accessibilityRole="switch"
@@ -253,6 +270,8 @@ export function UpdateSection() {
       {/* ── 操作区 ───────────────────────────────────────────────────── */}
       <View style={dyn.actions}>
         <FocusablePressable
+          focusRing={false}
+          focusStyle={SETTINGS_FOCUS_STYLE}
           style={[dyn.actionBtn, dyn.actionBtnGhost, (checking || downloading) && dyn.actionBtnDisabled]}
           onPress={() => void checkForUpdate(false)}
           disabled={checking || downloading}
@@ -267,6 +286,8 @@ export function UpdateSection() {
 
         {updateAvailable && !downloading && (
           <FocusablePressable
+            focusRing={false}
+            focusStyle={SETTINGS_FOCUS_STYLE}
             style={[dyn.actionBtn, dyn.actionBtnPrimary]}
             onPress={() => void startDownload()}
             accessibilityLabel={inAppInstall ? "立即更新并安装" : "前往下载页面"}
@@ -279,6 +300,8 @@ export function UpdateSection() {
 
         {downloading && (
           <FocusablePressable
+            focusRing={false}
+            focusStyle={SETTINGS_FOCUS_STYLE}
             style={[dyn.actionBtn, dyn.actionBtnGhost]}
             onPress={cancelDownload}
             accessibilityLabel="取消下载"
@@ -289,6 +312,8 @@ export function UpdateSection() {
 
         {updateAvailable && !inAppInstall && (
           <FocusablePressable
+            focusRing={false}
+            focusStyle={SETTINGS_FOCUS_STYLE}
             style={[dyn.actionBtn, dyn.actionBtnGhost]}
             onPress={() => void openReleasePage()}
             accessibilityLabel="在浏览器中打开发布页"
@@ -303,7 +328,7 @@ export function UpdateSection() {
           ? "发现新版本会弹窗提示，可在弹窗中一键更新；本页也可随时手动检查。"
           : "自动检查已关闭，仅在你点击「立即检查」时才访问更新服务器。"}
       </ThemedText>
-    </View>
+    </ThemedView>
   );
 }
 
@@ -363,12 +388,13 @@ const rowStyles = StyleSheet.create({
 const createStyles = (m: CompactMetrics, isMobile: boolean) => {
   const rowGap = m.gapSm;
   return StyleSheet.create({
+    // 与 SettingsSection（API 设置所在卡片）完全一致的容器规格，保证设置页两项视觉统一
     sectionContainer: {
-      backgroundColor: Colors.surface.raised,
-      borderRadius: m.radius,
+      padding: 20,
+      marginBottom: 16,
+      borderRadius: 12,
       borderWidth: 1,
-      borderColor: Colors.surface.border,
-      padding: m.cardPadding,
+      borderColor: "#333",
       gap: rowGap,
     },
     sectionHeader: {
@@ -377,13 +403,13 @@ const createStyles = (m: CompactMetrics, isMobile: boolean) => {
       justifyContent: "space-between",
       gap: rowGap,
     },
-    sectionTitle: { fontSize: m.sectionTitle - 2, fontWeight: "700", color: Colors.text.primary },
+    sectionTitle: { fontSize: 16, fontWeight: "bold", color: Colors.text.primary },
 
     badge: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: 10 },
-    badgeOk: { backgroundColor: "rgba(0,230,168,0.12)" },
+    badgeOk: { backgroundColor: "#007AFF20" },
     badgeNew: { backgroundColor: "rgba(255,184,107,0.16)" },
     badgeText: { fontSize: m.caption, fontWeight: "600" },
-    badgeTextOk: { color: Colors.brand.accent },
+    badgeTextOk: { color: Colors.dark.primary },
     badgeTextNew: { color: "#FFB86B" },
 
     // 开关行
@@ -395,11 +421,11 @@ const createStyles = (m: CompactMetrics, isMobile: boolean) => {
       paddingVertical: 10,
       borderRadius: m.radiusSm + 2,
       borderWidth: 1,
-      borderColor: Colors.surface.border,
-      backgroundColor: Colors.surface.overlay,
+      borderColor: "#333",
+      backgroundColor: "rgba(255,255,255,0.03)",
       minHeight: Math.max(m.minTouchTarget, 48),
     },
-    toggleRowOn: { borderColor: "rgba(0,230,168,0.45)", backgroundColor: "rgba(0,230,168,0.08)" },
+    toggleRowOn: { borderColor: Colors.dark.primary, backgroundColor: "#007AFF10" },
     toggleTextBox: { flex: 1, gap: 2, minWidth: 0 },
     toggleTitle: { fontSize: m.body, fontWeight: "600", color: Colors.text.primary },
     toggleDesc: { fontSize: m.caption, color: Colors.text.tertiary },
@@ -411,7 +437,7 @@ const createStyles = (m: CompactMetrics, isMobile: boolean) => {
       padding: 3,
       justifyContent: "center",
     },
-    trackOn: { backgroundColor: Colors.brand.accent },
+    trackOn: { backgroundColor: Colors.dark.primary },
     knob: {
       width: 20,
       height: 20,
@@ -420,7 +446,7 @@ const createStyles = (m: CompactMetrics, isMobile: boolean) => {
     },
     knobOn: { backgroundColor: Colors.brand.onAccent, alignSelf: "flex-end" },
     toggleState: { fontSize: m.caption, fontWeight: "600", width: 48, textAlign: "right" },
-    toggleStateOn: { color: Colors.brand.accent },
+    toggleStateOn: { color: Colors.dark.primary },
     toggleStateOff: { color: Colors.text.disabled },
 
     // 信息区
@@ -479,12 +505,12 @@ const createStyles = (m: CompactMetrics, isMobile: boolean) => {
       flexGrow: isMobile ? 1 : 0,
       flexBasis: isMobile ? "45%" : "auto",
     },
-    actionBtnPrimary: { backgroundColor: Colors.brand.accent },
-    actionBtnPrimaryText: { color: Colors.brand.onAccent, fontSize: m.body, fontWeight: "700" },
+    actionBtnPrimary: { backgroundColor: Colors.dark.primary },
+    actionBtnPrimaryText: { color: "#ffffff", fontSize: m.body, fontWeight: "700" },
     actionBtnGhost: {
       borderWidth: 1,
-      borderColor: Colors.surface.border,
-      backgroundColor: Colors.surface.overlay,
+      borderColor: "#333",
+      backgroundColor: "rgba(255,255,255,0.03)",
     },
     actionBtnGhostText: { color: Colors.text.primary, fontSize: m.body, fontWeight: "600" },
     actionBtnDisabled: { opacity: 0.5 },

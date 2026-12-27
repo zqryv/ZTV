@@ -86,7 +86,7 @@ describe("设置页焦点与 API 输入交互", () => {
     const tree = mount(<APIConfigSection onChanged={onChanged} />);
     const input = tree.root.findByType(TextInput);
 
-    expect(input.props.value).toBe("https://");
+    expect(input.props.value).toBe("");
     expect(input.props.selection).toBeUndefined();
     expect(input.props.onSelectionChange).toBeUndefined();
 

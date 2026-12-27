@@ -51,8 +51,12 @@ export default function SettingsScreen() {
   const router = useRouter();
   const [hasChanges, setHasChanges] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
+  // 与 OrionTV 最新版一致：TV 端保留 section 级上下导航与保存按钮焦点锚点，
+  // Web / 手机端仍由焦点引擎单轨处理，避免双轨冲突。
+  const [currentFocusIndex, setCurrentFocusIndex] = useState(0);
   const [currentSection, setCurrentSection] = useState<string | null>(null);
 
+  const saveButtonRef = useRef<any>(null);
   const apiSectionRef = useRef<any>(null);
   const tvSourcesSectionRef = useRef<TVSourcesSectionRef>(null);
 
@@ -106,7 +110,10 @@ export default function SettingsScreen() {
       component: (
         <RemoteInputSection
           onChanged={markAsChanged}
-          onFocus={() => setCurrentSection("remote")}
+          onFocus={() => {
+            setCurrentFocusIndex(0);
+            setCurrentSection("remote");
+          }}
         />
       ),
       key: "remote",
@@ -117,7 +124,10 @@ export default function SettingsScreen() {
           ref={apiSectionRef}
           onChanged={markAsChanged}
           hideDescription={deviceType === "mobile"}
-          onFocus={() => setCurrentSection("api")}
+          onFocus={() => {
+            setCurrentFocusIndex(1);
+            setCurrentSection("api");
+          }}
         />
       ),
       key: "api",
@@ -127,7 +137,10 @@ export default function SettingsScreen() {
         <TVSourcesSection
           ref={tvSourcesSectionRef}
           onChanged={markAsChanged}
-          onFocus={() => setCurrentSection("tvsources")}
+          onFocus={() => {
+            setCurrentFocusIndex(2);
+            setCurrentSection("tvsources");
+          }}
         />
       ),
       key: "tvsources",
@@ -137,9 +150,7 @@ export default function SettingsScreen() {
       key: "videocache",
     },
     {
-      component: (
-        <UpdateSection />
-      ),
+      component: <UpdateSection onFocus={() => setCurrentFocusIndex(4)} />,
       key: "update",
     },
     {
@@ -152,22 +163,33 @@ export default function SettingsScreen() {
 
 
   /**
-   * 早期版本：移除「手动 currentFocusIndex up/down 导航」双轨逻辑。
-   * 旧实现用假焦点索引驱动 section 切换，同时原生 TV / Web 方向键桥接又移动
-   * 真实焦点，两者冲突，表现为「选择响应迟缓、无选中提示」。现在方向键 / OK
-   * 完全交由焦点引擎单轨处理（各 section 内控件自带焦点态），这里只保留返回键。
+   * TV 遥控器处理（对齐 OrionTV 最新版）：
+   * - 方向键上 / 下按 section 顺序推进焦点索引，抵达末尾时聚焦「保存设置」按钮；
+   * - 仅在原生 TV 端启用，Web 方向键仍由焦点桥接单轨处理，不与双轨冲突；
+   * - 输入过程中按返回先收起键盘，避免直接退出设置页造成输入丢失。
    */
   const handleTVEvent = React.useCallback(
     (event: any) => {
-      if (event?.eventType !== "back") return;
-      // 输入过程中按返回先收起键盘，而不是直接退出设置页造成输入丢失
-      if (Keyboard.isVisible()) {
-        Keyboard.dismiss();
+      if (event?.eventType === "back") {
+        if (Keyboard.isVisible()) {
+          Keyboard.dismiss();
+          return;
+        }
+        if (typeof router.back === "function") router.back();
         return;
       }
-      if (typeof router.back === "function") router.back();
+      if (deviceType !== "tv") return;
+      if (event?.eventType === "down") {
+        const nextIndex = Math.min(currentFocusIndex + 1, sections.length);
+        setCurrentFocusIndex(nextIndex);
+        if (nextIndex === sections.length) {
+          saveButtonRef.current?.focus();
+        }
+      } else if (event?.eventType === "up") {
+        setCurrentFocusIndex(Math.max(currentFocusIndex - 1, 0));
+      }
     },
-    [router]
+    [currentFocusIndex, sections.length, deviceType, router]
   );
 
   useSafeTVEventHandler(handleTVEvent);
@@ -218,6 +240,7 @@ export default function SettingsScreen() {
 
         <View style={dynamicStyles.footer}>
           <StyledButton
+            ref={saveButtonRef}
             text={isLoading ? "保存中..." : "保存设置"}
             onPress={handleSave}
             variant="primary"
