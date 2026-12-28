@@ -82,8 +82,13 @@ describe("统一保存编排（覆盖全部可配置项）", () => {
     store.setM3uUrl("https://example.com/live.m3u8");
     const live = await store.addLiveSource("我的源", "https://example.com/live.m3u");
     await store.bindLiveSource("tv", live.sources[0].id);
-    useVideoCacheStore.setState({ enabled: false, preloadNext: false, quotaMB: 1024 });
-    useUpdateStore.setState({ autoCheckEnabled: false });
+    useVideoCacheStore.setState({
+      enabled: false,
+      preloadNext: false,
+      quotaMB: 1024,
+      hydrated: true,
+    });
+    useUpdateStore.setState({ autoCheckEnabled: false, initialized: true });
 
     await useSettingsStore.getState().saveSettings();
 
@@ -115,8 +120,26 @@ describe("统一保存编排（覆盖全部可配置项）", () => {
       liveSources: [],
       liveBindings: { tv: null, mtv: null },
     });
-    useVideoCacheStore.setState({ enabled: true, preloadNext: true, quotaMB: 512 });
-    useUpdateStore.setState({ autoCheckEnabled: true });
+    useVideoCacheStore.setState({ enabled: true, preloadNext: true, quotaMB: 512, hydrated: false });
+    useUpdateStore.setState({ autoCheckEnabled: true, initialized: false });
+  });
+
+  it("缓存与更新开关尚未水合时不拿默认值覆盖已持久配置", async () => {
+    await AsyncStorage.setItem(
+      "ztv_video_cache_config_v1",
+      JSON.stringify({ enabled: false, preloadNext: false, quotaMB: 256 }),
+    );
+    await AsyncStorage.setItem(AUTO_CHECK_STORAGE_KEY, "0");
+    __resetVideoCacheConfigCache();
+    useVideoCacheStore.setState({ enabled: true, preloadNext: true, quotaMB: 512, hydrated: false });
+    useUpdateStore.setState({ autoCheckEnabled: true, initialized: false });
+
+    await useSettingsStore.getState().saveSettings();
+
+    expect(
+      JSON.parse((await AsyncStorage.getItem("ztv_video_cache_config_v1"))!),
+    ).toEqual(expect.objectContaining({ enabled: false, quotaMB: 256 }));
+    expect(await AsyncStorage.getItem(AUTO_CHECK_STORAGE_KEY)).toBe("0");
   });
 
   it("写入校验失败时明确报错，不给出虚假的保存成功", async () => {

@@ -222,16 +222,22 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
     });
     await LiveSourcesManager.save(expectedLive);
 
+    // 仅在水合完成后回写，避免启动瞬间用 store 默认值覆盖用户已持久的配置
     const cache = useVideoCacheStore.getState();
-    await saveVideoCacheConfig({
-      enabled: cache.enabled,
-      preloadNext: cache.preloadNext,
-      quotaMB: cache.quotaMB,
-    });
-    await AsyncStorage.setItem(
-      AUTO_CHECK_STORAGE_KEY,
-      useUpdateStore.getState().autoCheckEnabled ? "1" : "0",
-    );
+    if (cache.hydrated) {
+      await saveVideoCacheConfig({
+        enabled: cache.enabled,
+        preloadNext: cache.preloadNext,
+        quotaMB: cache.quotaMB,
+      });
+    }
+    const updateState = useUpdateStore.getState();
+    if (updateState.initialized) {
+      await AsyncStorage.setItem(
+        AUTO_CHECK_STORAGE_KEY,
+        updateState.autoCheckEnabled ? "1" : "0",
+      );
+    }
 
     // 回读校验：任何一项落盘失败都明确抛出，不给出虚假的「保存成功」
     const persisted = await SettingsManager.get();
