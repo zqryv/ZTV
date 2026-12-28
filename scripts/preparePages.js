@@ -64,14 +64,21 @@ for (const route of ROUTES) {
   fs.writeFileSync(path.join(routeDir, "index.html"), html, "utf8");
 }
 
-// 早期版本：发布精简版本文件，作为 jsDelivr / raw 之外的 Pages 兜底版本检查端点
+// 精简版本文件：作为 Pages 兜底版本检查端点。
+// publishUpdate.js 已写出带 buildId 的 version.json 时必须保留，避免备用清单与 update.json 不同源。
 const projectRoot = process.cwd();
-const pkg = JSON.parse(fs.readFileSync(path.join(projectRoot, "package.json"), "utf8"));
-writeFile("version.json", JSON.stringify({
-  version: pkg.version,
-  appVersion: pkg.version,
-  updatedAt: new Date().toISOString(),
-}, null, 2) + "\n");
+const versionPath = path.join(root, "version.json");
+if (!fs.existsSync(versionPath)) {
+  const pkg = JSON.parse(fs.readFileSync(path.join(projectRoot, "package.json"), "utf8"));
+  writeFile("version.json", JSON.stringify({
+    version: pkg.version,
+    appVersion: pkg.version,
+    updatedAt: new Date().toISOString(),
+  }, null, 2) + "\n");
+  console.log("[preparePages] version.json 已生成（publishUpdate 未产出）");
+} else {
+  console.log("[preparePages] version.json 保留 publishUpdate.js 产出的同源清单");
+}
 
 // 早期版本：把构建指纹发布到站点。
 // 版本号不再递增，客户端靠 build-info.json 的 buildId 判断「远端是否换了新构建」，
