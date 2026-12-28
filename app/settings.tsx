@@ -65,15 +65,17 @@ export default function SettingsScreen() {
     loadSettings();
   }, [loadSettings]);
 
-  // 监听设置 store 的任何变化（含遥控器远程输入与各设置区直接写入），
-  // 保证「保存设置」按钮始终反映未保存状态，不依赖某个 Section 是否调用了 onChanged。
+  // 监听设置 store 中所有可保存字段的变化（含遥控器远程输入、直播源增删改绑定与各设置区直接写入），
+  // 保证「有未保存更改」提示不依赖某个 Section 是否调用了 onChanged。
   useEffect(() => {
     const unsubscribe = useSettingsStore.subscribe((state, prev) => {
       if (
         state.apiBaseUrl !== prev.apiBaseUrl ||
         state.m3uUrl !== prev.m3uUrl ||
         state.remoteInputEnabled !== prev.remoteInputEnabled ||
-        state.videoSource !== prev.videoSource
+        state.videoSource !== prev.videoSource ||
+        state.liveSources !== prev.liveSources ||
+        state.liveBindings !== prev.liveBindings
       ) {
         setHasChanges(true);
       }
@@ -102,18 +104,30 @@ export default function SettingsScreen() {
     }
   };
 
+  /**
+   * 统一保存（对齐 OrionTV v1.3.14 的 handleSave，并覆盖 ZTV 扩展配置）：
+   * 1) 先提交视频源表单中尚未入库的草稿，避免用户输入后点底部保存却静默丢失；
+   * 2) 再调用 saveSettings 一次性落盘并生效基础设置、直播源与绑定、视频缓存、自动检查；
+   * 3) 写后校验通过才提示「保存成功」。
+   */
   const handleSave = async () => {
+    if (isLoading) return;
     Keyboard.dismiss();
     setIsLoading(true);
     try {
+      const draft = await tvSourcesSectionRef.current?.commitDraft();
+      if (draft && !draft.ok) {
+        Toast.show({ type: "error", text1: draft.error || "视频源草稿保存失败" });
+        return;
+      }
       await saveSettings();
       setHasChanges(false);
       Toast.show({
         type: "success",
         text1: "保存成功",
       });
-    } catch {
-      Alert.alert("错误", "保存设置失败");
+    } catch (error) {
+      Alert.alert("错误", error instanceof Error ? error.message : "保存设置失败");
     } finally {
       setIsLoading(false);
     }

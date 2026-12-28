@@ -29,6 +29,9 @@ const STORAGE_KEYS = {
   AUTO_CHECK: "update_auto_check_enabled",
 };
 
+/** 供设置页统一保存编排落盘「自动检查更新」开关 */
+export const AUTO_CHECK_STORAGE_KEY = STORAGE_KEYS.AUTO_CHECK;
+
 interface UpdateState {
   updateAvailable: boolean;
   currentVersion: string;

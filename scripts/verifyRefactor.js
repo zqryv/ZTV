@@ -481,6 +481,15 @@ check("设置保存与 API 全新设置预填 https://",
   has("components/settings/APIConfigSection.tsx", "全新设置") &&
   has("app/settings.tsx", 'testID="settings-save-button"') &&
   !has("app/settings.tsx", "disabled={!hasChanges"));
+check("统一保存编排覆盖全部可配置项并写后回读校验",
+  has("app/settings.tsx", "commitDraft()") &&
+  has("app/settings.tsx", "state.liveSources !== prev.liveSources") &&
+  has("components/settings/TVSourcesSection.tsx", "commitDraft: () => commitSourceForm()") &&
+  has("stores/settingsStore.ts", "LiveSourcesManager.save(expectedLive)") &&
+  has("stores/settingsStore.ts", "saveVideoCacheConfig(") &&
+  has("stores/settingsStore.ts", "AUTO_CHECK_STORAGE_KEY") &&
+  has("stores/settingsStore.ts", "设置写入校验失败") &&
+  has("stores/updateStore.ts", "AUTO_CHECK_STORAGE_KEY"));
 check("更新进度、浏览器加速直链兜底与版本号显示统一 2.8.1",
   has("services/updateService.ts", "normalizeAppVersion") &&
   has("constants/UpdateConfig.ts", "getAcceleratedBrowserDownloadUrl") &&

@@ -5,9 +5,13 @@ import {
   LiveSourceSlot,
   M3uSource,
   getBoundSource,
+  normalizeLiveSourcesConfig,
 } from "@/constants/LiveSources";
 import { api, ServerConfig } from "@/services/api";
 import { storageConfig } from "@/services/storageConfig";
+import { saveVideoCacheConfig } from "@/services/videoCache";
+import { useVideoCacheStore } from "@/stores/videoCacheStore";
+import { AUTO_CHECK_STORAGE_KEY, useUpdateStore } from "@/stores/updateStore";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import Logger from "@/utils/Logger";
 
@@ -184,8 +188,23 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
   setM3uUrl: (url) => set({ m3uUrl: url }),
   setRemoteInputEnabled: (enabled) => set({ remoteInputEnabled: enabled }),
   setVideoSource: (config) => set({ videoSource: config }),
+  /**
+   * 统一保存入口（对齐 OrionTV v1.3.14 的保存范式，并覆盖 ZTV 扩展配置）：
+   *  - 基础设置 apiBaseUrl / m3uUrl / remoteInputEnabled / videoSource → SettingsManager；
+   *  - 多直播源与入口绑定 → LiveSourcesManager；
+   *  - 视频缓存开关 / 预加载 / 容量上限 → videoCache 配置；
+   *  - 自动检查更新开关 → 更新配置；
+   *  - 写后回读校验，确认每一项真正持久生效后再刷新运行时服务。
+   */
   saveSettings: async () => {
-    const { apiBaseUrl, m3uUrl, remoteInputEnabled, videoSource } = get();
+    const {
+      apiBaseUrl,
+      m3uUrl,
+      remoteInputEnabled,
+      videoSource,
+      liveSources,
+      liveBindings,
+    } = get();
     const currentSettings = await SettingsManager.get();
     const currentApiBaseUrl = normalizeApiBaseUrl(currentSettings.apiBaseUrl);
     const processedApiBaseUrl = normalizeApiBaseUrl(apiBaseUrl);
@@ -196,6 +215,39 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
       remoteInputEnabled,
       videoSource,
     });
+    const expectedLive = normalizeLiveSourcesConfig({
+      version: 1,
+      sources: liveSources,
+      bindings: liveBindings,
+    });
+    await LiveSourcesManager.save(expectedLive);
+
+    const cache = useVideoCacheStore.getState();
+    await saveVideoCacheConfig({
+      enabled: cache.enabled,
+      preloadNext: cache.preloadNext,
+      quotaMB: cache.quotaMB,
+    });
+    await AsyncStorage.setItem(
+      AUTO_CHECK_STORAGE_KEY,
+      useUpdateStore.getState().autoCheckEnabled ? "1" : "0",
+    );
+
+    // 回读校验：任何一项落盘失败都明确抛出，不给出虚假的「保存成功」
+    const persisted = await SettingsManager.get();
+    if (
+      persisted.apiBaseUrl !== processedApiBaseUrl ||
+      persisted.m3uUrl !== m3uUrl ||
+      persisted.remoteInputEnabled !== remoteInputEnabled ||
+      JSON.stringify(persisted.videoSource) !== JSON.stringify(videoSource)
+    ) {
+      throw new Error("设置写入校验失败，请重试");
+    }
+    const persistedLive = await LiveSourcesManager.get();
+    if (JSON.stringify(persistedLive.sources) !== JSON.stringify(expectedLive.sources)) {
+      throw new Error("视频源写入校验失败，请重试");
+    }
+
     if (currentApiBaseUrl !== processedApiBaseUrl) {
       await AsyncStorage.setItem('authCookies', '');
     }

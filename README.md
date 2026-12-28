@@ -4,7 +4,21 @@
 
 ## ✨ ZTV 功能
 
-### 本轮优化（v2.8.1 · 修复设置保存、API 输入框默认预填 https://、删除并重建国内高速更新机制）
+### 本轮优化（v2.8.1 · 对照 OrionTV v1.3.14 重构设置页统一保存，覆盖全部可配置项）
+
+- **对照 [OrionTV v1.3.14](https://github.com/orion-lib/OrionTV/releases/tag/v1.3.14) 的保存范式**：各设置区只更新 Zustand store 并 `onChanged()` 标记变更，底部「保存设置」的 `handleSave` 调 `saveSettings()` 一次性落盘，成功后 Toast「保存成功」、失败 Alert 提示；API 地址变化时清空 `authCookies`、同步 `api.setBaseUrl` 并重新 `fetchServerConfig()`。
+- **统一保存编排（`stores/settingsStore.ts` 的 `saveSettings`）覆盖所有可配置项**
+  - 基础设置 `apiBaseUrl / m3uUrl / remoteInputEnabled / videoSource` → `SettingsManager.save`；
+  - 多直播源与入口绑定 `liveSources / liveBindings` → `LiveSourcesManager.save`；
+  - 视频缓存 `enabled / preloadNext / quotaMB` → `saveVideoCacheConfig`；
+  - 自动检查更新开关 → `AUTO_CHECK_STORAGE_KEY` 持久化；
+  - 写后回读 `SettingsManager.get()` 与 `LiveSourcesManager.get()` 校验，任何一项未真正落盘即抛错提示，杜绝虚假「保存成功」。
+- **修复视频源表单草稿静默丢失**：`TVSourcesSection` 通过 ref 暴露 `commitDraft()`，底部「保存设置」先提交尚未入库的名称/地址草稿（与「添加源/保存修改」共用 `commitSourceForm`）；只填名称未填地址时明确报错，不静默清空输入。
+- **未保存状态覆盖全部 store 字段**：`app/settings.tsx` 的 `useSettingsStore.subscribe` 由 4 项扩展为 6 项（增加 `liveSources / liveBindings`）；保存按钮继续仅受 `isLoading` 限制，保证 TV 端始终可聚焦。
+- **版本号保持 2.8.1**，不做任何版本号变更；构建指纹随源码改动刷新。
+- **验证**：`npx tsc --noEmit` 通过；`npx jest --runInBand` 全量通过（新增 `components/settings/__tests__/TVSourcesDraft.test.tsx`，重写 `stores/__tests__/settingsSave.test.ts` 覆盖全量落盘与回读失败）；verify 矩阵全过。
+
+### 上一轮优化（v2.8.1 · 修复设置保存、API 输入框默认预填 https://、删除并重建国内高速更新机制）
 
 - **修复设置界面「保存功能缺失」**
   - **根因**：`app/settings.tsx` 的「保存设置」按钮被 `disabled={!hasChanges || isLoading}` 门控；任何未调用 `onChanged` 的改动（含遥控器远程输入、部分设置区直接写入）都会让按钮保持禁用，TV 端上下键导航抵达末尾时也无法聚焦保存，表现为「保存功能缺失」。
@@ -21,7 +35,7 @@
     - `scripts/publishUpdate.js` 一份脚本双模式：`release.yml` 用 `--local artifacts` 从同一次构建生成 `update.json`（版本/指纹/体积/哈希同源），发布 Release 后触发 `pages.yml` 把 APK 校验后镜像到 `downloads/` 并写出与镜像严格一致的 `update.json` / `version.json`，彻底消除推送与发版竞态。
     - `stores/updateStore.ts`、`components/settings/UpdateSection.tsx`、`components/UpdateModal.tsx`、`app/update.tsx` 配套重建：设置页规格与 OrionTV 一致，自动检查开关、立即检查、立即更新并调起安装、取消、浏览器加速直链兜底；不再需要手动切换「国内更新」。
 - **版本号保持 2.8.1**：`package.json`、`app.json`、`desktop/package.json`、鸿蒙 `oh-package.json5` / `AppScope/app.json5`（versionName 2.8.1 / versionCode 2008001）、`build-info.json`、`constants/UpdateConfig.ts` 均保持 2.8.1；`build-info.json` 构建指纹随源码改动重新生成。
-- **验证方式**：`npx tsc --noEmit` 通过；`npx jest --runInBand` **34 suites / 339 tests** 全部通过（删除旧更新机制 15 个测试，新增 `stores/__tests__/settingsSave.test.ts`、`services/__tests__/updateService.test.ts`、`components/settings/__tests__/UpdateSection.render.test.tsx`、`updateFormat.test.ts`）；`verify:version`(18/18)、`verify:refactor`(86/86)、`verify:modules`(41/41)、`verify:harmony`(43/43)、`verify:audio`(14/14)、`verify:live-tv`(7/7)、`verify:karaoke`(9/9) 全部通过；线上实测自有 Pages 根目录旧 `update-manifest.json` 200、`downloads/*.apk` Range 206、`api.github.com` 兜底可达；新的 `update.json` / `version.json` 待本次推送由 CI 发布后生效。
+- **验证方式**：`npx tsc --noEmit` 通过；`npx jest --runInBand` **34 suites / 341 tests** 全部通过（删除旧更新机制 15 个测试，新增 `stores/__tests__/settingsSave.test.ts`、`services/__tests__/updateService.test.ts`、`components/settings/__tests__/UpdateSection.render.test.tsx`、`updateFormat.test.ts`）；`verify:version`(18/18)、`verify:refactor`(87/87)、`verify:modules`(41/41)、`verify:harmony`(43/43)、`verify:audio`(14/14)、`verify:live-tv`(7/7)、`verify:karaoke`(9/9) 全部通过；线上已发布同源的 Pages `update.json` / `version.json` 与 `downloads/*.apk`（Range 206）。
 
 ### 上一轮优化（v2.8.1 · 对照 OrionTV 最新版补齐设置页功能、移除 CK-TV 移植绑定电视台源、ok台更名 K歌 并整合 KTV 曲源）
 

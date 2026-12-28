@@ -52,6 +52,8 @@ interface TVSourcesSectionProps {
 export interface TVSourcesSectionRef {
   /** 供遥控器远程输入使用：把文本写入当前正在编辑的输入框（名称/地址） */
   setInputValue: (value: string) => void;
+  /** 供设置页底部「保存设置」提交尚未入库的表单草稿，确保修改不会静默丢失 */
+  commitDraft: () => Promise<{ ok: boolean; error?: string }>;
 }
 
 export const TVSourcesSection = forwardRef<TVSourcesSectionRef, TVSourcesSectionProps>(
@@ -95,6 +97,7 @@ export const TVSourcesSection = forwardRef<TVSourcesSectionRef, TVSourcesSection
         else setUrlInput(value);
         onChanged();
       },
+      commitDraft: () => commitSourceForm(),
     }));
 
     const markChanged = () => onChanged();
@@ -120,37 +123,57 @@ export const TVSourcesSection = forwardRef<TVSourcesSectionRef, TVSourcesSection
       setUrlInput("");
     };
 
-    const handleSaveSource = async () => {
-      if (savingRef.current) return;
+    /** 提交当前表单草稿（供「添加源/保存修改」与底部「保存设置」共用） */
+    const commitSourceForm = async (): Promise<{ ok: boolean; error?: string }> => {
+      if (savingRef.current) return { ok: false, error: "正在保存视频源" };
       const url = buildFullUrl(urlInput);
+      const hasNameDraft = nameInput.trim().length > 0;
       if (!url) {
-        Toast.show({ type: "error", text1: "请输入视频源地址" });
-        return;
+        // 只填了名称未填地址时明确报错，避免点底部「保存设置」后草稿静默丢失
+        if (hasNameDraft) return { ok: false, error: "请填写视频源地址后再保存设置" };
+        return { ok: true };
       }
       if (!/^https?:\/\/[^\s/]+/i.test(url)) {
-        Toast.show({ type: "error", text1: "地址格式不正确，请输入 http:// 或 https:// 开头的地址" });
-        return;
+        return { ok: false, error: "地址格式不正确，请输入 http:// 或 https:// 开头的地址" };
       }
       savingRef.current = true;
       setSaving(true);
       try {
         if (editingId) {
           await updateLiveSource(editingId, { name: nameInput, url });
-          Toast.show({ type: "success", text1: "已更新视频源", text2: url });
         } else {
           await addLiveSource(nameInput, url);
-          Toast.show({ type: "success", text1: "已添加视频源", text2: url });
         }
         dismissInputs();
         resetForm();
         setTestResults({});
         markChanged();
+        return { ok: true };
       } catch {
-        Toast.show({ type: "error", text1: "保存视频源失败，请稍后重试" });
+        return { ok: false, error: "保存视频源失败，请稍后重试" };
       } finally {
         savingRef.current = false;
         setSaving(false);
       }
+    };
+
+    const handleSaveSource = async () => {
+      const url = buildFullUrl(urlInput);
+      if (!url) {
+        Toast.show({ type: "error", text1: "请输入视频源地址" });
+        return;
+      }
+      const wasEditing = !!editingId;
+      const result = await commitSourceForm();
+      if (!result.ok) {
+        Toast.show({ type: "error", text1: result.error || "保存视频源失败" });
+        return;
+      }
+      Toast.show({
+        type: "success",
+        text1: wasEditing ? "已更新视频源" : "已添加视频源",
+        text2: url,
+      });
     };
 
     /** 点击「完成」：先收起键盘；若名称与地址都已填写，顺手完成保存，方便电视用户一键完成 */
