@@ -4,7 +4,26 @@
 
 ## ✨ ZTV 功能
 
-### 本轮优化（v2.8.1 · 对照 OrionTV 最新版补齐设置页功能、移除 CK-TV 移植绑定电视台源、ok台更名 K歌 并整合 KTV 曲源）
+### 本轮优化（v2.8.1 · 修复设置保存、API 输入框默认预填 https://、删除并重建国内高速更新机制）
+
+- **修复设置界面「保存功能缺失」**
+  - **根因**：`app/settings.tsx` 的「保存设置」按钮被 `disabled={!hasChanges || isLoading}` 门控；任何未调用 `onChanged` 的改动（含遥控器远程输入、部分设置区直接写入）都会让按钮保持禁用，TV 端上下键导航抵达末尾时也无法聚焦保存，表现为「保存功能缺失」。
+  - **修复**：保存按钮仅受 `isLoading` 限制，始终可点击、可被遥控器聚焦；新增 `useSettingsStore.subscribe` 监听 `apiBaseUrl / m3uUrl / remoteInputEnabled / videoSource` 变化并自动标记「有未保存更改」；点击保存先收起键盘再调用 `saveSettings()` 持久化并刷新服务端配置（`api.setBaseUrl`、`fetchServerConfig`、`_layout.tsx` 的 `checkLoginStatus` / 远程输入服务随之生效）。
+- **API 输入框默认预填 `https://` 并作为全新设置处理**
+  - `services/storage.ts` 与 `stores/settingsStore.ts` 的新装默认值改为 `apiBaseUrl: "https://"`；`APIConfigSection` 仍直接受控绑定 `apiBaseUrl`，不做强制前缀回写、不使用受控 `selection`，用户可自由删除或改成 `http://192.168.1.x:端口`。
+  - 新增纯函数 `normalizeApiBaseUrl`：仅剩 `https://` / `http://` 视为「全新未配置」，保存为空串（避免旧逻辑「去尾斜杠」把 `https://` 拆成 `https:/` 再拼出 `https://https:/` 非法地址）；尾斜杠只裁剪主机之后的路径，裸 IP / 端口 / 域名自动补协议。全新状态下显示「全新设置 · 填入完整服务器地址后点『保存设置』生效」。
+- **全面修复「无法更新」：删除旧机制并重建国内高速更新链路**
+  - **旧机制根因**：① `github.com/.../releases/download/` 国内直连失败、第三方代理大量 302/HTML/超时，而默认未开启「国内更新」，客户端仍优先探测 GitHub；② 旧引擎由 `updateChannels / updateDownloader / updateDelta / updateManifest / updateSources / updateDiagnostics / updateErrors` 组成，20+ 候选并发竞速、8 路分块池、增量清单、健康分与冷却叠加，故障面大且易在 88%/99% 中断；③ CI 侧 `pages.yml` 在 push main 时触发，可能先于 `release.yml` 抓到上一个构建的清单与 APK，造成版本号不变时读不到新 buildId。
+  - **删除范围**：上述 7 个更新服务与 `utils/updateErrors.ts`、旧 `UpdateModal / UpdateSection / updateFormat / app/update.tsx / updateStore.ts`、5 个 CI 清单脚本（`deltaManifest.js` / `writeDeltaManifests.js` / `fetchDeltaManifests.js` / `writeUpdateManifest.js` / `fetchUpdateArtifacts.js`）及 15 个旧测试全部移除。
+  - **重建方案（单一权威 + 国内直连）**：
+    - `constants/UpdateConfig.ts`：自有 Pages `https://zqryv.github.io/ZTV/update.json` 为唯一权威检查源，`downloads/*.apk`（Fastly CDN、国内可达、支持 Range 206、无 302）为首选下载源；GitHub raw / API 仅在 Pages 全挂时兜底。
+    - `services/updateService.ts`：`checkVersion` 顺序请求 update.json（正常仅 1 次请求、1~2 秒返回），同版本号下以 `buildId` 识别新构建；`downloadRelease` 从 Pages 直连下载，失败依次换 gh-proxy / GitHub，带停滞看门狗、体积与 SHA-256 校验、`.part` → 原子替换，本地包按体积精确匹配才复用（buildId 编入文件名，杜绝装回旧包）。
+    - `scripts/publishUpdate.js` 一份脚本双模式：`release.yml` 用 `--local artifacts` 从同一次构建生成 `update.json`（版本/指纹/体积/哈希同源），发布 Release 后触发 `pages.yml` 把 APK 校验后镜像到 `downloads/` 并写出与镜像严格一致的 `update.json` / `version.json`，彻底消除推送与发版竞态。
+    - `stores/updateStore.ts`、`components/settings/UpdateSection.tsx`、`components/UpdateModal.tsx`、`app/update.tsx` 配套重建：设置页规格与 OrionTV 一致，自动检查开关、立即检查、立即更新并调起安装、取消、浏览器加速直链兜底；不再需要手动切换「国内更新」。
+- **版本号保持 2.8.1**：`package.json`、`app.json`、`desktop/package.json`、鸿蒙 `oh-package.json5` / `AppScope/app.json5`（versionName 2.8.1 / versionCode 2008001）、`build-info.json`、`constants/UpdateConfig.ts` 均保持 2.8.1；`build-info.json` 构建指纹随源码改动重新生成。
+- **验证方式**：`npx tsc --noEmit` 通过；`npx jest --runInBand` **34 suites / 339 tests** 全部通过（删除旧更新机制 15 个测试，新增 `stores/__tests__/settingsSave.test.ts`、`services/__tests__/updateService.test.ts`、`components/settings/__tests__/UpdateSection.render.test.tsx`、`updateFormat.test.ts`）；`verify:version`(18/18)、`verify:refactor`(86/86)、`verify:modules`(41/41)、`verify:harmony`(43/43)、`verify:audio`(14/14)、`verify:live-tv`(7/7)、`verify:karaoke`(9/9) 全部通过；线上实测自有 Pages 根目录旧 `update-manifest.json` 200、`downloads/*.apk` Range 206、`api.github.com` 兜底可达；新的 `update.json` / `version.json` 待本次推送由 CI 发布后生效。
+
+### 上一轮优化（v2.8.1 · 对照 OrionTV 最新版补齐设置页功能、移除 CK-TV 移植绑定电视台源、ok台更名 K歌 并整合 KTV 曲源）
 
 - **对照 [OrionTV 最新版 v1.3.14](https://github.com/orion-lib/OrionTV/releases/tag/v1.3.14) 逐项核查设置页（结论：无缺失功能项）**
   - `RemoteInputSection`（遥控器输入）、`APIConfigSection`（API 地址设置）、`UpdateSection`（自动检查 / 国内更新 / 立即更新 / 进度 / 诊断）与 OrionTV 的 `LiveStreamSection` / 设置区块行为逐项对齐；ZTV 设置页为 OrionTV 的超集：TV 源管理覆盖其单一 M3U 输入，更新区全平台可见（OrionTV 仅 Android）。
@@ -530,7 +549,7 @@
 | `constants/KaraokeConfig.ts`、`services/karaoke.ts`、`components/karaoke/*` | K歌（KTV 点歌）曲源配置（maidong-ktv 等上游溯源）、酷我搜索 + 内置种子 + 热更新曲库 + 自定义兼容 API |
 | `stores/settingsStore.ts`、`services/storage.ts` | 多源持久化、绑定关系、旧 `m3uUrl` 自动迁移 |
 | `components/settings/TVSourcesSection.tsx` | 多源管理界面（增删改、源名称编辑、`https://` 地址校验、测试连接、电视/K歌入口绑定） |
-| `components/settings/APIConfigSection.tsx` | API 地址输入框固定显示 `https://` 前缀 |
+| `components/settings/APIConfigSection.tsx`、`stores/settingsStore.ts` | API 地址输入框全新设置默认预填 `https://`（可自由编辑，保存时按 `normalizeApiBaseUrl` 归一化） |
 | `app/settings.tsx` | 用新模块替换原单一直播源输入框 |
 | `stores/homeStore.ts`、`app/index.tsx` | 首页分类置末 TV / MUSIC，追加音乐播放、收音机入口并跳转 |
 | `app/live.tsx` | 按入口加载对应源、遥控器交互、空状态引导页 |
@@ -552,11 +571,9 @@
 | `app/music.tsx`、`app/radio.tsx` | 按 Ardot 设计稿重排界面：沉浸式正在播放（光晕 / 大封面 / 五键 / 四工具）与调谐器焦点卡（FM 频率 / 波形 / 分类胶囊 / 电台卡片），功能与数据接口保持不变 |
 | `scripts/verifyAudioSources.js`、`services/__tests__/*` | 音源真实可用性体检与音频生命周期 / 地区回退回归测试 |
 | `services/api.ts`、`stores/authStore.ts`、`components/PosterImage.tsx` | 请求超时、登录检查去重提速、海报代理优先加载 |
-| `constants/UpdateConfig.ts`、`services/updateService.ts`、`stores/updateStore.ts` | Releases API 优先 + 三镜像回退、按平台选包、浏览器下载兜底、版本比对修正 |
-| `components/settings/UpdateSection.tsx`、`components/UpdateModal.tsx` | 更新入口全平台可见、更新说明、平台提示与「浏览器下载」按钮、增量更新复用统计展示 |
-| `services/updateDownloader.ts` | Range 分块续传引擎（换源不清空分块 / 分块级换源 / 死源停用 / 完整性校验）与增量下载器 `downloadDeltaAsset` |
-| `services/updateDelta.ts` | 增量清单校验 `parseDeltaManifest`、差异规划 `planDeltaUpdate`、体积格式化 |
-| `scripts/deltaManifest.js`、`scripts/writeDeltaManifests.js`、`scripts/fetchDeltaManifests.js` | CI 侧 CDC 分块与清单生成、Pages 构建时拉取最新 Release 清单到 `deltas/` |
+| `constants/UpdateConfig.ts`、`services/updateService.ts`、`stores/updateStore.ts` | 国内优先重建：自有 Pages `update.json` 单一权威检查、Pages `downloads/` 直连下载、故障换源、体积与 SHA-256 校验、构建指纹判定 |
+| `components/settings/UpdateSection.tsx`、`components/UpdateModal.tsx`、`app/update.tsx` | 更新入口全平台可见、自动检查开关、检查 / 更新 / 取消 / 浏览器加速直链兜底 |
+| `scripts/publishUpdate.js` | CI 单脚本双模式：`--local` 生成 `update.json` 随 Release 发布；Pages 模式校验并镜像 APK 到 `downloads/` |
 | `utils/DeviceUtils.ts`、`hooks/useResponsiveLayout.ts`、`components/navigation/ResponsiveNavigation.tsx` | 鸿蒙识别、三折/二折/机顶盒形态识别、折叠态实时重排 |
 | `components/settings/DeviceInfoSection.tsx` | 设置页展示系统 / 形态 / 折叠状态 / 屏幕尺寸 / 布局列数 |
 | `components/SearchKeyboard.tsx`、`app/search.tsx`、`constants/HotSearch.ts` | ~~内置屏幕键盘~~（早期版本 已移除）、搜索页分栏重做、71 条热搜与 TOP10 宫格 |

@@ -430,7 +430,8 @@ export class LiveSourcesManager {
 export class SettingsManager {
   static async get(): Promise<AppSettings> {
     const defaultSettings: AppSettings = {
-      apiBaseUrl: "",
+      // 全新设置：API 输入框默认预填 https://（可由用户自由改写或清空，不作为强制前缀）
+      apiBaseUrl: "https://",
       remoteInputEnabled: true,
       videoSource: {
         enabledAll: true,

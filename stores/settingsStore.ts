@@ -59,8 +59,37 @@ interface SettingsState {
   hideModal: () => void;
 }
 
+/**
+ * 归一化 API 地址：把用户输入的地址整理为可直接请求的 baseURL。
+ *
+ * - 全新设置的默认预填 `https://`（以及 `http://`、空白）视为「尚未配置」，保存为空串，
+ *   绝不能被去尾斜杠逻辑拆成 `https:/` 再拼成 `https://https:/`；
+ * - 去掉末尾多余斜杠时只处理主机后的路径，不动协议本身的 `://`；
+ * - 裸 IP / 带端口 / 域名按原规则自动补协议（IP 与端口用 http，域名用 https）。
+ */
+export function normalizeApiBaseUrl(raw: string): string {
+  let value = String(raw ?? "").trim();
+  if (!value) return "";
+  if (/^https?:\s*\/?\s*\/?$/i.test(value) || /^https?:$/i.test(value)) return "";
+
+  if (!/^https?:\/\//i.test(value)) {
+    const hostPart = value.split("/")[0];
+    const isIpAddress = /^((\d{1,3}\.){3}\d{1,3})(:\d+)?$/.test(hostPart);
+    const hasPort = /:\d+/.test(hostPart);
+    value = (isIpAddress || hasPort ? "http://" : "https://") + value;
+  }
+
+  // 仅裁剪协议之后路径的尾斜杠，例如 https://example.com/api/ -> https://example.com/api
+  const schemeEnd = value.indexOf("://") + 3;
+  const scheme = value.slice(0, schemeEnd);
+  const rest = value.slice(schemeEnd).replace(/\/+$/, "");
+  if (!rest) return "";
+  return `${scheme}${rest}`;
+}
+
 export const useSettingsStore = create<SettingsState>((set, get) => ({
-  apiBaseUrl: "",
+  // 全新设置默认预填 https://（仅作为输入框初始值，不强制回写）
+  apiBaseUrl: "https://",
   m3uUrl: "",
   remoteInputEnabled: false,
   isModalVisible: false,
@@ -124,9 +153,12 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
         sources: {},
       },
     });
-    if (settings.apiBaseUrl) {
-      api.setBaseUrl(settings.apiBaseUrl);
+    const normalized = normalizeApiBaseUrl(settings.apiBaseUrl);
+    if (normalized) {
+      api.setBaseUrl(normalized);
       await get().fetchServerConfig();
+    } else {
+      api.setBaseUrl("");
     }
   },
   fetchServerConfig: () => {
@@ -154,26 +186,9 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
   setVideoSource: (config) => set({ videoSource: config }),
   saveSettings: async () => {
     const { apiBaseUrl, m3uUrl, remoteInputEnabled, videoSource } = get();
-    const currentSettings = await SettingsManager.get()
-    const currentApiBaseUrl = currentSettings.apiBaseUrl;
-    let processedApiBaseUrl = apiBaseUrl.trim();
-    if (processedApiBaseUrl.endsWith("/")) {
-      processedApiBaseUrl = processedApiBaseUrl.slice(0, -1);
-    }
-
-    if (!/^https?:\/\//i.test(processedApiBaseUrl)) {
-      const hostPart = processedApiBaseUrl.split("/")[0];
-      // Simple check for IP address format.
-      const isIpAddress = /^((\d{1,3}\.){3}\d{1,3})(:\d+)?$/.test(hostPart);
-      // Check if the domain includes a port.
-      const hasPort = /:\d+/.test(hostPart);
-
-      if (isIpAddress || hasPort) {
-        processedApiBaseUrl = "http://" + processedApiBaseUrl;
-      } else {
-        processedApiBaseUrl = "https://" + processedApiBaseUrl;
-      }
-    }
+    const currentSettings = await SettingsManager.get();
+    const currentApiBaseUrl = normalizeApiBaseUrl(currentSettings.apiBaseUrl);
+    const processedApiBaseUrl = normalizeApiBaseUrl(apiBaseUrl);
 
     await SettingsManager.save({
       apiBaseUrl: processedApiBaseUrl,
@@ -181,13 +196,15 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
       remoteInputEnabled,
       videoSource,
     });
-    if ( currentApiBaseUrl !== processedApiBaseUrl) {
+    if (currentApiBaseUrl !== processedApiBaseUrl) {
       await AsyncStorage.setItem('authCookies', '');
     }
     api.setBaseUrl(processedApiBaseUrl);
     // Also update the URL in the state so the input field shows the processed URL
     set({ isModalVisible: false, apiBaseUrl: processedApiBaseUrl });
-    await get().fetchServerConfig();
+    if (processedApiBaseUrl) {
+      await get().fetchServerConfig();
+    }
   },
   showModal: () => set({ isModalVisible: true }),
   hideModal: () => set({ isModalVisible: false }),

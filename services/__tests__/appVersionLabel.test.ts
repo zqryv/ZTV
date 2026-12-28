@@ -40,10 +40,13 @@ describe("版本号统一 2.8.1 与加速直链兜底", () => {
     expect(normalizeAppVersion("")).toBe("");
   });
 
-  it("加速直链兜底使用置顶国内加速前缀，非 Release 直链原样返回", () => {
+  it("加速直链兜底使用自有 Pages downloads/，非 Release 直链原样返回", () => {
     const direct = UPDATE_CONFIG.getDownloadUrl("2.8.1", "android-tv");
-    const acc = getAcceleratedBrowserDownloadUrl(direct);
-    expect(acc).toBe(`https://edgeone.gh-proxy.com/${direct}`);
+    expect(direct).toBe("https://zqryv.github.io/ZTV/downloads/ZTV-v2.8.1-android-tv.apk");
+    const acc = getAcceleratedBrowserDownloadUrl(
+      "https://github.com/zqryv/ZTV/releases/download/v2.8.1/ZTV-v2.8.1-android-tv.apk",
+    );
+    expect(acc).toBe(direct);
     expect(getAcceleratedBrowserDownloadUrl("https://zqryv.github.io/ZTV/")).toBe(
       "https://zqryv.github.io/ZTV/",
     );

@@ -31,9 +31,10 @@ export const APIConfigSection = forwardRef<APIConfigSectionRef, APIConfigSection
     const inputAnimationStyle = useButtonAnimation(isSectionFocused, 1.01);
     const deviceType = useResponsiveLayout().deviceType;
 
-    // 与 OrionTV 最新版一致：输入框直接绑定 apiBaseUrl，不预置强制 https:// 前缀。
-    // 保存时 settingsStore.saveSettings 会按 IP / 端口 / 域名自动补齐 http:// 或 https://，
-    // 因此预填前缀只会让用户无法删除或改成 http://，是 TV 端「API 无法输入」的直接原因。
+    // 全新设置：默认预填 https:// 作为输入框初始值（来自 SettingsManager / settingsStore），
+    // 但不做强制前缀回写 —— 输入框直接绑定 apiBaseUrl，用户可自由删除、改写为 http:// 或留空。
+    // 保存时 normalizeApiBaseUrl 按 IP / 端口 / 域名自动补齐协议，并把仅剩 https:// 视为未配置。
+    const isFreshSetting = apiBaseUrl.trim() === "https://" || apiBaseUrl.trim() === "";
     const handleUrlChange = (url: string) => {
       setApiBaseUrl(url);
       onChanged();
@@ -82,9 +83,11 @@ export const APIConfigSection = forwardRef<APIConfigSectionRef, APIConfigSection
         <View style={styles.inputContainer}>
           <View style={styles.titleContainer}>
             <ThemedText style={styles.sectionTitle}>API 地址</ThemedText>
-            {!hideDescription && remoteInputEnabled && serverUrl && (
+            {!hideDescription && isFreshSetting ? (
+              <ThemedText style={styles.subtitle}>全新设置 · 填入完整服务器地址后点「保存设置」生效</ThemedText>
+            ) : !hideDescription && remoteInputEnabled && serverUrl ? (
               <ThemedText style={styles.subtitle}>用手机访问 {serverUrl}，可远程输入</ThemedText>
-            )}
+            ) : null}
           </View>
           <Animated.View style={inputAnimationStyle}>
             <TextInput

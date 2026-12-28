@@ -7,6 +7,7 @@ import { ThemedText } from "@/components/ThemedText";
 import { ThemedView } from "@/components/ThemedView";
 import { StyledButton } from "@/components/StyledButton";
 import { useThemeColor } from "@/hooks/useThemeColor";
+import { Colors } from "@/constants/Colors";
 import { useSettingsStore } from "@/stores/settingsStore";
 // import useAuthStore from "@/stores/authStore";
 import { useRemoteControlStore } from "@/stores/remoteControlStore";
@@ -64,6 +65,22 @@ export default function SettingsScreen() {
     loadSettings();
   }, [loadSettings]);
 
+  // 监听设置 store 的任何变化（含遥控器远程输入与各设置区直接写入），
+  // 保证「保存设置」按钮始终反映未保存状态，不依赖某个 Section 是否调用了 onChanged。
+  useEffect(() => {
+    const unsubscribe = useSettingsStore.subscribe((state, prev) => {
+      if (
+        state.apiBaseUrl !== prev.apiBaseUrl ||
+        state.m3uUrl !== prev.m3uUrl ||
+        state.remoteInputEnabled !== prev.remoteInputEnabled ||
+        state.videoSource !== prev.videoSource
+      ) {
+        setHasChanges(true);
+      }
+    });
+    return unsubscribe;
+  }, []);
+
   useEffect(() => {
     if (lastMessage && !targetPage) {
       const realMessage = lastMessage.split("_")[0];
@@ -86,6 +103,7 @@ export default function SettingsScreen() {
   };
 
   const handleSave = async () => {
+    Keyboard.dismiss();
     setIsLoading(true);
     try {
       await saveSettings();
@@ -239,13 +257,16 @@ export default function SettingsScreen() {
         </View>
 
         <View style={dynamicStyles.footer}>
+          {hasChanges && <ThemedText style={dynamicStyles.unsavedHint}>有未保存更改</ThemedText>}
+          {/* 保存按钮始终可用且可被遥控器聚焦，不再因 hasChanges 未标记而表现为「保存功能缺失」 */}
           <StyledButton
             ref={saveButtonRef}
+            testID="settings-save-button"
             text={isLoading ? "保存中..." : "保存设置"}
             onPress={handleSave}
             variant="primary"
-            disabled={!hasChanges || isLoading}
-            style={[dynamicStyles.saveButton, (!hasChanges || isLoading) && dynamicStyles.disabledButton]}
+            disabled={isLoading}
+            style={[dynamicStyles.saveButton, isLoading && dynamicStyles.disabledButton]}
           />
         </View>
       </ThemedView>
@@ -299,6 +320,11 @@ const createResponsiveStyles = (deviceType: string, spacing: number, insets: any
     footer: {
       paddingTop: spacing,
       alignItems: isMobile ? "center" : "flex-end",
+      gap: 6,
+    },
+    unsavedHint: {
+      fontSize: 12,
+      color: Colors.dark.primary,
     },
     saveButton: {
       minHeight: isMobile ? minTouchTarget : isTablet ? 50 : 50,

@@ -164,83 +164,49 @@ check("底部/Tab 导航同步更名", has("components/MobileBottomNavigation.ts
   has("components/navigation/MobileTabContainer.tsx", "在线音乐"));
 check("PWA 与 HTML 元信息同步", has("public/manifest.json", "在线音乐") && has("app/+html.tsx", "在线音乐"));
 
-// ── 3. 更新链路 ───────────────────────────────────────────────────────────
-// v2.8.1：竞速策略从「先到先得 + 汇总失败」改为 pickBest（可信源早退 + 取最高版本）
-check("版本源并发竞速", has("services/updateService.ts", "pickBest") &&
-  has("services/updateService.ts", "raceVersionInfo"));
-check("镜像地址修正为 /main/package.json", has("constants/UpdateConfig.ts", "/main/package.json?t=${Date.now()}"));
-check("时间戳在请求时生成", has("constants/UpdateConfig.ts", "getVersionMirrorUrls()") &&
-  has("services/updateService.ts", "UPDATE_CONFIG.getVersionMirrorUrls()"));
+// ── 3. 更新链路（v2.8.1 国内优先重建）─────────────────────────────────────
+// 旧的多镜像竞速 / 8 路分块池 / 增量清单 / 健康分冷却整体删除，
+// 收敛为「自有 Pages update.json + downloads/ 直链」的单一权威链路。
+check("旧更新机制已删除", [
+  "services/updateChannels.ts", "services/updateDelta.ts", "services/updateDiagnostics.ts",
+  "services/updateDownloader.ts", "services/updateManifest.ts", "services/updateSources.ts",
+  "utils/updateErrors.ts", "scripts/deltaManifest.js", "scripts/writeDeltaManifests.js",
+  "scripts/fetchDeltaManifests.js", "scripts/writeUpdateManifest.js",
+  "scripts/fetchUpdateArtifacts.js",
+].every((f) => !exists(f)));
+check("单一权威更新清单：自有 Pages update.json 优先 + 构建指纹",
+  has("constants/UpdateConfig.ts", "PAGES_BASE") &&
+  has("constants/UpdateConfig.ts", "getUpdateJsonUrls()") &&
+  has("services/updateService.ts", "parseUpdateJson") &&
+  has("services/updateService.ts", "checkVersion(force = false)"));
 check("检查结果缓存与并发去重", has("services/updateService.ts", "CACHE_TTL_MS") &&
   has("services/updateService.ts", "inFlight"));
 check("手动检查强制刷新 / 静默复用缓存", has("stores/updateStore.ts", "updateService.checkVersion(!silent)"));
 check("自动检查等待初始化完成", has("app/_layout.tsx", "!initialized") &&
   has("stores/updateStore.ts", "initialized: true"));
-check("多下载源候选", has("constants/UpdateConfig.ts", "getDownloadCandidates") &&
-  has("stores/updateStore.ts", "UPDATE_CONFIG.getDownloadCandidates"));
-// 早期版本：下载改为 Range 分块续传；断言从「旧 resumeData / 停滞看门狗」
-// 改为验证分块引擎、跨源一致性校验与完整性校验真实存在。
-check("下载分块续传与完整性校验",
-  has("services/updateDownloader.ts", "CHUNK_SIZE") &&
-  has("services/updateDownloader.ts", "bytes=${start}-${end}") &&
-  has("services/updateDownloader.ts", "MIN_ASSET_BYTES") &&
-  has("services/updateService.ts", "downloadAsset"));
-// v2.8.1：旧实现把镜像 ETag/Last-Modified 拼进资产指纹，换源就清空全部分块从 0 重下，
-// 叠加 UI 进度单调不减，表现成「永远卡在 99%」。现在指纹只认整包总长度：
-// 只要总长不变（同一次发版的所有镜像必然是同一个包），换源后旧分块全部保留。
-check("换源不再清空已下分块（只按总长判断）",
-  hasCode("services/updateDownloader.ts", "storedSizeOf(storedRaw)") &&
-  hasCode("services/updateDownloader.ts", "writeStoredFingerprint(String(total))") &&
-  hasCode("services/updateDownloader.ts", "downloadWholeFromSources"));
-// 403/404/416/忽略 Range（回 200）/HTML 页面/超时 → 判死该源，只给失败分块换源
-check("分块级换源与死源停用",
-  hasCode("services/updateDownloader.ts", "dead.add(") &&
-  hasCode("services/updateDownloader.ts", ".sourceFatal") &&
-  has("services/updateDownloader.ts", "镜像忽略了 Range（返回 200）"));
-// 指纹必须落盘，否则「下到 60% 杀进程、次日重开」时会信任旧分块拼出坏包
-check("同源指纹落盘以支持跨进程校验",
-  has("services/updateDownloader.ts", "fingerprint.meta") &&
-  has("services/updateDownloader.ts", "writeStoredFingerprint") &&
-  has("services/updateDownloader.ts", "readStoredFingerprint"));
-// v2.8.1：增量更新全链路（CI 生成 CDC 清单 → Pages/Release 分发 → 客户端差异下载 → 展示）
-check("增量更新：CDC 清单生成与分发",
-  has("scripts/deltaManifest.js", "chunkBuffer") &&
-  has("scripts/deltaManifest.js", "buildManifest") &&
-  has("scripts/writeDeltaManifests.js", "writeDeltaManifests") &&
-  has("scripts/fetchDeltaManifests.js", "deltas") &&
-  has(".github/workflows/release.yml", "writeDeltaManifests.js") &&
+check("国内直连下载优先 + 故障换源",
+  has("constants/UpdateConfig.ts", "getDownloadUrls(assetName") &&
+  has("services/updateService.ts", ".github.io/") &&
+  has("services/updateService.ts", "downloadFromUrl") &&
+  has("stores/updateStore.ts", "UPDATE_CONFIG.getDownloadUrls"));
+check("体积与 SHA-256 校验 + 原子落盘 + 跨构建不复用旧包",
+  has("services/updateService.ts", "findExistingAsset(fileUri") &&
+  has("services/updateService.ts", "fileMatchesSha256") &&
+  has("services/updateService.ts", "FileSystem.moveAsync") &&
+  has("services/updateService.ts", "getLocalAssetName(assetName"));
+check("下载停滞看门狗与取消信号",
+  has("services/updateService.ts", "DOWNLOAD_TIMEOUT_MS") &&
+  has("services/updateService.ts", "downloadSignal.aborted") &&
+  has("stores/updateStore.ts", "cancelDownload"));
+check("CI 单脚本发布 update.json 并镜像 APK（消除推送/发版竞态）",
+  has("scripts/publishUpdate.js", "--local") &&
+  has("scripts/publishUpdate.js", "downloadVerified") &&
+  has(".github/workflows/release.yml", "publishUpdate.js --local") &&
   has(".github/workflows/release.yml", "pages.yml/dispatches") &&
-  has(".github/workflows/pages.yml", "fetchDeltaManifests.js"));
-check("增量更新：清单校验与差异规划",
-  has("services/updateDelta.ts", "parseDeltaManifest") &&
-  has("services/updateDelta.ts", "planDeltaUpdate") &&
-  has("services/updateDelta.ts", "reuseFrom") &&
-  has("services/updateDelta.ts", "formatDeltaBytes"));
-check("增量更新：清单候选地址（Pages 置顶 + 镜像 + 直连）",
-  has("constants/UpdateConfig.ts", "getDeltaManifestUrls") &&
-  has("constants/UpdateConfig.ts", "getDeltaManifestName") &&
-  has("constants/UpdateConfig.ts", "/deltas/"));
-check("增量更新：按分块复用 + 仅下变化块 + 失败回退整包",
-  hasCode("services/updateDownloader.ts", "downloadDeltaAsset") &&
-  hasCode("services/updateDownloader.ts", "blob.fs.slice(") &&
-  has("services/updateService.ts", "DELTA_BASE_KEY") &&
-  has("services/updateService.ts", "downloadDeltaAsset(") &&
-  has("services/updateService.ts", "loadDeltaBase") &&
-  has("services/updateService.ts", "getLastDeltaStats"));
-check("增量更新：界面展示复用比例与下载量",
-  has("components/UpdateModal.tsx", "deltaInfo") &&
-  has("components/UpdateModal.tsx", "增量更新完成") &&
-  has("stores/updateStore.ts", "deltaInfo"));
-check("增量更新：错误归类覆盖增量/分块失败",
-  has("utils/updateErrors.ts", "镜像不支持分块下载") &&
-  has("utils/updateErrors.ts", "安装包校验失败（SHA-256 不匹配）"));
-check("下载失败按原因归类并给出可操作提示",
-  has("utils/updateErrors.ts", "classifyUpdateFailure") &&
-  has("utils/updateErrors.ts", "summarizeFailures") &&
-  has("stores/updateStore.ts", "getLastDownloadFailures"));
+  has(".github/workflows/pages.yml", "publishUpdate.js web-build") &&
+  has("scripts/preparePages.js", "update.json"));
 check("版本号不变也能感知更新（构建指纹）", has("services/updateService.ts", "isUpdateAvailable(remoteVersion: string, remoteBuildId") &&
   has("services/updateService.ts", "getLocalBuildId()") &&
-  has("constants/UpdateConfig.ts", "getBuildInfoUrls") &&
   has("constants/BuildInfo.ts", "getLocalBuildId"));
 check("构建指纹生成脚本", has("scripts/writeBuildInfo.js", "hashBytes") &&
   has("scripts/writeBuildInfo.js", "buildId") &&
@@ -380,10 +346,10 @@ check("音乐播放前解析取流地址",
 check("电台进页面自动加载并可重试",
   has("modules/radio/RadioScreen.tsx", "bootstrappedRef") &&
   has("modules/radio/RadioScreen.tsx", "重试"));
-check("国内/海外双通道更新",
-  has("constants/UpdateConfig.ts", "DOMESTIC_VERSION_MIRRORS") &&
-  has("constants/UpdateConfig.ts", "OVERSEAS_VERSION_MIRRORS") &&
-  has("services/updateChannels.ts", "getUpdateRegion"));
+check("国内默认直连更新 + GitHub API 海外兜底",
+  has("constants/UpdateConfig.ts", "PAGES_BASE") &&
+  has("constants/UpdateConfig.ts", "getUpdateJsonUrls()") &&
+  has("services/updateService.ts", "checkViaGithubApi"));
 
 // v2.8.1 第十一轮：搜索框可直接选最近搜索 / 输入停顿自动搜索 / 音乐界面比例与按键响应
 check("搜索历史可直接选择（焦点移入不卸载、首屏常驻最近搜索）",
@@ -406,70 +372,23 @@ check("在线音乐选择键响应优化（标尺缓存 / TV 监听稳定 / 进�
   has("modules/music/MusicScreen.tsx", "lastPlaybackRef") &&
   has("modules/music/MusicScreen.tsx", "const renderTrack = useCallback"));
 
-// v2.8.1 第十二轮：更新引擎 v3 —— 根因（GitHub 限速 / 镜像失效 / 探测选源 /
-// 无校验无回滚）对应的一整套替代机制，逐条钉住，避免回退。
-check("更新 v3：统一清单单请求检查（版本 + 构建指纹 + 资产 SHA-256）",
-  has("services/updateManifest.ts", "parseUpdateManifest") &&
-  has("services/updateManifest.ts", "pickManifestAsset") &&
-  has("services/updateManifest.ts", "manifestKeyForTarget") &&
-  has("constants/UpdateConfig.ts", "getUpdateManifestUrls") &&
-  has("services/updateService.ts", "checkViaManifest") &&
-  has("services/updateService.ts", "fetchUpdateManifest") &&
-  has("services/updateService.ts", "If-None-Match") &&
-  has("services/updateService.ts", "parseUpdateManifest(raw)"));
-check("更新 v3：源健康档案（EWMA 吞吐 + 分类冷却 + 持久化排序）",
-  has("services/updateSources.ts", "sourceScore") &&
-  has("services/updateSources.ts", "nextHealthOnSuccess") &&
-  has("services/updateSources.ts", "nextHealthOnFailure") &&
-  has("services/updateSources.ts", "rankUrlsByHealth") &&
-  has("services/updateSources.ts", "FATAL_COOLDOWN_MS") &&
-  has("services/updateSources.ts", "TIMEOUT_COOLDOWN_MS") &&
-  has("services/updateDownloader.ts", "noteSourceSuccess") &&
-  has("services/updateDownloader.ts", "noteSourceFailure") &&
-  has("services/updateDownloader.ts", "ensureSourceHealthLoaded"));
-check("更新 v3：多源并发聚合 + 动态分块超时 + 慢源快速冷却",
-  has("services/updateDownloader.ts", "createSourcePool") &&
-  has("services/updateDownloader.ts", "DOWNLOAD_CONCURRENCY") &&
-  has("services/updateDownloader.ts", "chunkTimeoutFor") &&
-  has("services/updateDownloader.ts", "MIN_EFFECTIVE_SPEED_BPS") &&
-  has("services/updateDownloader.ts", "CHUNK_TIMEOUT_MS") &&
-  !has("services/updateDownloader.ts", "probeSources"));
-check("更新 v3：SHA-256 强校验 + 原子替换 + 校验失败不污染目标文件",
-  has("services/updateDownloader.ts", "verifyFileSha256") &&
-  has("services/updateDownloader.ts", "replaceFileAtomically") &&
-  has("services/updateDownloader.ts", ".assembling") &&
-  has("services/updateDownloader.ts", "verifyFailed") &&
-  has("services/updateDownloader.ts", "expectedSha256") &&
+// v2.8.1 国内优先重建：用「单一 update.json + Pages downloads/」替代旧引擎，
+// 钉住国内可达、校验完整、进度可视、失败可用浏览器兜底。
+check("国内高速重建：Pages update.json 与 downloads/ 同源发布",
+  has("scripts/publishUpdate.js", "PAGES_BASE") &&
+  has("scripts/publishUpdate.js", "downloadVerified") &&
+  has("scripts/publishUpdate.js", "version.json") &&
+  has(".github/workflows/pages.yml", "publishUpdate.js web-build"));
+check("国内高速重建：下载 SHA-256 校验与原子替换",
   has("services/updateService.ts", "fileMatchesSha256") &&
-  has("services/updateService.ts", "verifyFailed"));
-check("更新 v3：回滚包登记与一键回滚",
-  has("services/updateService.ts", "ROLLBACK_KEY") &&
-  has("services/updateService.ts", "getRollbackInfo") &&
-  has("services/updateService.ts", "installRollback") &&
-  has("stores/updateStore.ts", "rollbackUpdate") &&
-  has("components/UpdateModal.tsx", "rollbackAvailable"));
-check("更新 v3：Pages 托管安装包源（下载校验 + 站点镜像）",
-  has("constants/UpdateConfig.ts", "getPagesAssetUrl") &&
-  has("services/updateService.ts", "UPDATE_CONFIG.getPagesAssetUrl") &&
-  has("scripts/writeUpdateManifest.js", "update-manifest.json") &&
-  has("scripts/writeUpdateManifest.js", "sha256File") &&
-  has("scripts/fetchUpdateArtifacts.js", "downloads") &&
-  has("scripts/fetchUpdateArtifacts.js", "downloadVerified") &&
-  has("scripts/fetchUpdateArtifacts.js", "sha256") &&
-  has("scripts/preparePages.js", "update-manifest.json") &&
-  has(".github/workflows/release.yml", "writeUpdateManifest.js") &&
-  has(".github/workflows/pages.yml", "fetchUpdateArtifacts.js"));
-check("更新 v3：诊断日志与进度可视化（速度 / 剩余 / 来源 / 最近诊断）",
-  has("services/updateDiagnostics.ts", "recordDiagnostic") &&
-  has("services/updateDiagnostics.ts", "formatSpeed") &&
-  has("services/updateDiagnostics.ts", "formatEta") &&
-  has("services/updateDiagnostics.ts", "formatDiagnostics") &&
-  has("stores/updateStore.ts", "downloadSpeedBps") &&
-  has("stores/updateStore.ts", "downloadSourceHost") &&
+  has("services/updateService.ts", "FileSystem.moveAsync") &&
+  has("services/updateService.ts", "partUri") &&
+  has("services/updateService.ts", "expectedAssetSha256"));
+check("国内高速重建：失败原因、诊断日志与进度可视化",
+  has("stores/updateStore.ts", "diagnostics") &&
   has("stores/updateStore.ts", "refreshDiagnostics") &&
-  has("components/UpdateModal.tsx", "downloadSpeedBps") &&
+  has("components/UpdateModal.tsx", "失败原因") &&
   has("components/UpdateModal.tsx", "diagnostics") &&
-  has("components/settings/UpdateSection.tsx", "downloadSpeedBps") &&
   has("components/settings/UpdateSection.tsx", "diagnostics") &&
   has("app/update.tsx", "diagnostics"));
 
@@ -492,22 +411,11 @@ check("音乐遥控器焦点高亮与「已选中」角标（主按钮不再深�
   has("modules/music/MusicScreen.tsx", "pillFocusedActive") &&
   has("modules/music/MusicScreen.tsx", "playBtnFocused") &&
   has("modules/music/musicLayout.ts", "focusBorderWidth: 4"));
-check("更新 v3.1：已证明源优先 + 未证明源单路探测（不被死镜像拖慢）",
-  has("services/updateDownloader.ts", "proven: boolean") &&
-  has("services/updateDownloader.ts", "unprovenInFlight") &&
-  has("services/updateDownloader.ts", "src.proven = true") &&
-  // 2.8.1 第十五轮：未证明源超时上限由 6s 硬截断放宽为 15s（UNPROVEN_TIMEOUT_CAP_MS），
-  // 避免把单连接 15~35KB/s 的真实可用镜像误判超时；上限仍在 MIN(基础超时) 内快速判死。
-  has("services/updateDownloader.ts", "src.proven ? baseTimeout : Math.min(baseTimeout, UNPROVEN_TIMEOUT_CAP_MS)"));
-check("更新 v3.1：清单旧缓存不抢先命中 + 增量清单对冲 + 网络瞬断自动重试",
-  has("services/updateService.ts", "staleFallback") &&
-  has("services/updateService.ts", "sameLocalBuild") &&
-  has("services/updateService.ts", "600)") &&
-  has("services/updateService.ts", "网络瞬断") &&
-  has("services/updateService.ts", "networkRetries") &&
-  has("utils/updateErrors.ts", "checksum") &&
-  has("utils/updateErrors.ts", "no-source") &&
-  has("components/UpdateModal.tsx", "失败原因"));
+check("国内高速重建：设置与弹窗不要求手动切换国内开关，默认走 Pages",
+  !has("components/settings/UpdateSection.tsx", "domesticUpdateEnabled") &&
+  !has("app/update.tsx", "domesticUpdateEnabled") &&
+  has("constants/UpdateConfig.ts", "getAcceleratedBrowserDownloadUrl") &&
+  has("components/UpdateModal.tsx", "加速直链下载"));
 
 // 当前版本 2.8.1：移除 CK-TV 移植绑定电视台源，电视源改由用户自行添加 M3U（对齐 OrionTV 最新版）
 check("CK-TV 绑定源移除：频道快照文件删除、通用 M3U 能力保留、用户源可增删改测绑",
@@ -533,13 +441,11 @@ check("设置页展示电视源管理设计与来源说明（用户 M3U 源）",
   has("components/settings/TVSourcesSection.tsx", "provenanceBox") &&
   has("services/storage.ts", "disabledBuiltinIds") &&
   has("services/storage.ts", "restoreBuiltin"));
-check("更新通道吸收 ck_tv 有效部分：edgeone 镜像 + 官方 Asset API 通道 + 官方 SHA-256 核对",
-  has("constants/UpdateConfig.ts", "edgeone.gh-proxy.com") &&
-  has("services/updateChannels.ts", "getGithubOfficialAssetInfo") &&
-  has("services/updateChannels.ts", "application/vnd.github+json") &&
-  has("services/updateService.ts", "getGithubOfficialAssetInfo") &&
-  has("services/updateService.ts", "officialApiUrl") &&
-  has("services/updateDownloader.ts", 'Accept: "application/octet-stream"'));
+check("更新兜底保留 GitHub API 与加速代理，但绝不抢在国内 Pages 之前",
+  has("services/updateService.ts", "checkViaGithubApi") &&
+  has("services/updateService.ts", "application/vnd.github+json") &&
+  has("constants/UpdateConfig.ts", "gh-proxy.com") &&
+  has("scripts/publishUpdate.js", 'Accept: "application/octet-stream"'));
 
 // 当前版本 2.8.1：彻底清空直播左上角浮层、修复添加视频源焦点、音乐台更名 K歌（KTV 点歌）
 check("电视直播画面左上角无任何文字浮层（无槽位胶囊/源名/频道名）",
@@ -563,20 +469,14 @@ check("添加视频源不再劫持遥控器焦点，完成与添加按钮可保�
   has("components/settings/TVSourcesSection.tsx", 'testID="live-source-finish-button"') &&
   has("components/settings/TVSourcesSection.tsx", "Keyboard.dismiss()") &&
   has("components/settings/TVSourcesSection.tsx", "<SettingsSection focusable={false}>"));
-check("国内更新源清理失效镜像并保留 206 实测可用镜像",
-  has("constants/UpdateConfig.ts", "https://ghproxy.monkeyray.net/") &&
-  !has("constants/UpdateConfig.ts", "https://ghproxy.cn/") &&
-  !has("services/updateChannels.ts", "gitproxy.click") &&
-  has("services/updateChannels.ts", "https://ghproxy.monkeyray.net/"));
-check("下载引擎修复未证明源误杀根因并支持池内短冷却自愈",
-  has("services/updateDownloader.ts", "export const CHUNK_SIZE = 128 * 1024") &&
-  has("services/updateDownloader.ts", "UNPROVEN_TIMEOUT_CAP_MS") &&
-  has("services/updateDownloader.ts", "isFirstUnprovenTimeout") &&
-  has("services/updateDownloader.ts", "unprovenLocalCooldownMs") &&
-  has("services/updateDownloader.ts", "activeSources"));
-check("更新进度分阶段状态、自动续传与加速直链兜底、版本号显示统一 2.8.1",
+check("设置保存与 API 全新设置预填 https://",
+  has("services/storage.ts", 'apiBaseUrl: "https://"') &&
+  has("stores/settingsStore.ts", 'apiBaseUrl: "https://"') &&
+  has("components/settings/APIConfigSection.tsx", "全新设置") &&
+  has("app/settings.tsx", 'testID="settings-save-button"') &&
+  !has("app/settings.tsx", "disabled={!hasChanges"));
+check("更新进度、浏览器加速直链兜底与版本号显示统一 2.8.1",
   has("services/updateService.ts", "normalizeAppVersion") &&
-  has("services/updateService.ts", "rankUrlsByHealth") &&
   has("constants/UpdateConfig.ts", "getAcceleratedBrowserDownloadUrl") &&
   has("components/UpdateModal.tsx", "加速直链下载") &&
   has("stores/updateStore.ts", "openBrowserDownload") &&

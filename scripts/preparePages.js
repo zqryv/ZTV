@@ -84,12 +84,12 @@ if (fs.existsSync(buildInfoSrc)) {
   console.warn("[preparePages] 警告：根目录缺少 build-info.json，客户端将退回只比版本号");
 }
 
-// v2.8.1 更新引擎 v3：统一更新清单由 fetchUpdateArtifacts.js 写入站点根目录，
-// 这里只做存在性检查与日志提示，缺失时客户端会自动回退到旧检查链路。
-if (fs.existsSync(path.join(root, "update-manifest.json"))) {
-  console.log("[preparePages] update-manifest.json 已发布到站点");
+// v2.8.1 国内优先重建：统一更新清单由 publishUpdate.js 写入站点根目录，
+// 这里只做存在性检查与日志提示，缺失时客户端会自动回退到 GitHub API。
+if (fs.existsSync(path.join(root, "update.json"))) {
+  console.log("[preparePages] update.json 已发布到站点");
 } else {
-  console.warn("[preparePages] 提示：站点缺少 update-manifest.json，客户端将回退到旧检查链路");
+  console.warn("[preparePages] 提示：站点缺少 update.json，客户端将回退到 GitHub API");
 }
 const downloadsDir = path.join(root, "downloads");
 if (fs.existsSync(downloadsDir)) {

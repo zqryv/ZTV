@@ -178,46 +178,24 @@ check("页面提供离线筛选与预缓存",
   has("modules/radio/RadioScreen.tsx", "precacheOffline") &&
   has("modules/radio/RadioScreen.tsx", "setOfflineOnly"));
 
-// ── 7. 更新通道：实测可达端点优先 ────────────────────────────────────────
-// 早期版本 实测：raw.githubusercontent / cdn.jsdelivr / ghproxy 在国内多数网络
-// 下连接失败，jsDelivr 边缘又对 @main 有 CDN 缓存滞后（返回旧版本号）。
-// 因此自有 Pages 端点必须排在候选表最前面。
-const channels = read("services/updateChannels.ts");
-check("Pages 端点置顶（无 CDN 缓存滞后）",
-  /const primary = withStamp\(FALLBACK_BASES/.test(channels));
-check("版本检查按通道候选输出",
-  channels.includes("getVersionChannelUrls") && channels.includes("getBuildInfoChannelUrls"));
-check("jsDelivr 边缘仍保留作补充", channels.includes("fastly.jsdelivr.net") &&
-  channels.includes("gcore.jsdelivr.net"));
-check("GitHub 直连保留作海外兜底", channels.includes("raw.githubusercontent.com"));
-check("区域偏好可切换并记忆成功通道", channels.includes("setUpdateRegion") &&
-  channels.includes("recordEndpointResult"));
+// ── 7. 更新链路：国内自有 Pages 单一权威 ──────────────────────────────────
+// 旧版多镜像竞速/健康分/分块池整体删除；update.json 与 downloads/*.apk
+// 全部托管在自有 Pages（国内直连、无 CDN 缓存滞后、支持 Range）。
 const updateConfig = read("constants/UpdateConfig.ts");
-check("版本镜像首个候选是 Pages version.json",
-  updateConfig.indexOf("version.json") < updateConfig.indexOf("fastly.jsdelivr.net"));
-// 取出 getBuildInfoUrls 的函数体，单独判断候选顺序
-const buildInfoBody = updateConfig.slice(
-  updateConfig.indexOf("getBuildInfoUrls("),
-  updateConfig.indexOf("GITHUB_RAW_URLS"),
-);
-check("build-info 首个候选是 Pages（避免读到滞后指纹）",
-  buildInfoBody.indexOf("${PAGES_BASE}/${file}") > -1 &&
-  buildInfoBody.indexOf("${PAGES_BASE}/${file}") < buildInfoBody.indexOf("fastly.jsdelivr.net"),
-  `pages@${buildInfoBody.indexOf("${PAGES_BASE}/${file}")} fastly@${buildInfoBody.indexOf("fastly.jsdelivr.net")}`);
-check("安装包多镜像换源（含多家国内加速渠道）",
-  (updateConfig.match(/https:\/\/gh/g) || []).length >= 6 &&
-  updateConfig.includes("github.moeyy.xyz") &&
-  updateConfig.includes("ghproxy.cc") &&
-  channels.includes("github.moeyy.xyz") &&
-  channels.includes("ghproxy.cc"));
-check("下载并发分块与镜像健康排序",
-  has("services/updateDownloader.ts", "DOWNLOAD_CONCURRENCY") &&
-  has("services/updateDownloader.ts", "createSourcePool") &&
-  has("services/updateDownloader.ts", "getSourceHealthSnapshot") &&
-  has("services/updateSources.ts", "sourceScore"));
-check("版本检查候选按基础地址去重",
-  has("services/updateChannels.ts", "dedupeUrlsByBase") &&
-  has("services/updateService.ts", "dedupeUrlsByBase"));
+check("更新清单首个候选是自有 Pages update.json",
+  updateConfig.indexOf("getUpdateJsonUrls()") > -1 &&
+  updateConfig.indexOf("${PAGES_BASE}/update.json?t=") <
+    updateConfig.indexOf("https://fastly.jsdelivr.net"));
+check("安装包首选自有 Pages downloads/ 直链",
+  updateConfig.includes("${PAGES_BASE}/downloads/${encodeURIComponent(name)}") &&
+  updateConfig.includes("gh-proxy.com/"));
+check("GitHub raw / API 保留作海外兜底",
+  updateConfig.includes("raw.githubusercontent.com") &&
+  has("services/updateService.ts", "GITHUB_API_URL"));
+check("旧更新通道与健康分引擎已移除",
+  !exists("services/updateChannels.ts") &&
+  !exists("services/updateSources.ts") &&
+  !exists("services/updateDownloader.ts"));
 check("更新弹窗按钮使用统一焦点控件",
   has("components/UpdateModal.tsx", "FocusablePressable") &&
   has("components/UpdateModal.tsx", "立即更新") &&

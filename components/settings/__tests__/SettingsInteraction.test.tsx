@@ -29,7 +29,8 @@ jest.mock("@/hooks/useResponsiveLayout", () => ({
 
 jest.mock("@/stores/settingsStore", () => ({
   useSettingsStore: () => ({
-    apiBaseUrl: "",
+    // 全新设置默认预填 https://
+    apiBaseUrl: "https://",
     setApiBaseUrl: mockSetApiBaseUrl,
     remoteInputEnabled: false,
   }),
@@ -81,17 +82,18 @@ describe("设置页焦点与 API 输入交互", () => {
     expect(onPress).toHaveBeenCalledTimes(1);
   });
 
-  it("API 输入框不受控 selection，输入内容能写入 store 并触发变更回调", () => {
+  it("API 输入框默认预填 https://、不受控 selection，输入内容能整体替换并触发变更回调", () => {
     const onChanged = jest.fn();
     const tree = mount(<APIConfigSection onChanged={onChanged} />);
     const input = tree.root.findByType(TextInput);
 
-    expect(input.props.value).toBe("");
+    expect(input.props.value).toBe("https://");
     expect(input.props.selection).toBeUndefined();
     expect(input.props.onSelectionChange).toBeUndefined();
 
-    act(() => input.props.onChangeText("https://example.com"));
-    expect(mockSetApiBaseUrl).toHaveBeenCalledWith("https://example.com");
+    // 改为 http:// 时不能被强制补回 https:// 前缀
+    act(() => input.props.onChangeText("http://192.168.1.5:3000"));
+    expect(mockSetApiBaseUrl).toHaveBeenCalledWith("http://192.168.1.5:3000");
     expect(onChanged).toHaveBeenCalledTimes(1);
   });
 

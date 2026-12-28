@@ -20,8 +20,7 @@ on:
       - 'build-info.json'
       - 'scripts/preparePages.js'
       - 'scripts/writeBuildInfo.js'
-      - 'scripts/fetchDeltaManifests.js'
-      - 'scripts/fetchUpdateArtifacts.js'
+      - 'scripts/publishUpdate.js'
       - '.github/workflows/pages.yml'
   workflow_dispatch:
 
@@ -79,20 +78,13 @@ jobs:
           CI: '1'
         run: npx expo export --platform web --output-dir web-build
 
-      - name: Fetch delta manifests from latest release
-        # 把最新 Release 上的增量清单（*.delta.json）放进站点 deltas/ 目录，
-        # 供客户端在更新前获取：版本号一致时只下载变化的分块。
+      - name: Publish update.json and mirror APKs
+        # v2.8.1 国内优先重建：从最新 Release 拉取 update.json，按 SHA-256 校验后
+        # 将 Android APK 镜像到 downloads/，并写出与镜像严格一致的 update.json。
+        # 客户端只请求自有 Pages（国内可达、支持 Range），不再依赖 github.com 下载。
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: node scripts/fetchDeltaManifests.js web-build
-
-      - name: Fetch update manifest and host APKs
-        # v2.8.1 更新引擎 v3：把最新 Release 的 update-manifest.json 发布到站点
-        # 根目录，并将 Android 安装包按清单 SHA-256 校验后镜像到 downloads/。
-        # 客户端因此可以优先走 Pages（国内可达、支持 Range）完成检查与下载。
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: node scripts/fetchUpdateArtifacts.js web-build
+        run: node scripts/publishUpdate.js web-build
 
       - name: Prepare Pages artifact
         run: node scripts/preparePages.js web-build
