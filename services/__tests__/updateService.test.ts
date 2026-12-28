@@ -7,7 +7,7 @@
  *  3) 下载 URL 以 Pages downloads/ 置顶，且失败才换 gh-proxy / GitHub 直连；
  *  4) 本地安装包必须体积精确匹配才复用，避免装回旧包。
  */
-import updateService from "@/services/updateService";
+import updateService, { splitDownloadRanges } from "@/services/updateService";
 import { UPDATE_CONFIG, getAcceleratedBrowserDownloadUrl, normalizeAppVersion } from "@/constants/UpdateConfig";
 import * as FileSystem from "expo-file-system";
 
@@ -30,6 +30,9 @@ jest.mock("@/utils/DeviceUtils", () => ({
   DeviceUtils: { isHarmonyOSNext: () => false, isHarmonyOSAndroid: () => false, isTV: () => true },
 }));
 jest.mock("@/services/harmonyBridge", () => ({ HarmonyBridge: { isAvailable: () => false } }));
+jest.mock("react-native-blob-util", () => ({
+  fs: { appendFile: jest.fn(async () => undefined), hash: jest.fn(async () => "") },
+}));
 
 const MANIFEST = {
   schema: 1,
@@ -106,5 +109,49 @@ describe("版本判定与本地包复用", () => {
     );
     expect(size).toBe(0);
     expect(FileSystem.deleteAsync).toHaveBeenCalled();
+  });
+});
+
+describe("国内慢链路并行 Range 分片", () => {
+  it("按固定大小切出完整且无重叠的闭区间", () => {
+    const ranges = splitDownloadRanges(10, 4);
+    expect(ranges).toEqual([
+      { start: 0, end: 3 },
+      { start: 4, end: 7 },
+      { start: 8, end: 9 },
+    ]);
+    expect(splitDownloadRanges(0, 4)).toEqual([]);
+  });
+
+  it("对 Pages 已知体积安装包发起带 Range 头的并行分片并原生拼接", async () => {
+    const bytes = 9 * 1024 * 1024;
+    const chunkSize = 4 * 1024 * 1024;
+    updateService.setExpectedAssetBytes(bytes);
+    updateService.setExpectedAssetSha256("");
+    (FileSystem.getInfoAsync as jest.Mock).mockImplementation(async (uri: string) => {
+      const match = /\.chunk-(\d+)$/.exec(String(uri));
+      if (!match) return { exists: false, size: 0 };
+      const index = Number(match[1]);
+      return { exists: true, size: Math.min(chunkSize, bytes - index * chunkSize) };
+    });
+    (FileSystem.createDownloadResumable as jest.Mock).mockImplementation(
+      () => ({ downloadAsync: async () => ({ uri: "file:///doc/chunk", status: 206 }) }),
+    );
+    const partUri = "file:///doc/ZTV-v2.8.1-android-tv.apk.part";
+    const done = await (updateService as any).downloadParallel(
+      "https://zqryv.github.io/ZTV/downloads/ZTV-v2.8.1-android-tv.apk",
+      partUri,
+      bytes,
+    );
+    expect(done).toBe(true);
+    const calls = (FileSystem.createDownloadResumable as jest.Mock).mock.calls;
+    expect(calls.length).toBe(3);
+    expect(calls[0][2].headers.Range).toBe(`bytes=0-${chunkSize - 1}`);
+    expect(calls[1][2].headers.Range).toBe(`bytes=${chunkSize}-${chunkSize * 2 - 1}`);
+    expect(FileSystem.moveAsync).toHaveBeenCalledWith({ from: `${partUri}.chunk-0`, to: partUri });
+    const blobUtil = require("react-native-blob-util");
+    expect(blobUtil.fs.appendFile).toHaveBeenCalledTimes(2);
+    expect(blobUtil.fs.appendFile.mock.calls[0][2]).toBe("uri");
+    updateService.setExpectedAssetBytes(0);
   });
 });

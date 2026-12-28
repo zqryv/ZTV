@@ -33,6 +33,23 @@ const logger = Logger.withTag("UpdateService");
 const ANDROID_MIME_TYPE = "application/vnd.android.package-archive";
 const LAST_INFO_KEY = "ztv_update_last_info";
 const DOWNLOAD_TIMEOUT_MS = 180 * 1000;
+const PARALLEL_CHUNKS = 6;
+const CHUNK_SIZE = 4 * 1024 * 1024;
+
+/** 按固定大小切出 [start, end] 闭区间分片，供并行 Range 下载 */
+export function splitDownloadRanges(
+  totalBytes: number,
+  chunkSize = CHUNK_SIZE,
+): { start: number; end: number }[] {
+  const total = Math.floor(Number(totalBytes) || 0);
+  const size = Math.max(1, Math.floor(Number(chunkSize) || CHUNK_SIZE));
+  if (total <= 0) return [];
+  const ranges: { start: number; end: number }[] = [];
+  for (let start = 0; start < total; start += size) {
+    ranges.push({ start, end: Math.min(total - 1, start + size - 1) });
+  }
+  return ranges;
+}
 
 export interface VersionInfo {
   version: string;
@@ -389,6 +406,100 @@ class UpdateService {
     }
   }
 
+  /**
+   * 并行 Range 分片下载（仅用于自有 Pages，国内慢链路可把单连接带宽叠加约 5 倍）。
+   * 返回 true 表示已完整拼接并校验到 partUri；不支持 Range 或中途出错返回 false，
+   * 由调用方回退单连接下载，不牺牲稳定性。
+   */
+  private async downloadParallel(
+    url: string,
+    partUri: string,
+    totalBytes: number,
+    onProgress?: (percent: number, received: number, total: number) => void,
+  ): Promise<boolean> {
+    const ranges = splitDownloadRanges(totalBytes);
+    if (ranges.length < 2) return false;
+    const prefix = `${partUri}.chunk`;
+    const chunkUris: string[] = [];
+    let cursor = 0;
+    let completed = 0;
+
+    const fetchChunk = async (index: number): Promise<void> => {
+      const { start, end } = ranges[index];
+      const chunkUri = `${prefix}-${index}`;
+      chunkUris[index] = chunkUri;
+      await FileSystem.deleteAsync(chunkUri, { idempotent: true });
+      let tick = Date.now();
+      const resumable = FileSystem.createDownloadResumable(
+        url,
+        chunkUri,
+        { headers: { Range: `bytes=${start}-${end}` } },
+        () => {
+          tick = Date.now();
+        },
+      );
+      let watchdog: ReturnType<typeof setInterval> | null = null;
+      const stalled = new Promise<never>((_, reject) => {
+        watchdog = setInterval(() => {
+          if (this.downloadSignal.aborted) {
+            reject(new Error("已取消"));
+            return;
+          }
+          if (Date.now() - tick > DOWNLOAD_TIMEOUT_MS) reject(new Error("分片下载停滞"));
+        }, 5000);
+      });
+      let result;
+      try {
+        result = await Promise.race([resumable.downloadAsync(), stalled]);
+      } finally {
+        if (watchdog) clearInterval(watchdog);
+      }
+      const status = Number((result as any)?.status ?? 0);
+      if (status && status !== 206) throw new Error("源不支持 Range 206");
+      const info = await FileSystem.getInfoAsync(chunkUri);
+      const bytes = Number((info as any)?.size ?? 0);
+      if (!info.exists || bytes !== end - start + 1) throw new Error("分片体积不符");
+      completed += bytes;
+      onProgress?.(Math.min(99, Math.floor((completed / totalBytes) * 100)), completed, totalBytes);
+    };
+
+    try {
+      const workers = Array.from({ length: Math.min(PARALLEL_CHUNKS, ranges.length) }, async () => {
+        while (cursor < ranges.length) {
+          if (this.downloadSignal.aborted) throw new Error("已取消");
+          const index = cursor++;
+          await fetchChunk(index);
+        }
+      });
+      await Promise.all(workers);
+
+      // 原生文件级拼接，避免把 70MB 安装包读进 JS 内存
+      await FileSystem.deleteAsync(partUri, { idempotent: true });
+      await FileSystem.moveAsync({ from: chunkUris[0], to: partUri });
+      const mod = require("react-native-blob-util");
+      const blob = mod?.default ?? mod;
+      if (!blob?.fs || typeof blob.fs.appendFile !== "function") {
+        throw new Error("当前平台缺少原生文件拼接能力");
+      }
+      const destPath = partUri.startsWith("file://") ? partUri.slice(7) : partUri;
+      for (let i = 1; i < chunkUris.length; i += 1) {
+        const src = chunkUris[i].startsWith("file://") ? chunkUris[i].slice(7) : chunkUris[i];
+        await blob.fs.appendFile(destPath, src, "uri");
+      }
+      return true;
+    } catch (error) {
+      if (this.downloadSignal.aborted) throw error;
+      logger.debug("[Update] 并行分片下载不可用，回退单连接", error);
+      return false;
+    } finally {
+      await Promise.all(
+        chunkUris
+          .filter(Boolean)
+          .map((uri) => FileSystem.deleteAsync(uri, { idempotent: true }).catch(() => undefined)),
+      );
+    }
+  }
+
   /** 单次下载（带停滞看门狗与进度回调） */
   private async downloadFromUrl(
     url: string,
@@ -396,6 +507,22 @@ class UpdateService {
     onProgress?: (percent: number, received: number, total: number) => void,
   ): Promise<{ uri: string; bytes: number }> {
     if (this.downloadSignal.aborted) throw new Error("已取消");
+    if (this.expectedAssetBytes > 0 && /\.github\.io\//i.test(url)) {
+      const parallelDone = await this.downloadParallel(url, partUri, this.expectedAssetBytes, onProgress);
+      if (parallelDone) {
+        const info = await FileSystem.getInfoAsync(partUri);
+        const bytes = Number((info as any)?.size ?? 0);
+        if (!info.exists || bytes < UPDATE_CONFIG.MIN_ASSET_BYTES) throw new Error("安装包不完整");
+        if (Math.abs(bytes - this.expectedAssetBytes) > 1024) throw new Error("安装包体积与清单不符");
+        const sha = this.expectedAssetSha256;
+        if (sha && !(await this.fileMatchesSha256(partUri, sha))) {
+          throw new Error("安装包 SHA-256 校验未通过");
+        }
+        return { uri: partUri, bytes };
+      }
+      await FileSystem.deleteAsync(partUri, { idempotent: true }).catch(() => undefined);
+      onProgress?.(0, 0, this.expectedAssetBytes);
+    }
     let lastTick = Date.now();
     let lastBytes = 0;
     const resumable = FileSystem.createDownloadResumable(

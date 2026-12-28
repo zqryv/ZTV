@@ -17,7 +17,7 @@
   - **删除范围**：上述 7 个更新服务与 `utils/updateErrors.ts`、旧 `UpdateModal / UpdateSection / updateFormat / app/update.tsx / updateStore.ts`、5 个 CI 清单脚本（`deltaManifest.js` / `writeDeltaManifests.js` / `fetchDeltaManifests.js` / `writeUpdateManifest.js` / `fetchUpdateArtifacts.js`）及 15 个旧测试全部移除。
   - **重建方案（单一权威 + 国内直连）**：
     - `constants/UpdateConfig.ts`：自有 Pages `https://zqryv.github.io/ZTV/update.json` 为唯一权威检查源，`downloads/*.apk`（Fastly CDN、国内可达、支持 Range 206、无 302）为首选下载源；GitHub raw / API 仅在 Pages 全挂时兜底。
-    - `services/updateService.ts`：`checkVersion` 顺序请求 update.json（正常仅 1 次请求、1~2 秒返回），同版本号下以 `buildId` 识别新构建；`downloadRelease` 从 Pages 直连下载，失败依次换 gh-proxy / GitHub，带停滞看门狗、体积与 SHA-256 校验、`.part` → 原子替换，本地包按体积精确匹配才复用（buildId 编入文件名，杜绝装回旧包）。
+    - `services/updateService.ts`：`checkVersion` 顺序请求 update.json（正常仅 1 次请求、1~2 秒返回），同版本号下以 `buildId` 识别新构建；`downloadRelease` 从 Pages 直连下载，已知体积时启用 6 路并行 Range 分片（4MB/片，原生拼接，实测比单连接快约 5 倍），不支持 Range 或分片失败自动回退单连接；失败依次换 gh-proxy / GitHub，带停滞看门狗、体积与 SHA-256 校验、`.part` → 原子替换，本地包按体积精确匹配才复用（buildId 编入文件名，杜绝装回旧包）。
     - `scripts/publishUpdate.js` 一份脚本双模式：`release.yml` 用 `--local artifacts` 从同一次构建生成 `update.json`（版本/指纹/体积/哈希同源），发布 Release 后触发 `pages.yml` 把 APK 校验后镜像到 `downloads/` 并写出与镜像严格一致的 `update.json` / `version.json`，彻底消除推送与发版竞态。
     - `stores/updateStore.ts`、`components/settings/UpdateSection.tsx`、`components/UpdateModal.tsx`、`app/update.tsx` 配套重建：设置页规格与 OrionTV 一致，自动检查开关、立即检查、立即更新并调起安装、取消、浏览器加速直链兜底；不再需要手动切换「国内更新」。
 - **版本号保持 2.8.1**：`package.json`、`app.json`、`desktop/package.json`、鸿蒙 `oh-package.json5` / `AppScope/app.json5`（versionName 2.8.1 / versionCode 2008001）、`build-info.json`、`constants/UpdateConfig.ts` 均保持 2.8.1；`build-info.json` 构建指纹随源码改动重新生成。

@@ -384,6 +384,12 @@ check("国内高速重建：下载 SHA-256 校验与原子替换",
   has("services/updateService.ts", "FileSystem.moveAsync") &&
   has("services/updateService.ts", "partUri") &&
   has("services/updateService.ts", "expectedAssetSha256"));
+check("国内慢链路提速：6 路并行 Range 分片 + 原生拼接 + 单连接回退",
+  has("services/updateService.ts", "splitDownloadRanges") &&
+  has("services/updateService.ts", "PARALLEL_CHUNKS = 6") &&
+  has("services/updateService.ts", "downloadParallel") &&
+  has("services/updateService.ts", "appendFile") &&
+  has("scripts/preparePages.js", "保留 publishUpdate.js 产出的同源清单"));
 check("国内高速重建：失败原因、诊断日志与进度可视化",
   has("stores/updateStore.ts", "diagnostics") &&
   has("stores/updateStore.ts", "refreshDiagnostics") &&
