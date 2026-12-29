@@ -31,7 +31,8 @@ jobs:
       - name: Type check
         run: npx tsc --noEmit
       - name: Unit tests
-        run: npx jest --ci --silent
+        # 串行执行避免 GitHub runner 上大屏渲染用例并行争抢内存导致偶发失败
+        run: npx jest --ci --silent --runInBand
       - name: Invariant checks
         # 这些脚本守的是「不该退化的行为」，历史上曾因缺 CI 而漏掉坏引用
         run: |
