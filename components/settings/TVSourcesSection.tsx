@@ -3,8 +3,6 @@ import {
   View,
   TextInput,
   StyleSheet,
-  ScrollView,
-  Platform,
   Alert,
   Keyboard,
 } from "react-native";
@@ -142,7 +140,14 @@ export const TVSourcesSection = forwardRef<TVSourcesSectionRef, TVSourcesSection
         if (editingId) {
           await updateLiveSource(editingId, { name: nameInput, url });
         } else {
-          await addLiveSource(nameInput, url);
+          const config = await addLiveSource(nameInput, url);
+          // 首次添加即自动绑定到「电视」入口，用户添加完即可直接选择/使用，
+          // 不必再回到列表里找「绑定」按钮（与「添加视频源」预期流程一致）。
+          const sources = Array.isArray(config?.sources) ? config.sources : [];
+          const added = [...sources].reverse().find((s) => s.url === url);
+          if (added && !liveBindings.tv) {
+            await bindLiveSource("tv", added.id);
+          }
         }
         dismissInputs();
         resetForm();
@@ -235,7 +240,7 @@ export const TVSourcesSection = forwardRef<TVSourcesSectionRef, TVSourcesSection
     const showRemoteHint = deviceType !== "mobile" && remoteInputEnabled && serverUrl;
 
     return (
-      <SettingsSection focusable={false}>
+      <SettingsSection>
         <ThemedText style={[styles.sectionTitle, focusedInput !== null && styles.sectionTitleFocused]}>
           视频源设置（电视 M3U）
         </ThemedText>
@@ -260,6 +265,8 @@ export const TVSourcesSection = forwardRef<TVSourcesSectionRef, TVSourcesSection
                 </ThemedText>
                 <StyledButton
                   text={bound ? "更换" : "选择"}
+                  testID="live-source-cycle-button"
+                  accessibilityLabel={bound ? "更换电视入口视频源" : "选择电视入口视频源"}
                   variant="primary"
                   onPress={() => {
                     // 在已有源之间循环切换；没有源时提示先添加
@@ -314,7 +321,7 @@ export const TVSourcesSection = forwardRef<TVSourcesSectionRef, TVSourcesSection
           {liveSources.length === 0 ? (
             <ThemedText style={styles.formHint}>当前没有可用直播源，在下方表单填写名称与 M3U 地址即可添加。</ThemedText>
           ) : (
-            <ScrollView style={styles.listScroll} nestedScrollEnabled>
+            <View style={styles.listScroll}>
               {liveSources.map((source) => {
                 const result = testResults[source.id];
                 const boundTo = LIVE_SOURCE_SLOTS.filter((slot) => slot === "tv" && isBindingTarget(slot, source))
@@ -360,8 +367,14 @@ export const TVSourcesSection = forwardRef<TVSourcesSectionRef, TVSourcesSection
                         textStyle={styles.smallButtonText}
                       />
                       <StyledButton
-                        text="绑定 电视"
-                        variant="ghost"
+                        text={isBindingTarget("tv", source) ? "已绑定 电视" : "选择此源"}
+                        testID="live-source-select-button"
+                        accessibilityLabel={
+                          isBindingTarget("tv", source)
+                            ? `电视入口已选择 ${source.name}`
+                            : `选择 ${source.name} 作为电视入口视频源`
+                        }
+                        variant={isBindingTarget("tv", source) ? "primary" : "ghost"}
                         onPress={() => handleBind("tv", source.id)}
                         style={styles.smallButton}
                         textStyle={styles.smallButtonText}
@@ -386,7 +399,7 @@ export const TVSourcesSection = forwardRef<TVSourcesSectionRef, TVSourcesSection
                   </View>
                 );
               })}
-            </ScrollView>
+            </View>
           )}
         </View>
 
@@ -394,16 +407,29 @@ export const TVSourcesSection = forwardRef<TVSourcesSectionRef, TVSourcesSection
         <View style={styles.formBlock}>
           <View style={styles.formTitleRow}>
             <ThemedText style={styles.subTitle}>{editingId ? "编辑视频源" : "添加视频源"}</ThemedText>
-            {/* 遥控器/触屏都可直接跳到名称框，确保「源名称」随时可输入、可编辑 */}
-            <StyledButton
-              text="输入/修改名称"
-              variant="ghost"
-              onPress={() => {
-                nameInputRef.current?.focus();
-              }}
-              style={styles.smallButton}
-              textStyle={styles.smallButtonText}
-            />
+            {/* 遥控器/触屏都可直达名称或地址输入框，避免 TV 上焦点难以落到输入框 */}
+            <View style={styles.quickFocusRow}>
+              <StyledButton
+                text="输入/修改名称"
+                testID="live-source-focus-name"
+                variant="ghost"
+                onPress={() => {
+                  nameInputRef.current?.focus();
+                }}
+                style={styles.smallButton}
+                textStyle={styles.smallButtonText}
+              />
+              <StyledButton
+                text="输入/修改地址"
+                testID="live-source-focus-url"
+                variant="ghost"
+                onPress={() => {
+                  urlInputRef.current?.focus();
+                }}
+                style={styles.smallButton}
+                textStyle={styles.smallButtonText}
+              />
+            </View>
           </View>
           <TextInput
             ref={nameInputRef}
@@ -586,9 +612,8 @@ const styles = StyleSheet.create({
     color: "#9BA1A6",
     marginBottom: 3,
   },
-  listScroll: {
-    maxHeight: Platform.isTV ? 240 : 220,
-  },
+  // 不再内嵌 ScrollView：由设置页外层滚动区统一滚动，避免 TV 焦点被嵌套滚动截获
+  listScroll: {},
   sourceItem: {
     padding: 10,
     marginBottom: 8,
@@ -640,7 +665,15 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
+    flexWrap: "wrap",
+    gap: 8,
     marginBottom: 8,
+  },
+  quickFocusRow: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    alignItems: "center",
+    gap: 6,
   },
   input: {
     height: 46,

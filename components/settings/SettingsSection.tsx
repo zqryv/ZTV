@@ -31,9 +31,10 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({ children, onFo
   }
 
   if (!focusable) {
-    // 非焦点区块显式退出焦点链，但绝不设置 accessible={false} / tabIndex={-1}，
-    // 否则会连带削弱其内部输入框与按钮的可达性（早期版本交互回归根因之一）。
-    return <ThemedView style={styles.section} focusable={false}>{children}</ThemedView>;
+    // 非焦点区块仅不作为独立 Pressable 参与焦点链；不给容器显式加 focusable={false} /
+    // accessible={false} / tabIndex={-1}，否则 Android TV 会连带削弱内部输入框与
+    // 「添加源 / 选择此源」按钮的可达性（早期版本交互回归根因之一）。
+    return <ThemedView style={styles.section}>{children}</ThemedView>;
   }
 
   // 与初始版本一致：外层 Pressable 正常参与 TV / Web 焦点链，

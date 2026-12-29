@@ -4,7 +4,20 @@
 
 ## ✨ ZTV 功能
 
-### 本轮优化（v2.8.1 · 对照 OrionTV v1.3.14 重构设置页统一保存，覆盖全部可配置项）
+### 本轮优化（v2.8.1 · 底部固定「保存设置」按钮与「添加视频源」选择/添加流程修复）
+
+- **底部固定可见的保存按钮（`app/settings.tsx`）**
+  - **根因**：保存按钮原先放在 `KeyboardAwareScrollView` 内，且内容容器与滚动区均设 `flex:1`，设置项变多时按钮被挤出可视区域；TV 端按 section 计数在方向键 `down` 时强跳保存按钮，又越过了「添加视频源」表单按钮。
+  - **修复**：新增独立于滚动区之外的固定底部保存栏 `dynamicStyles.footerBar`（顶部描边、常驻渲染），「保存设置」按钮始终可用且仅 `isLoading` 时禁用，支持 `accessibilityLabel="保存设置"` 与遥控器聚焦；TV 方向键/OK 完全交回原生焦点引擎单轨导航，业务层只接管返回键收起键盘。
+- **「添加视频源」选择与添加流程修复（`components/settings/TVSourcesSection.tsx`、`components/settings/SettingsSection.tsx`）**
+  - 移除内嵌 `ScrollView` 与非焦点容器上的显式 `focusable={false}`，避免 Android TV 焦点被嵌套滚动或父容器截获，导致输入框与「添加源 / 选择此源」按钮选不中；改由设置页外层滚动区统一滚动。
+  - 表单新增「输入/修改地址」快捷聚焦按钮（与「输入/修改名称」并列），提供 `live-source-focus-name` / `live-source-focus-url` 无障碍测试标识。
+  - 每个视频源条目提供明确的「选择此源 / 已绑定 电视」按钮（`live-source-select-button`），顶部保留「选择 / 更换」循环入口，点击即绑定并生效。
+  - 「添加源」首次添加成功后若电视入口尚未绑定，自动绑定新源，添加完即可直接使用；草稿仍可由底部「保存设置」通过 `commitDraft()` 一并提交。
+- **版本号保持 2.8.1**，不做任何版本号变更；构建指纹随源码改动刷新。
+- **验证**：新增 `app/__tests__/SettingsSaveButton.test.tsx`（固定底栏与方向键单轨）、扩展 `components/settings/__tests__/TVSourcesDraft.test.tsx`（添加、自动绑定、选择与无嵌套滚动），全量 Jest / verify 矩阵通过。
+
+### 上一轮优化（v2.8.1 · 对照 OrionTV v1.3.14 重构设置页统一保存，覆盖全部可配置项）
 
 - **对照 [OrionTV v1.3.14](https://github.com/orion-lib/OrionTV/releases/tag/v1.3.14) 的保存范式**：各设置区只更新 Zustand store 并 `onChanged()` 标记变更，底部「保存设置」的 `handleSave` 调 `saveSettings()` 一次性落盘，成功后 Toast「保存成功」、失败 Alert 提示；API 地址变化时清空 `authCookies`、同步 `api.setBaseUrl` 并重新 `fetchServerConfig()`。
 - **统一保存编排（`stores/settingsStore.ts` 的 `saveSettings`）覆盖所有可配置项**
@@ -18,7 +31,7 @@
 - **版本号保持 2.8.1**，不做任何版本号变更；构建指纹随源码改动刷新。
 - **验证**：`npx tsc --noEmit` 通过；`npx jest --runInBand` 全量通过（新增 `components/settings/__tests__/TVSourcesDraft.test.tsx`，重写 `stores/__tests__/settingsSave.test.ts` 覆盖全量落盘与回读失败）；verify 矩阵全过。
 
-### 上一轮优化（v2.8.1 · 修复设置保存、API 输入框默认预填 https://、删除并重建国内高速更新机制）
+### 更早优化（v2.8.1 · 修复设置保存、API 输入框默认预填 https://、删除并重建国内高速更新机制）
 
 - **修复设置界面「保存功能缺失」**
   - **根因**：`app/settings.tsx` 的「保存设置」按钮被 `disabled={!hasChanges || isLoading}` 门控；任何未调用 `onChanged` 的改动（含遥控器远程输入、部分设置区直接写入）都会让按钮保持禁用，TV 端上下键导航抵达末尾时也无法聚焦保存，表现为「保存功能缺失」。

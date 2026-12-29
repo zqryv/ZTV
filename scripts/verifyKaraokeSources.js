@@ -77,8 +77,9 @@ check(
     hasCode("components/settings/TVSourcesSection.tsx", 'testID="live-source-add-button"') &&
     hasCode("components/settings/TVSourcesSection.tsx", 'testID="live-source-finish-button"') &&
     tvSourcesCode.includes("Keyboard.dismiss()") &&
-    tvSourcesCode.includes("<SettingsSection focusable={false}>") &&
-    settingsSectionCode.includes("focusable={false}"),
+    tvSourcesCode.includes("<SettingsSection>") &&
+    !tvSourcesCode.includes("<ScrollView") &&
+    !settingsSectionCode.includes("focusable={false}"),
 );
 
 // 3. 更名 K歌（ok台 → K歌，以 KTV 歌曲为主要内容；CK-TV 移植绑定电视台源已移除）

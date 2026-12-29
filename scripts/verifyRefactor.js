@@ -471,16 +471,25 @@ check("音乐台更名为 ok台再更名为 K歌（KTV 点歌界面与播放器�
   has("components/karaoke/KaraokePlayer.tsx", "<Video"));
 check("添加视频源不再劫持遥控器焦点，完成与添加按钮可保存",
   !hasCode("components/settings/TVSourcesSection.tsx", "useSafeTVEventHandler") &&
+  !hasCode("components/settings/TVSourcesSection.tsx", "<ScrollView") &&
   has("components/settings/TVSourcesSection.tsx", 'testID="live-source-add-button"') &&
   has("components/settings/TVSourcesSection.tsx", 'testID="live-source-finish-button"') &&
+  has("components/settings/TVSourcesSection.tsx", 'testID="live-source-select-button"') &&
+  has("components/settings/TVSourcesSection.tsx", 'testID="live-source-focus-url"') &&
   has("components/settings/TVSourcesSection.tsx", "Keyboard.dismiss()") &&
-  has("components/settings/TVSourcesSection.tsx", "<SettingsSection focusable={false}>"));
+  has("components/settings/TVSourcesSection.tsx", "<SettingsSection>"));
 check("设置保存与 API 全新设置预填 https://",
   has("services/storage.ts", 'apiBaseUrl: "https://"') &&
   has("stores/settingsStore.ts", 'apiBaseUrl: "https://"') &&
   has("components/settings/APIConfigSection.tsx", "全新设置") &&
   has("app/settings.tsx", 'testID="settings-save-button"') &&
   !has("app/settings.tsx", "disabled={!hasChanges"));
+check("设置页底部固定保存栏常驻可见，方向键单轨焦点不抢表单按钮",
+  has("app/settings.tsx", "dynamicStyles.footerBar") &&
+  has("app/settings.tsx", "accessibilityLabel=\"保存设置\"") &&
+  has("app/settings.tsx", "borderTopColor: \"#333\"") &&
+  !hasCode("app/settings.tsx", "saveButtonRef.current?.focus()") &&
+  !hasCode("app/settings.tsx", "setCurrentFocusIndex"));
 check("统一保存编排覆盖全部可配置项并写后回读校验",
   has("app/settings.tsx", "commitDraft()") &&
   has("app/settings.tsx", "state.liveSources !== prev.liveSources") &&

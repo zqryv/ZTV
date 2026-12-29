@@ -20,11 +20,11 @@ import { VideoCacheSection } from "@/components/settings/VideoCacheSection";
 // import { VideoSourceSection } from "@/components/settings/VideoSourceSection";
 import Toast from "react-native-toast-message";
 import { useResponsiveLayout } from "@/hooks/useResponsiveLayout";
-import { getCommonResponsiveStyles } from "@/utils/ResponsiveStyles";
 import ResponsiveNavigation from "@/components/navigation/ResponsiveNavigation";
 import ResponsiveHeader from "@/components/navigation/ResponsiveHeader";
 import { DeviceUtils } from "@/utils/DeviceUtils";
 import { KeyboardAwareScrollView } from 'react-native-keyboard-aware-scroll-view';
+// 说明：底部「保存设置」按钮独立固定在滚动区之外，避免长内容把保存栏挤出屏幕。
 
 type SectionItem = {
   component: React.ReactElement;
@@ -46,15 +46,13 @@ export default function SettingsScreen() {
 
   // 响应式布局配置
   const responsiveConfig = useResponsiveLayout();
-  const commonStyles = getCommonResponsiveStyles(responsiveConfig);
   const { deviceType, spacing } = responsiveConfig;
 
   const router = useRouter();
   const [hasChanges, setHasChanges] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
-  // 与 OrionTV 最新版一致：TV 端保留 section 级上下导航与保存按钮焦点锚点，
-  // Web / 手机端仍由焦点引擎单轨处理，避免双轨冲突。
-  const [currentFocusIndex, setCurrentFocusIndex] = useState(0);
+  // 仅记录远程输入应写入哪个区块；方向键/OK 完全交给原生焦点引擎单轨处理，
+  // 避免双轨导航抢焦点导致「添加视频源」表单按钮无法被选中。
   const [currentSection, setCurrentSection] = useState<string | null>(null);
 
   const saveButtonRef = useRef<any>(null);
@@ -142,10 +140,7 @@ export default function SettingsScreen() {
       component: (
         <RemoteInputSection
           onChanged={markAsChanged}
-          onFocus={() => {
-            setCurrentFocusIndex(0);
-            setCurrentSection("remote");
-          }}
+          onFocus={() => setCurrentSection("remote")}
         />
       ),
       key: "remote",
@@ -156,10 +151,7 @@ export default function SettingsScreen() {
           ref={apiSectionRef}
           onChanged={markAsChanged}
           hideDescription={deviceType === "mobile"}
-          onFocus={() => {
-            setCurrentFocusIndex(1);
-            setCurrentSection("api");
-          }}
+          onFocus={() => setCurrentSection("api")}
         />
       ),
       key: "api",
@@ -169,10 +161,7 @@ export default function SettingsScreen() {
         <TVSourcesSection
           ref={tvSourcesSectionRef}
           onChanged={markAsChanged}
-          onFocus={() => {
-            setCurrentFocusIndex(2);
-            setCurrentSection("tvsources");
-          }}
+          onFocus={() => setCurrentSection("tvsources")}
         />
       ),
       key: "tvsources",
@@ -182,7 +171,7 @@ export default function SettingsScreen() {
       key: "videocache",
     },
     {
-      component: <UpdateSection onFocus={() => setCurrentFocusIndex(4)} />,
+      component: <UpdateSection />,
       key: "update",
     },
     {
@@ -195,10 +184,10 @@ export default function SettingsScreen() {
 
 
   /**
-   * TV 遥控器处理（对齐 OrionTV 最新版）：
-   * - 方向键上 / 下按 section 顺序推进焦点索引，抵达末尾时聚焦「保存设置」按钮；
-   * - 仅在原生 TV 端启用，Web 方向键仍由焦点桥接单轨处理，不与双轨冲突；
-   * - 输入过程中按返回先收起键盘，避免直接退出设置页造成输入丢失。
+   * TV 遥控器处理：只接管返回键（输入时先收起键盘，避免退出丢失输入）。
+   * 方向键与 OK 全部交由原生 / Web 焦点引擎单轨导航，保证「添加视频源」的输入框、
+   * 选择按钮与底部固定「保存设置」按钮都能被正常选中；旧版按 section 计数强跳
+   * 保存按钮会越过表单按钮，是「无法选择、无法添加」的直接原因。
    */
   const handleTVEvent = React.useCallback(
     (event: any) => {
@@ -208,59 +197,33 @@ export default function SettingsScreen() {
           return;
         }
         if (typeof router.back === "function") router.back();
-        return;
-      }
-      if (deviceType !== "tv") return;
-      if (event?.eventType === "down") {
-        const nextIndex = Math.min(currentFocusIndex + 1, sections.length);
-        setCurrentFocusIndex(nextIndex);
-        if (nextIndex === sections.length) {
-          saveButtonRef.current?.focus();
-        }
-      } else if (event?.eventType === "up") {
-        setCurrentFocusIndex(Math.max(currentFocusIndex - 1, 0));
       }
     },
-    [currentFocusIndex, sections.length, deviceType, router]
+    [router]
   );
 
   useSafeTVEventHandler(handleTVEvent);
 
   // 动态样式
-  const dynamicStyles = createResponsiveStyles(deviceType, spacing, insets);
+  const dynamicStyles = createResponsiveStyles(deviceType, spacing, insets, backgroundColor);
 
   const renderSettingsContent = () => (
-    // <KeyboardAvoidingView style={{ flex: 1, backgroundColor }} behavior={Platform.OS === "ios" ? "padding" : "height"}>
-    <KeyboardAwareScrollView
-      enableOnAndroid={true}
-      extraScrollHeight={20}
-      keyboardOpeningTime={0}
-      keyboardShouldPersistTaps="always"
-      scrollEnabled={true}
-      style={{ flex: 1, backgroundColor }}
-    >
+    <ThemedView style={dynamicStyles.page}>
+      {deviceType === "tv" && (
+        <View style={dynamicStyles.header}>
+          <ThemedText style={dynamicStyles.title}>设置</ThemedText>
+        </View>
+      )}
 
-      <ThemedView style={[commonStyles.container, dynamicStyles.container]}>
-        {deviceType === "tv" && (
-          <View style={dynamicStyles.header}>
-            <ThemedText style={dynamicStyles.title}>设置</ThemedText>
-          </View>
-        )}
-
-        {/* <View style={dynamicStyles.scrollView}>
-          <FlatList
-            data={sections}
-            renderItem={({ item }) => {
-              if (item) {
-                return item.component;
-              }
-              return null;
-            }}
-            keyExtractor={(item) => (item ? item.key : "default")}
-            showsVerticalScrollIndicator={false}
-            contentContainerStyle={dynamicStyles.listContent}
-          />
-        </View> */}
+      <KeyboardAwareScrollView
+        enableOnAndroid={true}
+        extraScrollHeight={20}
+        keyboardOpeningTime={0}
+        keyboardShouldPersistTaps="always"
+        scrollEnabled={true}
+        style={dynamicStyles.scrollArea}
+        contentContainerStyle={dynamicStyles.contentContainer}
+      >
         <View style={dynamicStyles.scrollView}>
           {sections.map(item => (
             // 必须把 key 放在最外层的 View 上
@@ -269,23 +232,24 @@ export default function SettingsScreen() {
             </View>
           ))}
         </View>
+      </KeyboardAwareScrollView>
 
-        <View style={dynamicStyles.footer}>
-          {hasChanges && <ThemedText style={dynamicStyles.unsavedHint}>有未保存更改</ThemedText>}
-          {/* 保存按钮始终可用且可被遥控器聚焦，不再因 hasChanges 未标记而表现为「保存功能缺失」 */}
-          <StyledButton
-            ref={saveButtonRef}
-            testID="settings-save-button"
-            text={isLoading ? "保存中..." : "保存设置"}
-            onPress={handleSave}
-            variant="primary"
-            disabled={isLoading}
-            style={[dynamicStyles.saveButton, isLoading && dynamicStyles.disabledButton]}
-          />
-        </View>
-      </ThemedView>
-    </KeyboardAwareScrollView>
-    // </KeyboardAvoidingView>
+      {/* 固定底部保存栏：独立于滚动区，任何屏高与内容长度下都常驻可见、可聚焦、可点击 */}
+      <View style={dynamicStyles.footerBar}>
+        {hasChanges && <ThemedText style={dynamicStyles.unsavedHint}>有未保存更改</ThemedText>}
+        <StyledButton
+          ref={saveButtonRef}
+          testID="settings-save-button"
+          accessibilityLabel="保存设置"
+          accessibilityRole="button"
+          text={isLoading ? "保存中..." : "保存设置"}
+          onPress={handleSave}
+          variant="primary"
+          disabled={isLoading}
+          style={[dynamicStyles.saveButton, isLoading && dynamicStyles.disabledButton]}
+        />
+      </View>
+    </ThemedView>
   );
 
   // 根据设备类型决定是否包装在响应式导航中
@@ -301,23 +265,37 @@ export default function SettingsScreen() {
   );
 }
 
-const createResponsiveStyles = (deviceType: string, spacing: number, insets: any) => {
+const createResponsiveStyles = (
+  deviceType: string,
+  spacing: number,
+  insets: any,
+  backgroundColor: string,
+) => {
   const isMobile = deviceType === "mobile";
   const isTablet = deviceType === "tablet";
   const isTV = deviceType === "tv";
   const minTouchTarget = DeviceUtils.getMinTouchTargetSize();
 
   return StyleSheet.create({
-    container: {
+    page: {
       flex: 1,
+      backgroundColor,
+    },
+    scrollArea: {
+      flex: 1,
+    },
+    contentContainer: {
       padding: spacing,
-      paddingTop: isTV ? spacing * 2 : isMobile ? insets.top + spacing : insets.top + spacing * 1.5,
+      paddingTop: isTV ? spacing : isMobile ? insets.top + spacing : insets.top + spacing,
+      flexGrow: 1,
     },
     header: {
       flexDirection: "row",
       justifyContent: "space-between",
       alignItems: "center",
-      marginBottom: spacing,
+      paddingHorizontal: spacing,
+      paddingTop: isTV ? spacing * 2 : spacing,
+      marginBottom: spacing / 2,
     },
     title: {
       fontSize: isMobile ? 24 : isTablet ? 28 : 32,
@@ -326,13 +304,17 @@ const createResponsiveStyles = (deviceType: string, spacing: number, insets: any
       color: "white",
     },
     scrollView: {
-      flex: 1,
+      flexGrow: 1,
     },
     listContent: {
       paddingBottom: spacing,
     },
-    footer: {
-      paddingTop: spacing,
+    footerBar: {
+      paddingHorizontal: spacing,
+      paddingTop: spacing / 2,
+      paddingBottom: Math.max(insets.bottom, spacing),
+      borderTopWidth: 1,
+      borderTopColor: "#333",
       alignItems: isMobile ? "center" : "flex-end",
       gap: 6,
     },
