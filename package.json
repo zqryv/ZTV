@@ -28,7 +28,8 @@
     "verify:live-tv": "node scripts/verifyLiveTvSources.js",
     "verify:karaoke": "node scripts/verifyKaraokeSources.js",
     "verify:karaoke:online": "node scripts/verifyKaraokeSources.js --online",
-    "verify:version": "node scripts/verifyAppVersion.js"
+    "verify:version": "node scripts/verifyAppVersion.js",
+    "verify:update-lock": "node scripts/verifyUpdateLock.js"
   },
   "jest": {
     "preset": "jest-expo"

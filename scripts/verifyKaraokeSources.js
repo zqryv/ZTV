@@ -248,6 +248,18 @@ async function runOnline() {
   );
 }
 
+// 9. K歌搜索输入与预存歌曲显示/选取交互锁定
+const searchInputCode = stripComments(read("components/SearchInput.tsx"));
+check(
+  "K歌搜索框不被 Pressable 包裹抢焦点，提供唤出键盘与本地曲库回退",
+  !/<Pressable[\s\S]{0,400}?<TextInput/.test(searchInputCode) &&
+    hasCode("components/SearchInput.tsx", "showSoftInputOnFocus") &&
+    hasCode("components/SearchInput.tsx", "唤出键盘") &&
+    hasCode("components/karaoke/KaraokeScreen.tsx", "buildKaraokeDefaultTracks") &&
+    hasCode("components/karaoke/KaraokeScreen.tsx", "searchCatalogTracks(localPool") &&
+    hasCode("components/karaoke/KaraokeScreen.tsx", "accessibilityLabel={`点唱 ${item.title} - ${item.artist}`}"),
+);
+
 (async () => {
   if (ONLINE) {
     await runOnline();

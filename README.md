@@ -4,7 +4,21 @@
 
 ## ✨ ZTV 功能
 
-### 本轮优化（v2.8.1 · 底部固定「保存设置」按钮与「添加视频源」选择/添加流程修复）
+### 本轮优化（v2.8.1 · K歌搜索输入与预存歌曲交互修复、更新链路确认一致并锁定）
+
+- **K歌搜索框无法输入（`components/SearchInput.tsx`、`components/karaoke/KaraokeScreen.tsx`）**
+  - **根因**：`SearchInput` 用 `Pressable` 包裹 `TextInput` 且两者都参与 Android TV 焦点竞争；遥控器 OK 触发父容器 `focus()` 后焦点被焦点引擎归位到 `Pressable`，输入框无法稳定进入编辑态、字符被吞。
+  - **修复**：去掉包裹 `TextInput` 的 `Pressable`（外层改为纯视觉 `View`），`onChangeText` 直连状态；新增「唤出键盘」直达按钮，采用与 `SearchScreen` 一致的 `blur → 延迟 focus → 二次补偿` 策略，保留 `showSoftInputOnFocus` 与不使用受控 `selection`，兼容遥控器自带输入法、拼音与远程输入。
+- **预存歌曲显示与选取（`components/karaoke/KaraokeScreen.tsx`）**
+  - 首屏默认展示「`public/karaoke/catalog.json` 预存曲库 + 内置精选种子」合并去重列表（按伴奏/MV 模式排序），曲库热更新完成后自动同步；在线搜索无结果或网络异常时回退本地预存曲库匹配，不再清空列表。
+  - 歌曲行补齐 `accessibilityRole="button"` 与点唱标签，新增「正在点唱」选中反馈，点击即可拉起 K歌播放器。
+- **更新速度对比与锁定**
+  - 逐文件对比上一版本（6 路并行 Range 分片版，构建指纹 `72c9070`）：`services/updateService.ts`、`constants/UpdateConfig.ts`、`scripts/publishUpdate.js`、`scripts/preparePages.js`、`.github/workflows/pages.yml` 等更新链路核心文件**完全一致**；`stores/updateStore.ts` 仅多出供设置页统一保存使用的常量导出，不涉及检查/下载/安装流程。速度差异来自当前国内 CDN 链路波动而非代码退步。
+  - 新增 `scripts/verifyUpdateLock.js` 与 `scripts/updateLockBaseline.json`：对 10 个更新链路核心文件做 SHA-256 基线锁定，并接入 `verify:refactor`（CI 必跑）与 `npm run verify:update-lock`，任何后续改动都会直接失败，防止更新功能再被修改。
+- **版本号保持 2.8.1**，不做任何版本号变更；构建指纹随源码改动刷新。
+- **验证**：新增 `components/__tests__/KaraokeInputAndCatalog.test.tsx`（输入绑定与焦点、预存曲库合并、点唱选中、离线回退），全量 Jest / verify 矩阵通过。
+
+### 上一轮优化（v2.8.1 · 底部固定「保存设置」按钮与「添加视频源」选择/添加流程修复）
 
 - **底部固定可见的保存按钮（`app/settings.tsx`）**
   - **根因**：保存按钮原先放在 `KeyboardAwareScrollView` 内，且内容容器与滚动区均设 `flex:1`，设置项变多时按钮被挤出可视区域；TV 端按 section 计数在方向键 `down` 时强跳保存按钮，又越过了「添加视频源」表单按钮。

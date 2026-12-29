@@ -506,6 +506,11 @@ check("更新进度、浏览器加速直链兜底与版本号显示统一 2.8.1"
   has("stores/updateStore.ts", "openBrowserDownload") &&
   has("stores/updateStore.ts", "normalizeAppVersion"));
 
+const updateLock = require("./verifyUpdateLock.js").verifyUpdateLock();
+check("更新链路锁定：核心文件与上一版本基线 SHA-256 一致",
+  updateLock.ok,
+  `${updateLock.passed}/${updateLock.total}${updateLock.firstError ? " " + updateLock.firstError : ""}`);
+
 const passed = results.filter(Boolean).length;
 console.log(`\nRESULT ${passed}/${results.length}`);
 process.exit(passed === results.length ? 0 : 1);

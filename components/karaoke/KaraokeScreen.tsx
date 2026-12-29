@@ -45,34 +45,68 @@ import {
   getKaraokeSourceStatus,
   refreshKaraokeCatalog,
   saveKaraokeSourceConfig,
+  searchCatalogTracks,
   searchKaraokeTracks,
 } from "@/services/karaoke";
 import KaraokePlayer from "./KaraokePlayer";
 
+/** 合并预存曲库（catalog.json 热更新）与内置种子，去重并按当前模式排序 */
+export function buildKaraokeDefaultTracks(
+  catalog: KaraokeTrack[],
+  mode: KaraokeMode,
+): KaraokeTrack[] {
+  const seeds = buildBuiltinKaraokeTracks(mode === "accompaniment");
+  const seen = new Set<string>();
+  const merged: KaraokeTrack[] = [];
+  const add = (track: KaraokeTrack) => {
+    const key = `${track.rid || track.directUrl || track.id}-${track.isAccompaniment ? "acc" : "orig"}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    merged.push(track);
+  };
+  for (const track of catalog) add(track);
+  for (const track of seeds) add(track);
+  const rank = (track: KaraokeTrack) =>
+    mode === "accompaniment"
+      ? track.isAccompaniment
+        ? 0
+        : 1
+      : !track.isAccompaniment && track.hasMv
+        ? 0
+        : 1;
+  return merged.sort((a, b) => rank(a) - rank(b));
+}
+
 interface SongRowProps {
   item: KaraokeTrack;
   preferredMode: KaraokeMode;
+  selected?: boolean;
   onPlay: (track: KaraokeTrack, mode: KaraokeMode) => void;
 }
 
-function SongRow({ item, preferredMode, onPlay }: SongRowProps) {
+function SongRow({ item, preferredMode, selected, onPlay }: SongRowProps) {
   return (
     <View style={styles.songRow}>
       <Pressable
         testID={`karaoke-song-row-${item.id}`}
         focusable
+        accessibilityRole="button"
+        accessibilityLabel={`点唱 ${item.title} - ${item.artist}`}
         onPress={() => onPlay(item, preferredMode)}
-        style={({ focused }) => [styles.songMain, focused && styles.songMainFocused]}
+        style={({ focused }) => [
+          styles.songMain,
+          (focused || selected) && styles.songMainFocused,
+        ]}
       >
         {({ focused }) => (
           <>
-            <View style={[styles.songIcon, focused && styles.songIconFocused]}>
-              <Mic2 size={16} color={focused ? Colors.brand.onAccent : Colors.brand.accent} />
+            <View style={[styles.songIcon, (focused || selected) && styles.songIconFocused]}>
+              <Mic2 size={16} color={focused || selected ? Colors.brand.onAccent : Colors.brand.accent} />
             </View>
             <View style={styles.songInfo}>
               <View style={styles.songTitleLine}>
                 <Text
-                  style={[styles.songTitle, focused && styles.songTitleFocused]}
+                  style={[styles.songTitle, (focused || selected) && styles.songTitleFocused]}
                   numberOfLines={1}
                 >
                   {item.title}
@@ -82,6 +116,10 @@ function SongRow({ item, preferredMode, onPlay }: SongRowProps) {
                 {focused ? (
                   <View style={styles.rowFocusBadge}>
                     <Text style={styles.rowFocusBadgeText}>▶ 已选中</Text>
+                  </View>
+                ) : selected ? (
+                  <View style={styles.rowFocusBadge}>
+                    <Text style={styles.rowFocusBadgeText}>正在点唱</Text>
                   </View>
                 ) : null}
               </View>
@@ -127,10 +165,13 @@ export default function KaraokeScreen() {
   const isMobile = deviceType === "mobile";
   const [keyword, setKeyword] = useState("");
   const [preferredMode, setPreferredMode] = useState<KaraokeMode>("accompaniment");
-  const [tracks, setTracks] = useState<KaraokeTrack[]>(() => buildBuiltinKaraokeTracks(true));
+  const [tracks, setTracks] = useState<KaraokeTrack[]>(() =>
+    buildKaraokeDefaultTracks([], "accompaniment"),
+  );
   const [catalog, setCatalog] = useState<KaraokeTrack[]>([]);
+  const [selectedTrackId, setSelectedTrackId] = useState<string | null>(null);
   const [searching, setSearching] = useState(false);
-  const [resultHint, setResultHint] = useState("内置精选 KTV 曲目 · 可直接点唱或输入歌名/歌手搜索");
+  const [resultHint, setResultHint] = useState("预存精选 KTV 曲目 · 可直接点唱或输入歌名/歌手搜索");
   const [health, setHealth] = useState<KaraokeSourceStatus>(() => getKaraokeSourceStatus());
   const [maintaining, setMaintaining] = useState(false);
   const [showSourcePanel, setShowSourcePanel] = useState(false);
@@ -145,10 +186,25 @@ export default function KaraokeScreen() {
   } | null>(null);
 
   const searchSeqRef = useRef(0);
+  const catalogRef = useRef<KaraokeTrack[]>([]);
+  const keywordRef = useRef(keyword);
+  keywordRef.current = keyword;
+  const preferredModeRef = useRef(preferredMode);
+  preferredModeRef.current = preferredMode;
+  const searchInputRef = useRef<TextInput>(null);
   const playingRef = useRef(playing);
   playingRef.current = playing;
   const panelOpenRef = useRef(showSourcePanel);
   panelOpenRef.current = showSourcePanel;
+
+  /** 曲库加载 / 热更新后同步预存列表：用户正在搜索时不打断当前结果 */
+  const applyCatalog = useCallback((items: KaraokeTrack[]) => {
+    catalogRef.current = items;
+    setCatalog(items);
+    if (!keywordRef.current.trim()) {
+      setTracks(buildKaraokeDefaultTracks(items, preferredModeRef.current));
+    }
+  }, []);
 
   // 定期检测（5 分钟节流）+ 曲库自动热更新 + 回前台自动复检
   const runHealthCheck = useCallback(async (force: boolean) => {
@@ -168,7 +224,7 @@ export default function KaraokeScreen() {
 
       const refreshed = await refreshKaraokeCatalog({ force: false });
       if (cancelled) return;
-      setCatalog(refreshed.tracks);
+      applyCatalog(refreshed.tracks);
     })();
 
     void runHealthCheck(false);
@@ -185,7 +241,7 @@ export default function KaraokeScreen() {
       clearInterval(interval);
       appSub.remove();
     };
-  }, [runHealthCheck]);
+  }, [runHealthCheck, applyCatalog]);
 
   const handleManualMaintain = async () => {
     if (maintaining) return;
@@ -193,7 +249,7 @@ export default function KaraokeScreen() {
     try {
       const status = await checkKaraokeSourceHealth({ force: true });
       const refreshed = await refreshKaraokeCatalog({ force: true });
-      setCatalog(refreshed.tracks);
+      applyCatalog(refreshed.tracks);
       setHealth(status);
       setResultHint(`源维护完成：${status.label}`);
     } finally {
@@ -217,9 +273,20 @@ export default function KaraokeScreen() {
           setTracks(res.tracks);
           setResultHint(`找到 ${res.tracks.length} 首「${q}」相关曲目 · 来源：${res.sources.join("、") || "KTV 曲库"}`);
         } else {
-          // 搜索全失败时尝试从本地曲库匹配
-          setTracks([]);
-          setResultHint(`未找到「${q}」相关曲目，请换个关键词或点击热门词试试`);
+          // 在线搜索无结果 / 网络异常时回退预存曲库本地匹配，保证已存歌曲仍可显示与点唱
+          const localPool = [
+            ...catalogRef.current,
+            ...buildBuiltinKaraokeTracks(false),
+            ...buildBuiltinKaraokeTracks(true),
+          ];
+          const localHits = searchCatalogTracks(localPool, q, 50);
+          if (localHits.length > 0) {
+            setTracks(localHits);
+            setResultHint(`在线搜索暂无结果，已从预存曲库匹配 ${localHits.length} 首「${q}」`);
+          } else {
+            setTracks([]);
+            setResultHint(`未找到「${q}」相关曲目，请换个关键词或点击热门词试试`);
+          }
         }
       } catch (err) {
         if (searchSeqRef.current !== seq) return;
@@ -236,8 +303,7 @@ export default function KaraokeScreen() {
     if (keyword.trim()) {
       void runSearch(keyword, mode);
     } else {
-      const builtin = buildBuiltinKaraokeTracks(mode === "accompaniment");
-      setTracks(builtin);
+      setTracks(buildKaraokeDefaultTracks(catalogRef.current, mode));
       setResultHint(
         mode === "accompaniment"
           ? "已切换为「伴奏K歌」模式（纯伴奏音频 + 滚动歌词）"
@@ -248,6 +314,7 @@ export default function KaraokeScreen() {
 
   const openPlayer = (track: KaraokeTrack, mode: KaraokeMode) => {
     Keyboard.dismiss();
+    setSelectedTrackId(track.id);
     setPlaying((prev) => ({
       key: (prev?.key ?? 0) + 1,
       track,
@@ -287,7 +354,7 @@ export default function KaraokeScreen() {
         force: true,
         customUrl: customCatalogUrl.trim(),
       });
-      setCatalog(refreshed.tracks);
+      applyCatalog(refreshed.tracks);
       setSourceConfigMsg(
         `已保存曲源配置，当前曲库 ${refreshed.tracks.length} 首（来源：${refreshed.origin}）`
       );
@@ -300,8 +367,8 @@ export default function KaraokeScreen() {
     searchSeqRef.current += 1;
     setKeyword("");
     setSearching(false);
-    setTracks(buildBuiltinKaraokeTracks(mode === "accompaniment"));
-    setResultHint(`已返回内置精选曲库（${mode === "accompaniment" ? "伴奏K歌" : "原唱MV"}）`);
+    setTracks(buildKaraokeDefaultTracks(catalogRef.current, mode));
+    setResultHint(`已返回预存精选曲库（${mode === "accompaniment" ? "伴奏K歌" : "原唱MV"}）`);
   };
 
   const modeTabsNode = (
@@ -418,6 +485,8 @@ export default function KaraokeScreen() {
             onChangeText={setKeyword}
             onSubmit={() => void runSearch(keyword)}
             onClear={() => resetToBuiltin(preferredMode)}
+            inputRef={searchInputRef}
+            testID="karaoke-search-input"
             placeholder="输入歌名或歌手搜 KTV 歌曲（如：稻香 伴奏 / 张学友）"
             dense
             style={styles.searchInput}
@@ -482,7 +551,7 @@ export default function KaraokeScreen() {
       </ScrollView>
 
       <Text style={[styles.resultHint, { paddingHorizontal: spacing }]} numberOfLines={1}>
-        {resultHint}（曲库已缓存/内置 {catalog.length || tracks.length} 首）
+        {resultHint}（预存曲库 {catalog.length || tracks.length} 首 · 当前列表 {tracks.length} 首）
       </Text>
 
       {/* 歌曲列表 */}
@@ -493,7 +562,12 @@ export default function KaraokeScreen() {
         contentContainerStyle={[styles.listContent, { paddingHorizontal: spacing }]}
         keyboardShouldPersistTaps="handled"
         renderItem={({ item }) => (
-          <SongRow item={item} preferredMode={preferredMode} onPlay={openPlayer} />
+          <SongRow
+            item={item}
+            preferredMode={preferredMode}
+            selected={selectedTrackId === item.id}
+            onPlay={openPlayer}
+          />
         )}
         ListEmptyComponent={
           <View style={styles.emptyBox}>

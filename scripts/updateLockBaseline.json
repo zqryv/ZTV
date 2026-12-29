@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "version": "2.8.1",
+  "reason": "更新链路已确认与上一版本一致，锁定禁止后续修改",
+  "files": {
+    "constants/UpdateConfig.ts": "467bf6e55020bb3449a51c0fd481eb8441c83d3b8d33ae2c51cfbbcdb276aed5",
+    "services/updateService.ts": "cef9581f489de2c1a4d3ddda4d7667112503cc26821adb373225f513bb0dfb48",
+    "stores/updateStore.ts": "be53393b7b1e75b70d39cdfa9ffa9f2da16528460bb1ea8f7a24993716ea5660",
+    "components/UpdateModal.tsx": "fc31685308c746213be8ac573b3de8454a20469fd90d3eb09d36583820dd1ea1",
+    "components/settings/UpdateSection.tsx": "53db8a41734bc8fb12deb09d9c92a762d6090b695cdf46efed83e1d26ba0482b",
+    "components/settings/updateFormat.ts": "59d805525bca0061d4c4c17926ea8df81d9560d1013fa09e7a6b824ac825a164",
+    "app/update.tsx": "4afb1d6e4b567aeb623bf9caed69dbb547ac10e3a7ea9213fe8b751a9e2edc01",
+    "scripts/publishUpdate.js": "0a11921bc5697093f6cccbae90946432147ad71d18de3f33e90d3341bd5c681a",
+    "scripts/preparePages.js": "67b725279d3d8eb205a93527e6c3bb719a575743eeefc821d239683ca1b085a5",
+    ".github/workflows/pages.yml": "4c2e303a4d5c73d23161f73efd3738d8285c58b48e505489176da0911f514adc"
+  }
+}
