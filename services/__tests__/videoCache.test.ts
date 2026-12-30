@@ -20,7 +20,10 @@ import {
   clearFilteredPlaylistCache,
   clearVideoCache,
   DEFAULT_VIDEO_CACHE_CONFIG,
+  FILTERED_PLAYLIST_TTL_MS,
+  LIVE_PLAYLIST_TTL_MS,
   formatQuotaMB,
+  resolvePlaylistTtlMs,
   getCachedVideo,
   getCachedVideoUri,
   getFilteredPlaylist,
@@ -493,5 +496,63 @@ seg1.ts
     expect(await getFilteredPlaylist(key)).not.toBeNull();
 
     (global as any).fetch = originalFetch;
+  });
+
+  it('cachePlain=true 时未改写 m3u8 也落盘，命中后直接返回本地地址', async () => {
+    const text = '#EXTM3U\n#EXTINF:6.0,\nseg0.ts\n#EXT-X-ENDLIST';
+    const uri = await saveFilteredPlaylist('plain-1', {
+      sourceUrl: M3U8_URL,
+      stats: { removedSegments: 0, removedVariants: 0, durationDelta: 0, changed: false },
+      kind: 'media',
+      changed: false,
+      text,
+      cachePlain: true,
+      ttlMs: resolvePlaylistTtlMs(text),
+    });
+    expect(uri).toBeTruthy();
+    expect(mockFs.texts.get(uri!)).toContain('seg0.ts');
+    const cached = await getFilteredPlaylist('plain-1');
+    expect(cached?.uri).toBe(uri);
+    expect(cached?.ttlMs).toBe(FILTERED_PLAYLIST_TTL_MS);
+  });
+
+  it('直播滑窗播放列表按短 TTL 过期，避免命中过期分片导致卡顿', async () => {
+    const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    const text = '#EXTM3U\n#EXTINF:6.0,\nseg0.ts'; // 无 #EXT-X-ENDLIST
+    expect(resolvePlaylistTtlMs(text)).toBe(LIVE_PLAYLIST_TTL_MS);
+    const uri = await saveFilteredPlaylist('live-1', {
+      sourceUrl: M3U8_URL,
+      stats: { removedSegments: 1, removedVariants: 0, durationDelta: -6, changed: true },
+      kind: 'media',
+      changed: true,
+      text,
+      ttlMs: resolvePlaylistTtlMs(text),
+    });
+    expect(uri).toBeTruthy();
+    expect(await getFilteredPlaylist('live-1')).not.toBeNull();
+    nowSpy.mockReturnValue(1_000_000 + LIVE_PLAYLIST_TTL_MS + 1000);
+    expect(await getFilteredPlaylist('live-1')).toBeNull();
+    nowSpy.mockRestore();
+  });
+
+  it('去广告关闭时 prefetchFilteredPlaylist 仍缓存 m3u8 本地副本，二次命中不联网', async () => {
+    const playlist = '#EXTM3U\n#EXTINF:6.0,\nseg0.ts\n#EXT-X-ENDLIST';
+    const fetchMock = jest.fn(async () => ({ ok: true, status: 200, text: async () => playlist }));
+    const originalFetch = (global as any).fetch;
+    (global as any).fetch = fetchMock;
+    try {
+      const key = buildVideoPlaylistCacheKey('src', '7', 2, M3U8_URL);
+      const first = await prefetchFilteredPlaylist(M3U8_URL, key, { adBlock: false });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(first?.changed).toBe(false);
+      expect(first?.uri).toBeTruthy();
+      expect((await getFilteredPlaylist(key))?.uri).toBe(first?.uri);
+
+      const second = await prefetchFilteredPlaylist(M3U8_URL, key, { adBlock: false });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(second?.uri).toBe(first?.uri);
+    } finally {
+      (global as any).fetch = originalFetch;
+    }
   });
 });

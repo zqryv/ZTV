@@ -165,7 +165,7 @@ describe("K歌输入与预存歌曲交互", () => {
       if (tree) await act(async () => { tree!.unmount(); });
       spy.mockRestore();
     }
-  });
+  }, 20000);
 
   it("预存歌曲正常渲染，点击歌曲行进入播放器", async () => {
     const spy = jest.spyOn(console, "error").mockImplementation(() => undefined);

@@ -9,6 +9,7 @@ import {
 import Toast from "react-native-toast-message";
 import { ThemedText } from "@/components/ThemedText";
 import { StyledButton } from "@/components/StyledButton";
+import { FocusableTextInput } from "@/components/FocusableTextInput";
 import { SettingsSection } from "./SettingsSection";
 import { Colors } from "@/constants/Colors";
 import { useSettingsStore } from "@/stores/settingsStore";
@@ -431,11 +432,12 @@ export const TVSourcesSection = forwardRef<TVSourcesSectionRef, TVSourcesSection
               />
             </View>
           </View>
-          <TextInput
-            ref={nameInputRef}
+          <FocusableTextInput
+            inputRef={nameInputRef}
             testID="live-source-name-input"
             accessibilityLabel="视频源名称输入框"
             style={[styles.input, focusedInput === "name" && styles.inputFocused]}
+            inputStyle={styles.inputText}
             value={nameInput}
             onChangeText={(text) => {
               setNameInput(text);
@@ -452,17 +454,20 @@ export const TVSourcesSection = forwardRef<TVSourcesSectionRef, TVSourcesSection
             }}
             placeholder="视频源名称（如：我的私人源）"
             placeholderTextColor="#888"
-            autoCorrect={false}
+            editable
+            focusable
             showSoftInputOnFocus
+            autoCorrect={false}
             returnKeyType="next"
             blurOnSubmit={false}
             onSubmitEditing={() => urlInputRef.current?.focus()}
           />
-          <TextInput
-            ref={urlInputRef}
+          <FocusableTextInput
+            inputRef={urlInputRef}
             testID="live-source-url-input"
             accessibilityLabel="视频源地址输入框"
             style={[styles.input, focusedInput === "url" && styles.inputFocused]}
+            inputStyle={styles.inputText}
             value={urlInput}
             onChangeText={(text) => {
               setUrlInput(text);
@@ -479,10 +484,12 @@ export const TVSourcesSection = forwardRef<TVSourcesSectionRef, TVSourcesSection
             }}
             placeholder="https://example.com/live.m3u8（也支持 http://）"
             placeholderTextColor="#888"
+            editable
+            focusable
+            showSoftInputOnFocus
             autoCapitalize="none"
             autoCorrect={false}
             keyboardType="url"
-            showSoftInputOnFocus
             returnKeyType="done"
             blurOnSubmit={true}
             onSubmitEditing={() => dismissInputs()}
@@ -675,16 +682,19 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 6,
   },
+  // 外层 Pressable 承接遥控器 OK / 点击 → focus() 进入编辑态；内层 TextInput 负责原生输入
   input: {
     height: 46,
     borderWidth: 1,
     borderColor: "#444",
     borderRadius: 8,
     paddingHorizontal: 12,
-    fontSize: 14,
     backgroundColor: "#2a2a2c",
-    color: "white",
     marginBottom: 8,
+  },
+  inputText: {
+    fontSize: 14,
+    color: "white",
   },
   formHint: {
     fontSize: 11,
@@ -692,7 +702,9 @@ const styles = StyleSheet.create({
     marginBottom: 8,
   },
   inputFocused: {
+    borderWidth: 2,
     borderColor: Colors.dark.primary,
+    backgroundColor: "rgba(0, 230, 168, 0.08)",
   },
   formActions: {
     flexDirection: "row",

@@ -182,7 +182,7 @@ export default function PlayScreen() {
 
   const localPlaybackUrl = filteredUrl || cachedUri;
   const usingLocalCache =
-    !!localPlaybackUrl && /^(file:|\/)/i.test(localPlaybackUrl);
+    !!localPlaybackUrl && /^(file:|blob:|\/)/i.test(localPlaybackUrl);
 
   // 轻量缓存观感提示：命中本地缓存或下一集预取完成时短暂展示，3 秒自动消失，不遮挡画面
   const [cacheHint, setCacheHint] = useState<string | null>(null);

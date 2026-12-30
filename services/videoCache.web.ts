@@ -8,7 +8,7 @@
  */
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import Logger from '@/utils/Logger';
-import { fetchAndFilterPlaylist } from './hlsAdFilter';
+import { EMPTY_STATS, fetchAndFilterPlaylist } from './hlsAdFilter';
 import {
   CachedFilteredPlaylist,
   CachedVideo,
@@ -19,6 +19,7 @@ import {
   VideoCacheIndex,
   isVideoCacheableUrl,
   normalizeVideoCacheConfig,
+  resolvePlaylistTtlMs,
 } from './videoCacheShared';
 
 export * from './videoCacheShared';
@@ -262,7 +263,7 @@ export async function getFilteredPlaylist(
   const entry = index[key];
   if (!entry) return null;
 
-  if (Date.now() - (entry.cachedAt || 0) > maxAgeMs) {
+  if (Date.now() - (entry.cachedAt || 0) > (entry.ttlMs ?? maxAgeMs)) {
     if (entry.changed && cacheAvailable()) {
       try {
         const cache = await caches.open(CACHE_NAME);
@@ -306,6 +307,10 @@ export interface SaveFilteredPlaylistInput {
   kind: CachedFilteredPlaylist['kind'];
   changed: boolean;
   text?: string;
+  /** 未改写广告时也把 m3u8 存入 Cache API（切集/重播零等待） */
+  cachePlain?: boolean;
+  /** 该条目的实际 TTL；缺省按 FILTERED_PLAYLIST_TTL_MS */
+  ttlMs?: number;
 }
 
 export async function saveFilteredPlaylist(
@@ -318,7 +323,8 @@ export async function saveFilteredPlaylist(
     const now = Date.now();
     let file: string | undefined;
     let uri: string | undefined;
-    if (input.changed) {
+    const shouldCacheFile = input.changed || (input.cachePlain === true && !!input.text);
+    if (shouldCacheFile) {
       if (!input.text || !cacheAvailable()) return null;
       const cache = await caches.open(CACHE_NAME);
       file = playlistCacheKey(key);
@@ -347,6 +353,7 @@ export async function saveFilteredPlaylist(
       stats: input.stats,
       kind: input.kind,
       changed: input.changed,
+      ttlMs: input.ttlMs,
       cachedAt: now,
       lastAccessedAt: now,
     };
@@ -376,32 +383,79 @@ export async function removeFilteredPlaylist(key: string): Promise<void> {
   await writePlaylistIndex(index);
 }
 
+export interface PrefetchPlaylistOptions {
+  timeoutMs?: number;
+  /** 是否执行去广告清洗；false 时只做 m3u8 本地缓存 */
+  adBlock?: boolean;
+  /** 未改写时也落盘本地 m3u8；缺省在 adBlock=false 时自动开启 */
+  cachePlain?: boolean;
+}
+
 export async function prefetchFilteredPlaylist(
   url: string,
   key: string,
-  timeoutMs = 6000
+  timeoutMsOrOptions: number | PrefetchPlaylistOptions = 6000
 ): Promise<CachedFilteredPlaylist | null> {
   if (!url || !key) return null;
   if (!/\.m3u8(\?|#|$)/i.test(url)) return null;
+  const options: PrefetchPlaylistOptions =
+    typeof timeoutMsOrOptions === 'number'
+      ? { timeoutMs: timeoutMsOrOptions }
+      : timeoutMsOrOptions || {};
+  const timeoutMs = options.timeoutMs ?? 6000;
+  const adBlock = options.adBlock !== false;
+  const cachePlain = options.cachePlain ?? !adBlock;
+
   const existing = await getFilteredPlaylist(key);
   if (existing) return existing;
-  const result = await fetchAndFilterPlaylist(url, timeoutMs);
-  if (!result) return null;
+
+  let text: string | undefined;
+  let stats: CachedFilteredPlaylist['stats'] = { ...EMPTY_STATS };
+  let kind: CachedFilteredPlaylist['kind'] = 'media';
+  let changed = false;
+
+  if (adBlock) {
+    const result = await fetchAndFilterPlaylist(url, timeoutMs);
+    if (!result) return null;
+    text = result.text;
+    stats = result.stats;
+    kind = result.kind;
+    changed = result.stats.changed;
+  } else {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const response = await fetch(url, { signal: controller.signal });
+      if (!response.ok) return null;
+      const body = await response.text();
+      if (!/^#EXTM3U/i.test(body.trimStart())) return null;
+      text = body;
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  const ttlMs = resolvePlaylistTtlMs(text || '');
   const uri = await saveFilteredPlaylist(key, {
     sourceUrl: url,
-    stats: result.stats,
-    kind: result.kind,
-    changed: result.stats.changed,
-    text: result.stats.changed ? result.text : undefined,
+    stats,
+    kind,
+    changed,
+    text: changed || cachePlain ? text : undefined,
+    cachePlain,
+    ttlMs,
   });
   return {
     key,
-    file: result.stats.changed ? playlistCacheKey(key) : undefined,
+    file: changed || cachePlain ? playlistCacheKey(key) : undefined,
     uri: uri ?? undefined,
     sourceUrl: url,
-    stats: result.stats,
-    kind: result.kind,
-    changed: result.stats.changed,
+    stats,
+    kind,
+    changed,
+    ttlMs,
     cachedAt: Date.now(),
     lastAccessedAt: Date.now(),
   };

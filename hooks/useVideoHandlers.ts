@@ -139,6 +139,8 @@ export const useVideoHandlers = ({
     onError,
     useNativeControls: deviceType !== 'tv',
     shouldPlay: true,
+    // 降低原生进度回调频率（默认 500ms → 1000ms），减少 JS 线程开销与遥控器/进度条卡顿
+    progressUpdateIntervalMillis: 1000,
   }), [
     effectiveUrl,
     detail?.poster,

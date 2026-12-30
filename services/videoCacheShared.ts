@@ -42,8 +42,10 @@ export const MIN_VIDEO_CACHE_QUOTA_MB = 128;
 export const MAX_VIDEO_CACHE_QUOTA_MB = 16384;
 /** 小于该体积的下载视为失败（与收音机离线缓存保持一致） */
 export const MIN_VALID_VIDEO_SIZE = 16 * 1024;
-/** 清洗后的播放列表缓存有效期：24 小时 */
+/** 清洗后的点播播放列表缓存有效期：24 小时 */
 export const FILTERED_PLAYLIST_TTL_MS = 24 * 60 * 60 * 1000;
+/** 直播滑窗播放列表（无 #EXT-X-ENDLIST）短期缓存，避免旧分片地址过期导致卡顿 */
+export const LIVE_PLAYLIST_TTL_MS = 60 * 1000;
 
 export interface CachedVideo {
   /** 缓存键（source|id|episodeIndex|url 的哈希） */
@@ -68,8 +70,10 @@ export interface CachedFilteredPlaylist {
   sourceUrl: string;
   stats: AdFilterStats;
   kind: PlaylistKind;
-  /** 是否真的删掉了广告（false 表示只缓存了「无广告」结论，播放原地址） */
+  /** 是否真的删掉了广告（false 表示原列表未改写，可配合 cachePlain 直接播本地副本） */
   changed: boolean;
+  /** 该条目的实际有效期：点播 24h，直播滑窗 60s */
+  ttlMs?: number;
   cachedAt: number;
   lastAccessedAt: number;
 }
@@ -141,6 +145,18 @@ export function normalizeVideoCacheConfig(
       ? Math.max(MIN_VIDEO_CACHE_QUOTA_MB, Math.min(MAX_VIDEO_CACHE_QUOTA_MB, quota))
       : DEFAULT_VIDEO_CACHE_CONFIG.quotaMB,
   };
+}
+
+/**
+ * 按播放列表形态给出缓存有效期：
+ * 含 #EXT-X-ENDLIST 的是点播（VOD），分片列表稳定可缓存 24 小时；
+ * 直播滑窗列表没有结束标记，分片 URL 随时间滚动，只短期缓存 60 秒，
+ * 避免命中过期分片反复缓冲/卡顿。
+ */
+export function resolvePlaylistTtlMs(text: string): number {
+  return /^#EXT-X-ENDLIST\s*$/im.test(text || '')
+    ? FILTERED_PLAYLIST_TTL_MS
+    : LIVE_PLAYLIST_TTL_MS;
 }
 
 /** 用于界面展示的配额文本：>=1024MB 显示 GB */

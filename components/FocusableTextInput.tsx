@@ -53,6 +53,8 @@ export function FocusableTextInput({
   inputStyle,
   inputRef,
   autoFocus,
+  onFocus,
+  onBlur,
   ...rest
 }: FocusableTextInputProps) {
   const fallbackRef = useRef<TextInput>(null);
@@ -97,8 +99,16 @@ export function FocusableTextInput({
         onChangeText={onChangeText}
         placeholder={placeholder}
         placeholderTextColor="#888"
-        onFocus={() => setFocused(true)}
-        onBlur={() => setFocused(false)}
+        // 合并外部 onFocus/onBlur 与内部焦点态：早期把 {...rest} 放在后面会覆盖
+        // setFocused，导致调用方传入 onFocus 时高亮态失效。
+        onFocus={(event) => {
+          setFocused(true);
+          onFocus?.(event);
+        }}
+        onBlur={(event) => {
+          setFocused(false);
+          onBlur?.(event);
+        }}
         editable
         focusable
         showSoftInputOnFocus

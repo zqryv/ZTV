@@ -117,7 +117,16 @@ const attachWebBridge = (): void => {
     const typing = isTypingTarget(target);
     switch (event.key) {
       case "ArrowUp":
-      case "ArrowDown":
+      case "ArrowDown": {
+        // 单行输入框（尤其设置页「添加源」的名称/地址框）上下键不用于文本编辑；
+        // 若因 typing 直接 return，焦点一旦进入输入框就无法靠遥控器上下键离开，
+        // 表现为「移到列表底部再向上选到添加源后，光标无法继续向上移动」。
+        // 上下键统一走焦点导航，左右键仍留给输入框内移动光标。
+        if (event.isComposing || (event as any).nativeEvent?.isComposing) return;
+        event.preventDefault();
+        moveDomFocus(event.key);
+        return;
+      }
       case "ArrowLeft":
       case "ArrowRight":
         if (typing) return;

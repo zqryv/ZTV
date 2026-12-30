@@ -18,6 +18,7 @@ import { useResponsiveLayout } from "@/hooks/useResponsiveLayout";
 import { useAudioLifecycle } from "@/hooks/useAudioLifecycle";
 import { DeviceUtils } from "@/utils/DeviceUtils";
 import Logger from '@/utils/Logger';
+import { registerVideoCacheServiceWorker } from '@/utils/registerVideoCacheServiceWorker';
 
 const logger = Logger.withTag('RootLayout');
 
@@ -45,6 +46,7 @@ export default function RootLayout() {
     };
     initializeApp();
     initUpdateStore(); // 初始化更新存储
+    void registerVideoCacheServiceWorker(); // Web 端启用 HLS 分片缓存
   }, [loadSettings]);
 
   useEffect(() => {

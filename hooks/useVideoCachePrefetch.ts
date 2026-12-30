@@ -2,9 +2,9 @@
  * 播放期间的后台预取 hook。
  *
  * 观看当前集时，延迟数秒（先保证起播与当前播放不抢带宽）后串行预取：
- *   1. 下一集：m3u8 预取并缓存「去广告清洗后的播放列表」，直链视频在 WiFi
- *      下整文件缓存到本地 —— 切下一集时直接命中缓存，无需黑屏等待；
- *   2. 当前集：只有「正在播放 + WiFi + 起播 20 秒后」才边看边缓存，
+ *   1. 下一集：m3u8 预取并缓存本地播放列表（去广告开启时同步清洗），
+ *      直链视频在非蜂窝网络下整文件缓存到本地 —— 切下一集时直接命中缓存，无需黑屏等待；
+ *   2. 当前集：只有「正在播放 + 非蜂窝网络 + 起播 12 秒后」才边看边缓存，
  *      避免起播阶段与当前拉流抢带宽造成卡顿，方便回看 / 续播。
  *
  * 所有预取都串行执行、失败静默忽略，绝不阻塞或干扰当前播放；关闭视频缓存
@@ -38,9 +38,9 @@ interface UseVideoCachePrefetchParams {
   playing?: boolean;
 }
 
-/** 延迟多久开始预取（毫秒）：先让当前集稳定起播 */
-const NEXT_PREFETCH_DELAY_MS = 6000;
-const CURRENT_CACHE_DELAY_MS = 20000;
+/** 延迟多久开始预取（毫秒）：先让当前集稳定起播，再尽快缓存下一集避免切集黑屏 */
+const NEXT_PREFETCH_DELAY_MS = 2500;
+const CURRENT_CACHE_DELAY_MS = 12000;
 
 /** 全局串行队列：同一时间只跑一个预取任务，避免多个下载互相抢带宽 */
 let prefetchQueue: Promise<void> = Promise.resolve();
@@ -49,13 +49,17 @@ const enqueuePrefetch = (task: () => Promise<void>): Promise<void> => {
   return prefetchQueue;
 };
 
+/**
+ * 是否允许后台缓存大文件：
+ * 只要已连接且不是蜂窝流量就允许（TV 以太网、Web / 鸿蒙 unknown 网络过去会被
+ * 旧逻辑的 `type === 'wifi' || 'ethernet'` 误判，导致直链缓存永远不启动）。
+ */
 const isWifiLike = async (): Promise<boolean> => {
   try {
     const state = await NetInfo.fetch();
-    if (!state.isConnected) return false;
-    return state.type === 'wifi' || state.type === 'ethernet';
+    if (state.isConnected === false) return false;
+    return state.type !== 'cellular';
   } catch {
-    // 拿不到网络类型时保守处理：不下载大文件
     return false;
   }
 };
@@ -104,10 +108,10 @@ export function useVideoCachePrefetch({
         setBusy(true);
         try {
           if (isM3u8(next.url)) {
-            if (!adBlockEnabled) return;
+            // 去广告关闭也要预取下一集：纯缓存 m3u8 本地副本，切集零网络往返
             const key = buildVideoPlaylistCacheKey(source, id, nextIndex, next.url);
             if (cancelled) return;
-            await prefetchFilteredPlaylist(next.url, key);
+            await prefetchFilteredPlaylist(next.url, key, { adBlock: adBlockEnabled });
             if (!cancelled) markNextCached();
             return;
           }

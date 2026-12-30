@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from "react";
-import { View, StyleSheet, Alert, Keyboard } from "react-native";
+import { View, StyleSheet, Alert, Keyboard, ScrollView } from "react-native";
 import { useRouter } from "expo-router";
 import { useSafeTVEventHandler } from "@/hooks/useSafeTVEventHandler";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -207,6 +207,17 @@ export default function SettingsScreen() {
   // 动态样式
   const dynamicStyles = createResponsiveStyles(deviceType, spacing, insets, backgroundColor);
 
+  const renderSectionList = () => (
+    <View style={dynamicStyles.scrollView}>
+      {sections.map(item => (
+        // 必须把 key 放在最外层的 View 上
+        <View key={item.key} style={dynamicStyles.itemWrapper}>
+          {item.component}
+        </View>
+      ))}
+    </View>
+  );
+
   const renderSettingsContent = () => (
     <ThemedView style={dynamicStyles.page}>
       {deviceType === "tv" && (
@@ -215,24 +226,31 @@ export default function SettingsScreen() {
         </View>
       )}
 
-      <KeyboardAwareScrollView
-        enableOnAndroid={true}
-        extraScrollHeight={20}
-        keyboardOpeningTime={0}
-        keyboardShouldPersistTaps="always"
-        scrollEnabled={true}
-        style={dynamicStyles.scrollArea}
-        contentContainerStyle={dynamicStyles.contentContainer}
-      >
-        <View style={dynamicStyles.scrollView}>
-          {sections.map(item => (
-            // 必须把 key 放在最外层的 View 上
-            <View key={item.key} style={dynamicStyles.itemWrapper}>
-              {item.component}
-            </View>
-          ))}
-        </View>
-      </KeyboardAwareScrollView>
+      {deviceType === "tv" ? (
+        // TV 端用原生 ScrollView：KeyboardAwareScrollView 的软键盘补偿滚动会与
+        // Android TV 焦点引擎争抢滚动位置，导致焦点从列表底部回到「添加源」输入框后
+        // 无法继续向上导航；TV 没有软键盘高度变化，不需要键盘避让。
+        <ScrollView
+          keyboardShouldPersistTaps="always"
+          scrollEnabled={true}
+          style={dynamicStyles.scrollArea}
+          contentContainerStyle={dynamicStyles.contentContainer}
+        >
+          {renderSectionList()}
+        </ScrollView>
+      ) : (
+        <KeyboardAwareScrollView
+          enableOnAndroid={true}
+          extraScrollHeight={20}
+          keyboardOpeningTime={0}
+          keyboardShouldPersistTaps="always"
+          scrollEnabled={true}
+          style={dynamicStyles.scrollArea}
+          contentContainerStyle={dynamicStyles.contentContainer}
+        >
+          {renderSectionList()}
+        </KeyboardAwareScrollView>
+      )}
 
       {/* 固定底部保存栏：独立于滚动区，任何屏高与内容长度下都常驻可见、可聚焦、可点击 */}
       <View style={dynamicStyles.footerBar}>

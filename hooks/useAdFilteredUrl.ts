@@ -4,6 +4,7 @@ import { useAdBlockStore } from "@/stores/adBlockStore";
 import {
   EMPTY_STATS,
   clearPlaylistCache,
+  detectPlaylistKind,
   fetchAndFilterPlaylist,
 } from '@/services/hlsAdFilter';
 import {
@@ -11,8 +12,10 @@ import {
   clearFilteredPlaylistCache,
   getFilteredPlaylist,
   removeFilteredPlaylist,
+  resolvePlaylistTtlMs,
   saveFilteredPlaylist,
 } from '@/services/videoCache';
+import { useVideoCacheStore } from '@/stores/videoCacheStore';
 
 const logger = Logger.withTag('AdBlockHook');
 
@@ -52,12 +55,19 @@ interface UseAdFilteredUrlParams {
 export function useAdFilteredUrl({ url, source, id, episodeIndex }: UseAdFilteredUrlParams) {
   const enabled = useAdBlockStore((s) => s.enabled);
   const hydrated = useAdBlockStore((s) => s.hydrated);
+  const videoCacheEnabled = useVideoCacheStore((s) => s.enabled);
+  const videoCacheHydrated = useVideoCacheStore((s) => s.hydrated);
+  const hydrateVideoCache = useVideoCacheStore((s) => s.hydrate);
   const [filteredUrl, setFilteredUrl] = useState<string | undefined>(undefined);
   const [pending, setPending] = useState(false);
   // 本地缓存播放失败后本次会话跳过缓存，直接用原始地址，避免反复命中坏文件
   const [bypassKey, setBypassKey] = useState<string | null>(null);
 
-  const isM3u8 = !!url && /\.m3u8(\?|$)/i.test(url);
+  useEffect(() => {
+    void hydrateVideoCache();
+  }, [hydrateVideoCache]);
+
+  const isM3u8 = !!url && /\.m3u8(\?|#|$)/i.test(url);
   const key = useMemo(
     () => buildVideoPlaylistCacheKey(source || '', id || '', episodeIndex, url || ''),
     [source, id, episodeIndex, url]
@@ -65,10 +75,10 @@ export function useAdFilteredUrl({ url, source, id, episodeIndex }: UseAdFiltere
 
   useEffect(() => {
     // 未水合完成前先不动，避免刚进页面时用默认值误判
-    if (!hydrated) return;
+    if (!hydrated || !videoCacheHydrated) return;
 
-    // 关闭去广告：直接用原始地址，不需要任何请求
-    if (!enabled) {
+    // 去广告与视频缓存都关闭：直接用原始地址，不需要任何请求
+    if (!enabled && !videoCacheEnabled) {
       setFilteredUrl(undefined);
       setPending(false);
       useAdBlockStore.getState().setPreparing(false);
@@ -103,61 +113,82 @@ export function useAdFilteredUrl({ url, source, id, episodeIndex }: UseAdFiltere
       localUri?: string
     ) => {
       useAdBlockStore.getState().setStats(stats, changed && !!localUri);
-      setFilteredUrl(changed && localUri ? localUri : undefined);
+      // 无广告但已落盘的 m3u8 同样交给播放器，实现切集/重播零网络等待
+      setFilteredUrl(localUri || undefined);
     };
 
     const run = async () => {
       try {
         // 1) 先查本地持久化缓存：命中直接复用，不等待网络、也不阻塞播放器挂载
-        const cached = await getFilteredPlaylist(key);
-        if (cancelled) return;
-        if (cached) {
-          logger.info(`[AdBlock] playlist cache hit (changed=${cached.changed})`);
-          if (cached.changed && cached.uri) {
-            applyResult(cached.stats, true, cached.uri);
-          } else {
-            applyResult(cached.stats, false);
+        if (videoCacheEnabled) {
+          const cached = await getFilteredPlaylist(key);
+          if (cancelled) return;
+          if (cached) {
+            logger.info(`[AdBlock] playlist cache hit (changed=${cached.changed})`);
+            applyResult(cached.stats, cached.changed, cached.uri);
+            setPending(false);
+            useAdBlockStore.getState().setPreparing(false);
+            return;
           }
-          setPending(false);
-          useAdBlockStore.getState().setPreparing(false);
-          return;
         }
 
-        // 2) 未命中：拉取并清洗
+        // 2) 未命中：去广告开则拉取清洗，关则仅拉取并落盘本地副本
         setPending(true);
         useAdBlockStore.getState().setPreparing(true);
 
-        // 超时压到 3.5s：首帧不能被去广告拖太久。宁可这次不处理，
-        // 也不能让用户对着黑屏等 8 秒——3.5s 内拿不到播放列表就按原始地址播。
-        const result = await fetchAndFilterPlaylist(url, 3500);
+        if (!enabled) {
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), 3000);
+          let text: string | undefined;
+          try {
+            const response = await fetch(url, { signal: controller.signal });
+            if (response.ok) {
+              const body = await response.text();
+              if (/^#EXTM3U/i.test(body.trimStart())) text = body;
+            }
+          } catch {
+            /* 回退原始地址 */
+          } finally {
+            clearTimeout(timer);
+          }
+          if (cancelled) return;
+          if (!text || !videoCacheEnabled) {
+            applyResult({ ...EMPTY_STATS }, false);
+            return;
+          }
+          const localUri = await saveFilteredPlaylist(key, {
+            sourceUrl: url,
+            stats: { ...EMPTY_STATS },
+            kind: detectPlaylistKind(text),
+            changed: false,
+            text,
+            cachePlain: true,
+            ttlMs: resolvePlaylistTtlMs(text),
+          });
+          if (cancelled) return;
+          applyResult({ ...EMPTY_STATS }, false, localUri ?? undefined);
+          return;
+        }
+
+        // 超时压到 2s：首帧不能被去广告拖太久，宁可本次不改写也要尽快起播
+        const result = await fetchAndFilterPlaylist(url, 2000);
         if (cancelled) return;
 
         if (!result) {
-          // 拉取失败：回退原始地址，不影响播放
           logger.info('[AdBlock] fetch failed, fallback to original url');
           applyResult({ ...EMPTY_STATS }, false);
           return;
         }
 
-        if (!result.stats.changed) {
-          // 没检测到广告：缓存「无广告」结论，播放原始地址
-          await saveFilteredPlaylist(key, {
-            sourceUrl: url,
-            stats: result.stats,
-            kind: result.kind,
-            changed: false,
-          });
-          if (cancelled) return;
-          applyResult(result.stats, false);
-          return;
-        }
-
+        const cachePlain = videoCacheEnabled && !result.stats.changed;
         const localUri = await saveFilteredPlaylist(key, {
           sourceUrl: url,
           stats: result.stats,
           kind: result.kind,
-          changed: true,
-          text: result.text,
+          changed: result.stats.changed,
+          text: result.stats.changed || cachePlain ? result.text : undefined,
+          cachePlain,
+          ttlMs: resolvePlaylistTtlMs(result.text),
         });
         if (cancelled) return;
 
@@ -171,7 +202,7 @@ export function useAdFilteredUrl({ url, source, id, episodeIndex }: UseAdFiltere
           `[AdBlock] applied: removed ${result.stats.removedSegments} segments / ` +
             `${result.stats.removedVariants} variants`
         );
-        applyResult(result.stats, true, localUri);
+        applyResult(result.stats, result.stats.changed, localUri);
       } catch (error) {
         if (!cancelled) {
           logger.info(`[AdBlock] unexpected error: ${String(error)}`);
@@ -190,16 +221,16 @@ export function useAdFilteredUrl({ url, source, id, episodeIndex }: UseAdFiltere
     return () => {
       cancelled = true;
     };
-  }, [url, enabled, hydrated, key, isM3u8, bypassKey]);
+  }, [url, enabled, hydrated, videoCacheEnabled, videoCacheHydrated, key, isM3u8, bypassKey]);
 
-  // 关闭开关时清掉去广告播放列表缓存文件，避免缓存目录膨胀
+  // 两个开关都关闭时清掉播放列表缓存文件，避免缓存目录膨胀
   useEffect(() => {
-    if (hydrated && !enabled) {
+    if (hydrated && videoCacheHydrated && !enabled && !videoCacheEnabled) {
       clearPlaylistCache();
       clearFilteredPlaylistCache();
       setBypassKey(null);
     }
-  }, [enabled, hydrated]);
+  }, [enabled, hydrated, videoCacheEnabled, videoCacheHydrated]);
 
   /**
    * 本地清洗后的播放列表播放失败时调用：
