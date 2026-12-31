@@ -50,6 +50,9 @@ import {
 } from "@/services/karaoke";
 import KaraokePlayer from "./KaraokePlayer";
 
+/** 在线搜索最长等待时间：超时后立即以已渲染的本地匹配结果为准，不让列表一直空白 */
+const ONLINE_SEARCH_TIMEOUT_MS = 6000;
+
 /** 合并预存曲库（catalog.json 热更新）与内置种子，去重并按当前模式排序 */
 export function buildKaraokeDefaultTracks(
   catalog: KaraokeTrack[],
@@ -186,6 +189,8 @@ export default function KaraokeScreen() {
   } | null>(null);
 
   const searchSeqRef = useRef(0);
+  const searchAbortRef = useRef<AbortController | null>(null);
+  const searchingRef = useRef(false);
   const catalogRef = useRef<KaraokeTrack[]>([]);
   const keywordRef = useRef(keyword);
   keywordRef.current = keyword;
@@ -201,7 +206,7 @@ export default function KaraokeScreen() {
   const applyCatalog = useCallback((items: KaraokeTrack[]) => {
     catalogRef.current = items;
     setCatalog(items);
-    if (!keywordRef.current.trim()) {
+    if (!keywordRef.current.trim() && !searchingRef.current) {
       setTracks(buildKaraokeDefaultTracks(items, preferredModeRef.current));
     }
   }, []);
@@ -238,6 +243,8 @@ export default function KaraokeScreen() {
 
     return () => {
       cancelled = true;
+      searchAbortRef.current?.abort();
+      searchingRef.current = false;
       clearInterval(interval);
       appSub.remove();
     };
@@ -263,36 +270,84 @@ export default function KaraokeScreen() {
       if (!q) return;
       const seq = ++searchSeqRef.current;
       const prefer = modeOverride || preferredMode;
-      setSearching(true);
+
+      // 同步标记搜索态，防止曲库热更新回调把默认列表写回覆盖搜索结果
+      keywordRef.current = q;
+      searchingRef.current = true;
+      searchAbortRef.current?.abort();
+      const controller = new AbortController();
+      searchAbortRef.current = controller;
+      let timeoutId: ReturnType<typeof setTimeout> | null = null;
+
+      // 搜索发起即先渲染预存曲库命中，避免在线链路慢 / 失败时列表长时间空白
+      Keyboard.dismiss();
+      const localPool = [
+        ...catalogRef.current,
+        ...buildBuiltinKaraokeTracks(false),
+        ...buildBuiltinKaraokeTracks(true),
+      ];
+      const localHits = searchCatalogTracks(localPool, q, 50);
       setKeyword(q);
-      setResultHint(`正在搜索「${q}」的 KTV ${prefer === "accompaniment" ? "伴奏" : "原唱 MV"}…`);
+      setTracks(localHits);
+      setSearching(true);
+      setResultHint(
+        localHits.length > 0
+          ? `已显示预存曲库 ${localHits.length} 首「${q}」匹配，正在联网补充 KTV ${prefer === "accompaniment" ? "伴奏" : "原唱 MV"}…`
+          : `正在搜索「${q}」的 KTV ${prefer === "accompaniment" ? "伴奏" : "原唱 MV"}…`
+      );
+
+      const timeoutPromise = new Promise<never>((_, reject) => {
+        timeoutId = setTimeout(() => {
+          controller.abort();
+          reject(new Error("在线搜索超时"));
+        }, ONLINE_SEARCH_TIMEOUT_MS);
+      });
+
       try {
-        const res = await searchKaraokeTracks(q, { limit: 50, prefer });
+        const res = await Promise.race([
+          searchKaraokeTracks(q, { limit: 50, prefer, signal: controller.signal }),
+          timeoutPromise,
+        ]);
         if (searchSeqRef.current !== seq) return;
-        if (res.tracks.length > 0) {
-          setTracks(res.tracks);
-          setResultHint(`找到 ${res.tracks.length} 首「${q}」相关曲目 · 来源：${res.sources.join("、") || "KTV 曲库"}`);
-        } else {
-          // 在线搜索无结果 / 网络异常时回退预存曲库本地匹配，保证已存歌曲仍可显示与点唱
-          const localPool = [
-            ...catalogRef.current,
-            ...buildBuiltinKaraokeTracks(false),
-            ...buildBuiltinKaraokeTracks(true),
-          ];
-          const localHits = searchCatalogTracks(localPool, q, 50);
-          if (localHits.length > 0) {
-            setTracks(localHits);
-            setResultHint(`在线搜索暂无结果，已从预存曲库匹配 ${localHits.length} 首「${q}」`);
-          } else {
-            setTracks([]);
-            setResultHint(`未找到「${q}」相关曲目，请换个关键词或点击热门词试试`);
+        if (res.tracks.length > 0 || localHits.length > 0) {
+          // 在线结果与本地命中合并去重，保证多曲源下的搜索结果都能渲染
+          const seen = new Set<string>();
+          const merged: KaraokeTrack[] = [];
+          for (const t of [...res.tracks, ...localHits]) {
+            const key = t.rid
+              ? `rid-${t.rid}-${t.isAccompaniment ? "acc" : "orig"}`
+              : t.id;
+            if (seen.has(key)) continue;
+            seen.add(key);
+            merged.push(t);
           }
+          setTracks(merged.slice(0, 50));
+          if (res.tracks.length > 0) {
+            setResultHint(
+              `找到 ${Math.min(merged.length, 50)} 首「${q}」相关曲目 · 来源：${res.sources.join("、") || "KTV 曲库"}`
+            );
+          } else {
+            setResultHint(`在线搜索暂无结果，已从预存曲库匹配 ${localHits.length} 首「${q}」`);
+          }
+        } else {
+          setTracks([]);
+          setResultHint(`未找到「${q}」相关曲目，请换个关键词或点击热门词试试`);
         }
       } catch (err) {
         if (searchSeqRef.current !== seq) return;
-        setResultHint(`搜索失败：${err instanceof Error ? err.message : "网络异常"}，请稍后重试`);
+        if (localHits.length > 0) {
+          setTracks(localHits);
+          setResultHint(`在线搜索失败，已显示预存曲库 ${localHits.length} 首「${q}」匹配`);
+        } else {
+          setResultHint(`搜索失败：${err instanceof Error ? err.message : "网络异常"}，请稍后重试`);
+        }
       } finally {
-        if (searchSeqRef.current === seq) setSearching(false);
+        if (timeoutId) clearTimeout(timeoutId);
+        if (searchSeqRef.current === seq) {
+          searchingRef.current = false;
+          searchAbortRef.current = null;
+          setSearching(false);
+        }
       }
     },
     [preferredMode]
@@ -365,6 +420,10 @@ export default function KaraokeScreen() {
 
   const resetToBuiltin = (mode: KaraokeMode) => {
     searchSeqRef.current += 1;
+    searchAbortRef.current?.abort();
+    searchAbortRef.current = null;
+    searchingRef.current = false;
+    keywordRef.current = "";
     setKeyword("");
     setSearching(false);
     setTracks(buildKaraokeDefaultTracks(catalogRef.current, mode));
@@ -482,8 +541,11 @@ export default function KaraokeScreen() {
         <View style={styles.searchInputWrap}>
           <SearchInput
             value={keyword}
-            onChangeText={setKeyword}
-            onSubmit={() => void runSearch(keyword)}
+            onChangeText={(text) => {
+              keywordRef.current = text;
+              setKeyword(text);
+            }}
+            onSubmit={() => void runSearch(keywordRef.current)}
             onClear={() => resetToBuiltin(preferredMode)}
             inputRef={searchInputRef}
             testID="karaoke-search-input"
@@ -495,7 +557,7 @@ export default function KaraokeScreen() {
         <Pressable
           testID="karaoke-search-button"
           focusable
-          onPress={() => void runSearch(keyword)}
+          onPress={() => void runSearch(keywordRef.current)}
           style={({ focused }) => [styles.searchButton, focused && styles.searchButtonFocused]}
         >
           <Text style={styles.searchButtonText}>{searching ? "搜索中…" : "搜索"}</Text>
@@ -557,7 +619,7 @@ export default function KaraokeScreen() {
       {/* 歌曲列表 */}
       <FlatList
         data={tracks}
-        keyExtractor={(item) => item.id}
+        keyExtractor={(item, index) => `${item.id || "karaoke-track"}-${index}`}
         style={styles.list}
         contentContainerStyle={[styles.listContent, { paddingHorizontal: spacing }]}
         keyboardShouldPersistTaps="handled"

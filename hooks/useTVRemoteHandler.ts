@@ -5,8 +5,8 @@ import usePlayerStore from "@/stores/playerStore";
 
 const SEEK_STEP = 20 * 1000; // 快进/快退的时间步长（毫秒）
 
-// 定时器延迟时间（毫秒）
-const CONTROLS_TIMEOUT = 5000;
+// 定时器延迟时间（毫秒）：控制栏显示 / 播放开始后 6 秒自动隐藏，保持画面整洁
+const CONTROLS_TIMEOUT = 6000;
 
 /**
  * 管理播放器控件的显示/隐藏、遥控器事件和自动隐藏定时器。

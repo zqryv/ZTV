@@ -18,6 +18,7 @@ import {
 } from "react-native";
 import { Video, ResizeMode, Audio, AVPlaybackStatus } from "expo-av";
 import { useKeepAwake } from "expo-keep-awake";
+import { useSafeTVEventHandler } from "@/hooks/useSafeTVEventHandler";
 import {
   KaraokeMode,
   KaraokePlayable,
@@ -34,6 +35,8 @@ import {
 const VIDEO_LOAD_TIMEOUT_MS = 16000;
 const AUDIO_LOAD_TIMEOUT_MS = 15000;
 const MAX_AUTO_REFRESH = 2;
+/** 起播后 6 秒自动隐藏底部播放栏；任意遥控按键 / 触摸 / 键盘操作立即唤回 */
+const CONTROL_BAR_AUTO_HIDE_MS = 6000;
 
 export interface KaraokePlayerProps {
   track: KaraokeTrack;
@@ -54,6 +57,7 @@ interface KaraokeControlButtonProps {
   disabled?: boolean;
   testID?: string;
   focusRef?: React.Ref<View>;
+  onInteract?: () => void;
 }
 
 function KaraokeControlButton({
@@ -64,6 +68,7 @@ function KaraokeControlButton({
   disabled = false,
   testID,
   focusRef,
+  onInteract,
 }: KaraokeControlButtonProps) {
   return (
     <Pressable
@@ -71,7 +76,10 @@ function KaraokeControlButton({
       testID={testID}
       focusable={!disabled}
       disabled={disabled}
-      onPress={onPress}
+      onPress={() => {
+        onInteract?.();
+        onPress();
+      }}
       style={({ focused }) => [
         styles.ctrlButton,
         selected && styles.ctrlButtonSelected,
@@ -119,6 +127,7 @@ export default function KaraokePlayer({
   const [errorText, setErrorText] = useState<string | null>(null);
   const [lyrics, setLyrics] = useState<LrcLine[]>([]);
   const [lyricLoading, setLyricLoading] = useState(false);
+  const [controlsVisible, setControlsVisible] = useState(true);
 
   const videoRef = useRef<Video>(null);
   const soundRef = useRef<Audio.Sound | null>(null);
@@ -132,9 +141,16 @@ export default function KaraokePlayer({
   onModeChangeRef.current = onModeChange;
   const playPauseRef = useRef<View>(null);
   const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const barTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isPlayingRef = useRef(isPlaying);
+  const loadingRef = useRef(loading);
+  const errorRef = useRef(errorText);
 
   activeTrackRef.current = activeTrack;
   effectiveModeRef.current = effectiveMode;
+  isPlayingRef.current = isPlaying;
+  loadingRef.current = loading;
+  errorRef.current = errorText;
 
   const showNotice = useCallback((text: string | null, ms = 5000) => {
     if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
@@ -143,6 +159,62 @@ export default function KaraokePlayer({
       noticeTimerRef.current = setTimeout(() => setNotice(null), ms);
     }
   }, []);
+
+  const clearBarTimer = useCallback(() => {
+    if (barTimerRef.current) {
+      clearTimeout(barTimerRef.current);
+      barTimerRef.current = null;
+    }
+  }, []);
+
+  /** 起播 / 交互后重新开始 6 秒倒计时；仅在真正播放中才隐藏，暂停或出错时保持可见 */
+  const scheduleBarHide = useCallback(() => {
+    clearBarTimer();
+    barTimerRef.current = setTimeout(() => {
+      barTimerRef.current = null;
+      if (isPlayingRef.current && !loadingRef.current && !errorRef.current) {
+        setControlsVisible(false);
+      }
+    }, CONTROL_BAR_AUTO_HIDE_MS);
+  }, [clearBarTimer]);
+
+  const revealControls = useCallback(() => {
+    setControlsVisible(true);
+    if (isPlayingRef.current && !loadingRef.current && !errorRef.current) {
+      scheduleBarHide();
+    }
+    if (Platform.isTV) {
+      setTimeout(() => {
+        try {
+          playPauseRef.current?.focus?.();
+        } catch { /* ignore */ }
+      }, 30);
+    }
+  }, [scheduleBarHide]);
+
+  // 起播状态变化时启动 / 取消自动隐藏；进度回调不参与依赖，避免倒计时被不断重置
+  useEffect(() => {
+    if (isPlaying && !loading && !errorText) {
+      setControlsVisible(true);
+      scheduleBarHide();
+    } else {
+      clearBarTimer();
+      setControlsVisible(true);
+    }
+  }, [isPlaying, loading, errorText, scheduleBarHide, clearBarTimer]);
+
+  // 遥控器任意按键立即唤回播放栏，但不消费事件，不影响返回/快进等既有交互
+  useSafeTVEventHandler(useCallback(() => {
+    revealControls();
+  }, [revealControls]));
+
+  // Web 端方向键 / 回车 / 空格不进入 TV 广播，额外监听键盘唤回
+  useEffect(() => {
+    if (Platform.OS !== "web") return;
+    const onKeyDown = () => revealControls();
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [revealControls]);
 
   const disposeSound = useCallback(async () => {
     const sound = soundRef.current;
@@ -293,6 +365,8 @@ export default function KaraokePlayer({
       setEffectiveMode(targetMode);
       setDurationMs((targetTrack.durationSec || 0) * 1000);
       refreshCountRef.current = 0;
+      clearBarTimer();
+      setControlsVisible(true);
       void disposeSound();
       void videoRef.current?.unloadAsync().catch(() => undefined);
       loadLyricsForTrack(targetTrack, token);
@@ -330,7 +404,7 @@ export default function KaraokePlayer({
       }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [advanceAudioLine, disposeSound, loadAudioUrls, loadLyricsForTrack, showNotice]
+    [advanceAudioLine, clearBarTimer, disposeSound, loadAudioUrls, loadLyricsForTrack, showNotice]
   );
 
   // 歌曲列表切换（上一首 / 下一首 / 外部换歌）时按当前模式重新起播
@@ -353,10 +427,11 @@ export default function KaraokePlayer({
       tokenRef.current += 1;
       sub.remove();
       if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
+      clearBarTimer();
       void disposeSound();
       void videoNode?.unloadAsync().catch(() => undefined);
     };
-  }, [disposeSound]);
+  }, [clearBarTimer, disposeSound]);
 
   // MV 起播超时看门狗：超时切下一条直链或自动重取
   useEffect(() => {
@@ -476,7 +551,7 @@ export default function KaraokePlayer({
   const isVideo = playable?.kind === "video";
 
   return (
-    <View style={styles.root} testID="karaoke-player">
+    <View style={styles.root} testID="karaoke-player" onTouchStart={revealControls}>
       {isVideo && playable ? (
         <Video
           key={`video-${videoIndex}-${playable.urls[videoIndex]}`}
@@ -569,69 +644,76 @@ export default function KaraokePlayer({
         </View>
       ) : null}
 
-      <View style={styles.bottomBar}>
-        <View style={styles.progressRow}>
-          <Text style={styles.timeText}>{formatKaraokeDuration(positionMs / 1000)}</Text>
-          <View style={styles.progressTrack}>
-            <View style={[styles.progressFill, { flex: Math.max(progress, 0.001) }]} />
-            <View style={{ flex: Math.max(1 - progress, 0.001) }} />
+      {controlsVisible ? (
+        <View style={styles.bottomBar} testID="karaoke-control-bar">
+          <View style={styles.progressRow}>
+            <Text style={styles.timeText}>{formatKaraokeDuration(positionMs / 1000)}</Text>
+            <View style={styles.progressTrack}>
+              <View style={[styles.progressFill, { flex: Math.max(progress, 0.001) }]} />
+              <View style={{ flex: Math.max(1 - progress, 0.001) }} />
+            </View>
+            <Text style={styles.timeText}>{formatKaraokeDuration(durationMs / 1000)}</Text>
           </View>
-          <Text style={styles.timeText}>{formatKaraokeDuration(durationMs / 1000)}</Text>
-        </View>
 
-        <View style={styles.songBarRow}>
-          <View style={styles.nowPlayingTextWrap}>
-            <Text style={styles.nowPlayingTitle} numberOfLines={1}>
-              {activeTrack.title} · {activeTrack.artist}
-            </Text>
-            <Text style={styles.nowPlayingSub} numberOfLines={1}>
-              {effectiveMode === "mv" ? "原唱 MV" : "伴奏 K 歌"} · 来源：{activeTrack.sourceLabel}
-            </Text>
-          </View>
-          <View style={styles.controlsRow}>
-            <KaraokeControlButton
-              text="返回点歌"
-              onPress={onClose}
-              testID="karaoke-close-player"
-            />
-            <KaraokeControlButton
-              text="上一首"
-              onPress={() => stepTrack(-1)}
-              disabled={queue.length <= 1}
-            />
-            <KaraokeControlButton
-              text={loading ? "加载中" : isPlaying ? "暂停" : "播放"}
-              onPress={() => void togglePlay()}
-              accent={isPlaying}
-              testID="karaoke-toggle-play"
-              focusRef={Platform.isTV ? playPauseRef : undefined}
-            />
-            <KaraokeControlButton
-              text="下一首"
-              onPress={() => stepTrack(1)}
-              disabled={queue.length <= 1}
-              testID="karaoke-next-track"
-            />
-            <KaraokeControlButton text="重唱" onPress={() => void restart()} />
-            <KaraokeControlButton text="快退10s" onPress={() => void seekBy(-10000)} />
-            <KaraokeControlButton text="快进10s" onPress={() => void seekBy(10000)} />
-            <KaraokeControlButton
-              text={effectiveMode === "mv" ? "切伴奏" : "原唱MV"}
-              onPress={() => void handleSwitchMode(effectiveMode === "mv" ? "accompaniment" : "mv")}
-              selected
-              disabled={loading}
-              testID="karaoke-switch-mode"
-            />
+          <View style={styles.songBarRow}>
+            <View style={styles.nowPlayingTextWrap}>
+              <Text style={styles.nowPlayingTitle} numberOfLines={1}>
+                {activeTrack.title} · {activeTrack.artist}
+              </Text>
+              <Text style={styles.nowPlayingSub} numberOfLines={1}>
+                {effectiveMode === "mv" ? "原唱 MV" : "伴奏 K 歌"} · 来源：{activeTrack.sourceLabel}
+              </Text>
+            </View>
+            <View style={styles.controlsRow}>
+              <KaraokeControlButton
+                text="返回点歌"
+                onPress={onClose}
+                onInteract={revealControls}
+                testID="karaoke-close-player"
+              />
+              <KaraokeControlButton
+                text="上一首"
+                onPress={() => stepTrack(-1)}
+                onInteract={revealControls}
+                disabled={queue.length <= 1}
+              />
+              <KaraokeControlButton
+                text={loading ? "加载中" : isPlaying ? "暂停" : "播放"}
+                onPress={() => void togglePlay()}
+                onInteract={revealControls}
+                accent={isPlaying}
+                testID="karaoke-toggle-play"
+                focusRef={Platform.isTV ? playPauseRef : undefined}
+              />
+              <KaraokeControlButton
+                text="下一首"
+                onPress={() => stepTrack(1)}
+                onInteract={revealControls}
+                disabled={queue.length <= 1}
+                testID="karaoke-next-track"
+              />
+              <KaraokeControlButton text="重唱" onPress={() => void restart()} onInteract={revealControls} />
+              <KaraokeControlButton text="快退10s" onPress={() => void seekBy(-10000)} onInteract={revealControls} />
+              <KaraokeControlButton text="快进10s" onPress={() => void seekBy(10000)} onInteract={revealControls} />
+              <KaraokeControlButton
+                text={effectiveMode === "mv" ? "切伴奏" : "原唱MV"}
+                onPress={() => void handleSwitchMode(effectiveMode === "mv" ? "accompaniment" : "mv")}
+                onInteract={revealControls}
+                selected
+                disabled={loading}
+                testID="karaoke-switch-mode"
+              />
+            </View>
           </View>
         </View>
-      </View>
+      ) : null}
 
       {errorText ? (
         <View style={styles.errorBox}>
           <Text style={styles.errorText} numberOfLines={3}>{errorText}</Text>
           <View style={styles.errorActions}>
-            <KaraokeControlButton text="重试本曲" accent onPress={() => void startPlayback(activeTrack, effectiveMode)} />
-            <KaraokeControlButton text="返回点歌" onPress={onClose} />
+            <KaraokeControlButton text="重试本曲" accent onPress={() => void startPlayback(activeTrack, effectiveMode)} onInteract={revealControls} />
+            <KaraokeControlButton text="返回点歌" onPress={onClose} onInteract={revealControls} />
           </View>
         </View>
       ) : null}
