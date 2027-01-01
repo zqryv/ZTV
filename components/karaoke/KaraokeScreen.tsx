@@ -10,6 +10,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   AppState,
   FlatList,
+  Image,
   Keyboard,
   Modal,
   Pressable,
@@ -84,10 +85,35 @@ interface SongRowProps {
   item: KaraokeTrack;
   preferredMode: KaraokeMode;
   selected?: boolean;
+  isTV?: boolean;
   onPlay: (track: KaraokeTrack, mode: KaraokeMode) => void;
+  onFocusItem?: (track: KaraokeTrack) => void;
 }
 
-function SongRow({ item, preferredMode, selected, onPlay }: SongRowProps) {
+/** 生成歌曲完整详情，用于无障碍朗读与电视端聚焦详情条，避免用户盲选 */
+export function describeKaraokeTrack(item: KaraokeTrack): string {
+  return [
+    `歌名：${item.title}`,
+    `歌手：${item.artist}`,
+    item.album ? `专辑：${item.album}` : "",
+    `时长：${formatKaraokeDuration(item.durationSec)}`,
+    `来源：${item.sourceLabel}`,
+    item.isAccompaniment ? "伴奏" : "原唱",
+    item.hasMv ? "支持原唱MV" : "无原唱MV",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+function SongRow({
+  item,
+  preferredMode,
+  selected,
+  isTV,
+  onPlay,
+  onFocusItem,
+}: SongRowProps) {
+  const hasCover = typeof item.cover === "string" && /^https?:\/\//i.test(item.cover);
   return (
     <View style={styles.songRow}>
       <Pressable
@@ -95,27 +121,57 @@ function SongRow({ item, preferredMode, selected, onPlay }: SongRowProps) {
         focusable
         accessibilityRole="button"
         accessibilityLabel={`点唱 ${item.title} - ${item.artist}`}
-        onPress={() => onPlay(item, preferredMode)}
+        accessibilityHint={describeKaraokeTrack(item)}
+        onFocus={() => onFocusItem?.(item)}
+        onPress={() => {
+          onFocusItem?.(item);
+          onPlay(item, preferredMode);
+        }}
         style={({ focused }) => [
           styles.songMain,
+          isTV && styles.songMainTv,
           (focused || selected) && styles.songMainFocused,
         ]}
       >
         {({ focused }) => (
           <>
             <View style={[styles.songIcon, (focused || selected) && styles.songIconFocused]}>
-              <Mic2 size={16} color={focused || selected ? Colors.brand.onAccent : Colors.brand.accent} />
+              {hasCover ? (
+                <Image
+                  source={{ uri: item.cover }}
+                  style={styles.songCoverImage}
+                  resizeMode="cover"
+                  accessibilityLabel={`${item.title} 封面`}
+                />
+              ) : (
+                <Mic2 size={18} color={focused || selected ? Colors.brand.onAccent : Colors.brand.accent} />
+              )}
             </View>
             <View style={styles.songInfo}>
-              <View style={styles.songTitleLine}>
-                <Text
-                  style={[styles.songTitle, (focused || selected) && styles.songTitleFocused]}
-                  numberOfLines={1}
-                >
-                  {item.title}
-                </Text>
+              <Text
+                testID={`karaoke-song-title-${item.id}`}
+                style={[
+                  styles.songTitle,
+                  isTV && styles.songTitleTv,
+                  (focused || selected) && styles.songTitleFocused,
+                ]}
+                numberOfLines={2}
+              >
+                {item.title}
+              </Text>
+              <Text style={[styles.songMetaPrimary, isTV && styles.songMetaTv]} numberOfLines={1}>
+                歌手：{item.artist} · 时长：{formatKaraokeDuration(item.durationSec)}
+              </Text>
+              <Text style={[styles.songMetaSecondary, isTV && styles.songMetaTv]} numberOfLines={1}>
+                来源：{item.sourceLabel}
+                {item.album ? ` · 专辑：${item.album}` : ""}
+              </Text>
+              <View style={styles.songBadgeLine}>
                 {item.isAccompaniment ? <Text style={styles.badgeAcc}>伴奏</Text> : null}
                 {item.hasMv && !item.isAccompaniment ? <Text style={styles.badgeMv}>MV</Text> : null}
+                <Text style={styles.songCapabilityText} numberOfLines={1}>
+                  {item.hasMv ? "支持原唱MV" : "无原唱MV"} · 按 OK 点唱
+                </Text>
                 {focused ? (
                   <View style={styles.rowFocusBadge}>
                     <Text style={styles.rowFocusBadgeText}>▶ 已选中</Text>
@@ -126,19 +182,16 @@ function SongRow({ item, preferredMode, selected, onPlay }: SongRowProps) {
                   </View>
                 ) : null}
               </View>
-              <Text style={styles.songMeta} numberOfLines={1}>
-                {item.artist} · {formatKaraokeDuration(item.durationSec)} · {item.sourceLabel}
-              </Text>
             </View>
           </>
         )}
       </Pressable>
-      <View style={styles.rowActions}>
+      <View style={[styles.rowActions, isTV && styles.rowActionsTv]}>
         <Pressable
           testID={`karaoke-play-acc-${item.id}`}
           focusable
           onPress={() => onPlay(item, "accompaniment")}
-          style={({ focused }) => [styles.miniBtn, focused && styles.miniBtnFocused]}
+          style={({ focused }) => [styles.miniBtn, isTV && styles.miniBtnTv, focused && styles.miniBtnFocused]}
         >
           {({ focused }) => (
             <Text style={[styles.miniBtnText, focused && styles.miniBtnTextFocused]}>伴奏</Text>
@@ -148,7 +201,12 @@ function SongRow({ item, preferredMode, selected, onPlay }: SongRowProps) {
           testID={`karaoke-play-mv-${item.id}`}
           focusable
           onPress={() => onPlay(item, "mv")}
-          style={({ focused }) => [styles.miniBtn, styles.miniBtnAccent, focused && styles.miniBtnFocused]}
+          style={({ focused }) => [
+            styles.miniBtn,
+            styles.miniBtnAccent,
+            isTV && styles.miniBtnTv,
+            focused && styles.miniBtnFocused,
+          ]}
         >
           {({ focused }) => (
             <Text style={[styles.miniBtnText, styles.miniBtnAccentText, focused && styles.miniBtnTextFocused]}>
@@ -173,6 +231,7 @@ export default function KaraokeScreen() {
   );
   const [catalog, setCatalog] = useState<KaraokeTrack[]>([]);
   const [selectedTrackId, setSelectedTrackId] = useState<string | null>(null);
+  const [focusedTrack, setFocusedTrack] = useState<KaraokeTrack | null>(null);
   const [searching, setSearching] = useState(false);
   const [resultHint, setResultHint] = useState("预存精选 KTV 曲目 · 可直接点唱或输入歌名/歌手搜索");
   const [health, setHealth] = useState<KaraokeSourceStatus>(() => getKaraokeSourceStatus());
@@ -430,6 +489,11 @@ export default function KaraokeScreen() {
     setResultHint(`已返回预存精选曲库（${mode === "accompaniment" ? "伴奏K歌" : "原唱MV"}）`);
   };
 
+  /** 当前聚焦曲目详情；遥控器尚未聚焦任何行时展示列表首条，保证详情始终可见 */
+  const focusedDetailTrack = focusedTrack && tracks.some((t) => t.id === focusedTrack.id)
+    ? focusedTrack
+    : tracks[0] ?? null;
+
   const modeTabsNode = (
     <View style={styles.modeTabs}>
       {(["accompaniment", "mv"] as KaraokeMode[]).map((m) => {
@@ -612,9 +676,30 @@ export default function KaraokeScreen() {
         ))}
       </ScrollView>
 
-      <Text style={[styles.resultHint, { paddingHorizontal: spacing }]} numberOfLines={1}>
-        {resultHint}（预存曲库 {catalog.length || tracks.length} 首 · 当前列表 {tracks.length} 首）
-      </Text>
+      <View style={[styles.resultSummary, { paddingHorizontal: spacing }]} testID="karaoke-result-summary">
+        <Text style={styles.resultHint} numberOfLines={2}>
+          {resultHint}
+        </Text>
+        <Text style={styles.resultStats} numberOfLines={1}>
+          {keyword ? `搜索词：「${keyword}」 · ` : ""}预存曲库 {catalog.length || tracks.length} 首 · 当前列表{" "}
+          {tracks.length} 首
+        </Text>
+      </View>
+
+      {/* 当前聚焦曲目完整详情：电视遥控器移动时同步展示，避免只看截断标题盲选 */}
+      {focusedDetailTrack ? (
+        <View
+          style={[styles.focusDetailBar, { paddingHorizontal: spacing }]}
+          testID="karaoke-focused-detail"
+        >
+          <Text style={styles.focusDetailLabel} numberOfLines={1}>
+            当前曲目详情
+          </Text>
+          <Text style={styles.focusDetailText} numberOfLines={2}>
+            {describeKaraokeTrack(focusedDetailTrack)}
+          </Text>
+        </View>
+      ) : null}
 
       {/* 歌曲列表 */}
       <FlatList
@@ -628,7 +713,9 @@ export default function KaraokeScreen() {
             item={item}
             preferredMode={preferredMode}
             selected={selectedTrackId === item.id}
+            isTV={isTV}
             onPlay={openPlayer}
+            onFocusItem={setFocusedTrack}
           />
         )}
         ListEmptyComponent={
@@ -992,11 +1079,39 @@ const styles = StyleSheet.create({
     color: Colors.brand.onAccent,
     fontWeight: "800",
   },
+  resultSummary: {
+    marginTop: 2,
+    marginBottom: 6,
+  },
   resultHint: {
+    color: Colors.text.secondary,
+    fontSize: 13,
+    lineHeight: 19,
+  },
+  resultStats: {
     color: Colors.text.tertiary,
     fontSize: 12,
     marginTop: 2,
+  },
+  focusDetailBar: {
+    backgroundColor: "rgba(0,230,168,0.08)",
+    borderWidth: 1,
+    borderColor: "rgba(0,230,168,0.28)",
+    borderRadius: 10,
+    paddingVertical: 7,
     marginBottom: 8,
+  },
+  focusDetailLabel: {
+    color: Colors.brand.accent,
+    fontSize: 11,
+    fontWeight: "800",
+    letterSpacing: 0.5,
+    marginBottom: 2,
+  },
+  focusDetailText: {
+    color: Colors.text.primary,
+    fontSize: 13,
+    lineHeight: 19,
   },
 
   // 歌曲列表
@@ -1005,7 +1120,7 @@ const styles = StyleSheet.create({
   },
   listContent: {
     paddingBottom: 24,
-    gap: 6,
+    gap: 8,
   },
   songRow: {
     flexDirection: "row",
@@ -1024,7 +1139,12 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     paddingHorizontal: 12,
     paddingVertical: 10,
-    minHeight: 58,
+    minHeight: 96,
+  },
+  songMainTv: {
+    minHeight: 112,
+    paddingHorizontal: 16,
+    paddingVertical: 12,
   },
   songMainFocused: {
     ...FOCUS_RING,
@@ -1032,13 +1152,18 @@ const styles = StyleSheet.create({
     transform: [{ scale: 1.01 }],
   },
   songIcon: {
-    width: 34,
-    height: 34,
+    width: 46,
+    height: 46,
     borderRadius: 10,
     alignItems: "center",
     justifyContent: "center",
     backgroundColor: "rgba(0,230,168,0.12)",
+    overflow: "hidden",
     flexShrink: 0,
+  },
+  songCoverImage: {
+    width: "100%",
+    height: "100%",
   },
   songIconFocused: {
     backgroundColor: "rgba(0,230,168,0.28)",
@@ -1047,19 +1172,25 @@ const styles = StyleSheet.create({
     flex: 1,
     minWidth: 0,
   },
-  songTitleLine: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 6,
-  },
   songTitle: {
     color: Colors.text.primary,
-    fontSize: 16,
-    fontWeight: "700",
-    flexShrink: 1,
+    fontSize: 17,
+    fontWeight: "800",
+    lineHeight: 23,
+  },
+  songTitleTv: {
+    fontSize: 19,
+    lineHeight: 26,
   },
   songTitleFocused: {
     color: "#EFFFFA",
+  },
+  songBadgeLine: {
+    flexDirection: "row",
+    alignItems: "center",
+    flexWrap: "wrap",
+    gap: 6,
+    marginTop: 5,
   },
   rowFocusBadge: {
     paddingHorizontal: 7,
@@ -1075,37 +1206,57 @@ const styles = StyleSheet.create({
     color: "#04140F",
   },
   badgeAcc: {
-    fontSize: 10,
+    fontSize: 11,
     fontWeight: "700",
     color: Colors.brand.accent,
     backgroundColor: "rgba(0,230,168,0.14)",
     paddingHorizontal: 6,
-    paddingVertical: 1,
+    paddingVertical: 2,
     borderRadius: 5,
     overflow: "hidden",
   },
   badgeMv: {
-    fontSize: 10,
+    fontSize: 11,
     fontWeight: "700",
     color: "#7CC4FF",
     backgroundColor: "rgba(124,196,255,0.14)",
     paddingHorizontal: 6,
-    paddingVertical: 1,
+    paddingVertical: 2,
     borderRadius: 5,
     overflow: "hidden",
   },
-  songMeta: {
+  songCapabilityText: {
     color: Colors.text.tertiary,
-    fontSize: 12,
+    fontSize: 11,
+    flexShrink: 1,
+  },
+  songMetaPrimary: {
+    color: Colors.text.secondary,
+    fontSize: 13,
+    lineHeight: 19,
     marginTop: 3,
+  },
+  songMetaSecondary: {
+    color: Colors.text.secondary,
+    fontSize: 12,
+    lineHeight: 18,
+    marginTop: 1,
+  },
+  songMetaTv: {
+    fontSize: 14,
+    lineHeight: 20,
   },
   rowActions: {
     flexDirection: "row",
     gap: 6,
+    alignItems: "center",
+  },
+  rowActionsTv: {
+    alignItems: "flex-start",
   },
   miniBtn: {
-    minWidth: 52,
-    minHeight: 42,
+    minWidth: 56,
+    minHeight: 44,
     paddingHorizontal: 10,
     borderRadius: 12,
     backgroundColor: Colors.surface.overlay,
@@ -1113,6 +1264,10 @@ const styles = StyleSheet.create({
     borderColor: Colors.surface.border,
     alignItems: "center",
     justifyContent: "center",
+  },
+  miniBtnTv: {
+    minWidth: 64,
+    minHeight: 48,
   },
   miniBtnAccent: {
     borderColor: "rgba(0,230,168,0.45)",
