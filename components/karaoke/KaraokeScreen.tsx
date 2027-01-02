@@ -86,8 +86,25 @@ interface SongRowProps {
   preferredMode: KaraokeMode;
   selected?: boolean;
   isTV?: boolean;
+  /** 列表序号：卡片左上角展示，便于快速定位与口述点歌 */
+  index?: number;
+  /** 海报网格（多列）或横向卡片（单列） */
+  layout?: "poster" | "row";
+  cardWidth?: number;
   onPlay: (track: KaraokeTrack, mode: KaraokeMode) => void;
   onFocusItem?: (track: KaraokeTrack) => void;
+}
+
+/** 无封面曲目的占位海报底色：按 id 稳定散列，保证同一首歌每次颜色一致 */
+const POSTER_TINTS = ["#12352B", "#1B2A4A", "#3A1F3D", "#3B2A16", "#16303A", "#2B1B3A"];
+
+export function posterTintOf(id: string): string {
+  let hash = 0;
+  const key = String(id || "karaoke");
+  for (let i = 0; i < key.length; i += 1) {
+    hash = (hash * 31 + key.charCodeAt(i)) >>> 0;
+  }
+  return POSTER_TINTS[hash % POSTER_TINTS.length];
 }
 
 /** 生成歌曲完整详情，用于无障碍朗读与电视端聚焦详情条，避免用户盲选 */
@@ -105,17 +122,145 @@ export function describeKaraokeTrack(item: KaraokeTrack): string {
     .join(" · ");
 }
 
+function TrackPoster({
+  item,
+  compact,
+  focused,
+}: {
+  item: KaraokeTrack;
+  compact?: boolean;
+  focused?: boolean;
+}) {
+  const hasCover = typeof item.cover === "string" && /^https?:\/\//i.test(item.cover);
+  const initial = String(item.title || "K").trim().charAt(0).toUpperCase() || "K";
+  return (
+    <View
+      style={[
+        styles.poster,
+        compact && styles.posterCompact,
+        { backgroundColor: posterTintOf(item.id) },
+        focused && styles.posterFocused,
+      ]}
+    >
+      {hasCover ? (
+        <Image
+          source={{ uri: item.cover }}
+          style={styles.posterImage}
+          resizeMode="cover"
+          accessibilityLabel={`${item.title} 封面`}
+        />
+      ) : (
+        <View style={styles.posterFallback}>
+          <Mic2 size={compact ? 16 : 24} color={Colors.brand.accent} />
+          <Text
+            style={[styles.posterInitial, compact && styles.posterInitialCompact]}
+            numberOfLines={1}
+          >
+            {initial}
+          </Text>
+        </View>
+      )}
+    </View>
+  );
+}
+
 function SongRow({
   item,
   preferredMode,
   selected,
   isTV,
+  index,
+  layout = "row",
+  cardWidth,
   onPlay,
   onFocusItem,
 }: SongRowProps) {
-  const hasCover = typeof item.cover === "string" && /^https?:\/\//i.test(item.cover);
+  const isPoster = layout === "poster";
+  const infoNode = (focused: boolean) => (
+    <View style={[styles.songInfo, isPoster && styles.songInfoPoster]}>
+      <Text
+        testID={`karaoke-song-title-${item.id}`}
+        style={[
+          styles.songTitle,
+          isTV && styles.songTitleTv,
+          (focused || selected) && styles.songTitleFocused,
+        ]}
+        numberOfLines={2}
+      >
+        {item.title}
+      </Text>
+      <Text style={[styles.songMetaPrimary, isTV && styles.songMetaTv]} numberOfLines={1}>
+        歌手：{item.artist} · 时长：{formatKaraokeDuration(item.durationSec)}
+      </Text>
+      <Text style={[styles.songMetaSecondary, isTV && styles.songMetaTv]} numberOfLines={1}>
+        来源：{item.sourceLabel}
+        {item.album ? ` · 专辑：${item.album}` : ""}
+      </Text>
+      <View style={styles.songBadgeLine}>
+        {item.isAccompaniment ? <Text style={styles.badgeAcc}>伴奏</Text> : null}
+        {item.hasMv && !item.isAccompaniment ? <Text style={styles.badgeMv}>MV</Text> : null}
+        <Text style={styles.songCapabilityText} numberOfLines={1}>
+          {item.hasMv ? "支持原唱MV" : "无原唱MV"} · 按 OK 点唱
+        </Text>
+        {focused ? (
+          <View style={styles.rowFocusBadge}>
+            <Text style={styles.rowFocusBadgeText}>▶ 已选中</Text>
+          </View>
+        ) : selected ? (
+          <View style={styles.rowFocusBadge}>
+            <Text style={styles.rowFocusBadgeText}>正在点唱</Text>
+          </View>
+        ) : null}
+      </View>
+    </View>
+  );
+
+  const actionsNode = (
+    <View style={[styles.rowActions, isPoster && styles.rowActionsPoster]}>
+      <Pressable
+        testID={`karaoke-play-acc-${item.id}`}
+        focusable
+        onPress={() => onPlay(item, "accompaniment")}
+        style={({ focused }) => [
+          styles.miniBtn,
+          isTV && styles.miniBtnTv,
+          isPoster && styles.miniBtnPoster,
+          focused && styles.miniBtnFocused,
+        ]}
+      >
+        {({ focused }) => (
+          <Text style={[styles.miniBtnText, focused && styles.miniBtnTextFocused]}>伴奏</Text>
+        )}
+      </Pressable>
+      <Pressable
+        testID={`karaoke-play-mv-${item.id}`}
+        focusable
+        onPress={() => onPlay(item, "mv")}
+        style={({ focused }) => [
+          styles.miniBtn,
+          styles.miniBtnAccent,
+          isTV && styles.miniBtnTv,
+          isPoster && styles.miniBtnPoster,
+          focused && styles.miniBtnFocused,
+        ]}
+      >
+        {({ focused }) => (
+          <Text style={[styles.miniBtnText, styles.miniBtnAccentText, focused && styles.miniBtnTextFocused]}>
+            MV
+          </Text>
+        )}
+      </Pressable>
+    </View>
+  );
+
   return (
-    <View style={styles.songRow}>
+    <View
+      style={[
+        styles.songRow,
+        isPoster && styles.songRowPoster,
+        cardWidth ? { width: cardWidth } : null,
+      ]}
+    >
       <Pressable
         testID={`karaoke-song-row-${item.id}`}
         focusable
@@ -129,101 +274,57 @@ function SongRow({
         }}
         style={({ focused }) => [
           styles.songMain,
+          isPoster && styles.songMainPoster,
           isTV && styles.songMainTv,
           (focused || selected) && styles.songMainFocused,
         ]}
       >
         {({ focused }) => (
           <>
-            <View style={[styles.songIcon, (focused || selected) && styles.songIconFocused]}>
-              {hasCover ? (
-                <Image
-                  source={{ uri: item.cover }}
-                  style={styles.songCoverImage}
-                  resizeMode="cover"
-                  accessibilityLabel={`${item.title} 封面`}
-                />
-              ) : (
-                <Mic2 size={18} color={focused || selected ? Colors.brand.onAccent : Colors.brand.accent} />
-              )}
-            </View>
-            <View style={styles.songInfo}>
-              <Text
-                testID={`karaoke-song-title-${item.id}`}
-                style={[
-                  styles.songTitle,
-                  isTV && styles.songTitleTv,
-                  (focused || selected) && styles.songTitleFocused,
-                ]}
-                numberOfLines={2}
-              >
-                {item.title}
-              </Text>
-              <Text style={[styles.songMetaPrimary, isTV && styles.songMetaTv]} numberOfLines={1}>
-                歌手：{item.artist} · 时长：{formatKaraokeDuration(item.durationSec)}
-              </Text>
-              <Text style={[styles.songMetaSecondary, isTV && styles.songMetaTv]} numberOfLines={1}>
-                来源：{item.sourceLabel}
-                {item.album ? ` · 专辑：${item.album}` : ""}
-              </Text>
-              <View style={styles.songBadgeLine}>
-                {item.isAccompaniment ? <Text style={styles.badgeAcc}>伴奏</Text> : null}
-                {item.hasMv && !item.isAccompaniment ? <Text style={styles.badgeMv}>MV</Text> : null}
-                <Text style={styles.songCapabilityText} numberOfLines={1}>
-                  {item.hasMv ? "支持原唱MV" : "无原唱MV"} · 按 OK 点唱
+            <View style={[styles.posterWrap, isPoster && styles.posterWrapPoster]}>
+              <TrackPoster item={item} compact={!isPoster} focused={focused || selected} />
+              {typeof index === "number" ? (
+                <View style={styles.posterIndexBadge}>
+                  <Text style={styles.posterIndexText}>{index + 1}</Text>
+                </View>
+              ) : null}
+              <View style={styles.posterDurationBadge}>
+                <Text style={styles.posterDurationText}>
+                  {formatKaraokeDuration(item.durationSec)}
                 </Text>
-                {focused ? (
-                  <View style={styles.rowFocusBadge}>
-                    <Text style={styles.rowFocusBadgeText}>▶ 已选中</Text>
-                  </View>
-                ) : selected ? (
-                  <View style={styles.rowFocusBadge}>
-                    <Text style={styles.rowFocusBadgeText}>正在点唱</Text>
-                  </View>
-                ) : null}
               </View>
+              {item.isAccompaniment ? (
+                <View style={styles.posterModeBadge}>
+                  <Text style={styles.posterModeBadgeText}>伴奏</Text>
+                </View>
+              ) : item.hasMv ? (
+                <View style={[styles.posterModeBadge, styles.posterModeBadgeMv]}>
+                  <Text style={styles.posterModeBadgeText}>MV</Text>
+                </View>
+              ) : null}
             </View>
+            {infoNode(focused)}
           </>
         )}
       </Pressable>
-      <View style={[styles.rowActions, isTV && styles.rowActionsTv]}>
-        <Pressable
-          testID={`karaoke-play-acc-${item.id}`}
-          focusable
-          onPress={() => onPlay(item, "accompaniment")}
-          style={({ focused }) => [styles.miniBtn, isTV && styles.miniBtnTv, focused && styles.miniBtnFocused]}
-        >
-          {({ focused }) => (
-            <Text style={[styles.miniBtnText, focused && styles.miniBtnTextFocused]}>伴奏</Text>
-          )}
-        </Pressable>
-        <Pressable
-          testID={`karaoke-play-mv-${item.id}`}
-          focusable
-          onPress={() => onPlay(item, "mv")}
-          style={({ focused }) => [
-            styles.miniBtn,
-            styles.miniBtnAccent,
-            isTV && styles.miniBtnTv,
-            focused && styles.miniBtnFocused,
-          ]}
-        >
-          {({ focused }) => (
-            <Text style={[styles.miniBtnText, styles.miniBtnAccentText, focused && styles.miniBtnTextFocused]}>
-              MV
-            </Text>
-          )}
-        </Pressable>
-      </View>
+      {actionsNode}
     </View>
   );
 }
 
 export default function KaraokeScreen() {
   const router = useRouter();
-  const { deviceType, spacing } = useResponsiveLayout();
+  const { deviceType, spacing, screenWidth } = useResponsiveLayout();
   const isTV = deviceType === "tv";
   const isMobile = deviceType === "mobile";
+  /** 结果区列数：手机单列横向卡片，平板两列，大屏/电视三列，超宽屏四列 */
+  const columns = isMobile ? 1 : deviceType === "tablet" ? 2 : screenWidth >= 2000 ? 4 : 3;
+  const gridGap = 10;
+  const contentWidth = Math.max(280, (screenWidth || 1280) - spacing * 2);
+  const cardWidth =
+    columns > 1
+      ? Math.floor((contentWidth - gridGap * (columns - 1)) / columns)
+      : contentWidth;
   const [keyword, setKeyword] = useState("");
   const [preferredMode, setPreferredMode] = useState<KaraokeMode>("accompaniment");
   const [tracks, setTracks] = useState<KaraokeTrack[]>(() =>
@@ -692,28 +793,41 @@ export default function KaraokeScreen() {
           style={[styles.focusDetailBar, { paddingHorizontal: spacing }]}
           testID="karaoke-focused-detail"
         >
-          <Text style={styles.focusDetailLabel} numberOfLines={1}>
-            当前曲目详情
-          </Text>
-          <Text style={styles.focusDetailText} numberOfLines={2}>
-            {describeKaraokeTrack(focusedDetailTrack)}
-          </Text>
+          <View style={styles.focusDetailInner}>
+            <View style={styles.focusDetailPoster}>
+              <TrackPoster item={focusedDetailTrack} compact />
+            </View>
+            <View style={styles.focusDetailBody}>
+              <Text style={styles.focusDetailLabel} numberOfLines={1}>
+                当前曲目详情 · 方向键浏览 · OK 点唱
+              </Text>
+              <Text style={styles.focusDetailText} numberOfLines={3}>
+                {describeKaraokeTrack(focusedDetailTrack)}
+              </Text>
+            </View>
+          </View>
         </View>
       ) : null}
 
-      {/* 歌曲列表 */}
+      {/* 搜索结果：海报网格（大屏多列 / 手机单列横向卡片） */}
       <FlatList
+        key={`karaoke-results-${columns}`}
         data={tracks}
+        numColumns={columns}
+        columnWrapperStyle={columns > 1 ? { gap: gridGap } : undefined}
         keyExtractor={(item, index) => `${item.id || "karaoke-track"}-${index}`}
         style={styles.list}
         contentContainerStyle={[styles.listContent, { paddingHorizontal: spacing }]}
         keyboardShouldPersistTaps="handled"
-        renderItem={({ item }) => (
+        renderItem={({ item, index }) => (
           <SongRow
             item={item}
             preferredMode={preferredMode}
             selected={selectedTrackId === item.id}
             isTV={isTV}
+            index={index}
+            layout={columns > 1 ? "poster" : "row"}
+            cardWidth={cardWidth}
             onPlay={openPlayer}
             onFocusItem={setFocusedTrack}
           />
@@ -1098,8 +1212,22 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: "rgba(0,230,168,0.28)",
     borderRadius: 10,
-    paddingVertical: 7,
+    paddingVertical: 8,
     marginBottom: 8,
+  },
+  focusDetailInner: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+  },
+  focusDetailPoster: {
+    borderRadius: 10,
+    overflow: "hidden",
+    flexShrink: 0,
+  },
+  focusDetailBody: {
+    flex: 1,
+    minWidth: 0,
   },
   focusDetailLabel: {
     color: Colors.brand.accent,
@@ -1114,17 +1242,22 @@ const styles = StyleSheet.create({
     lineHeight: 19,
   },
 
-  // 歌曲列表
+  // 搜索结果（海报网格 / 横向卡片）
   list: {
     flex: 1,
   },
   listContent: {
     paddingBottom: 24,
-    gap: 8,
+    gap: 10,
   },
   songRow: {
     flexDirection: "row",
     alignItems: "center",
+    gap: 8,
+  },
+  songRowPoster: {
+    flexDirection: "column",
+    alignItems: "stretch",
     gap: 8,
   },
   songMain: {
@@ -1141,9 +1274,19 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
     minHeight: 96,
   },
+  songMainPoster: {
+    flexGrow: 0,
+    flexShrink: 1,
+    flexBasis: "auto",
+    width: "100%",
+    flexDirection: "column",
+    alignItems: "stretch",
+    paddingHorizontal: 10,
+    paddingVertical: 10,
+  },
   songMainTv: {
     minHeight: 112,
-    paddingHorizontal: 16,
+    paddingHorizontal: 14,
     paddingVertical: 12,
   },
   songMainFocused: {
@@ -1151,26 +1294,107 @@ const styles = StyleSheet.create({
     backgroundColor: "rgba(0,230,168,0.20)",
     transform: [{ scale: 1.01 }],
   },
-  songIcon: {
-    width: 46,
-    height: 46,
+  poster: {
+    width: "100%",
+    aspectRatio: 16 / 10,
     borderRadius: 10,
+    overflow: "hidden",
     alignItems: "center",
     justifyContent: "center",
-    backgroundColor: "rgba(0,230,168,0.12)",
-    overflow: "hidden",
-    flexShrink: 0,
+    borderWidth: 1,
+    borderColor: Colors.surface.border,
   },
-  songCoverImage: {
+  posterCompact: {
+    width: 84,
+    height: 84,
+    aspectRatio: 1,
+  },
+  posterFocused: {
+    borderColor: "#9CFFE4",
+    borderWidth: 2,
+  },
+  posterImage: {
     width: "100%",
     height: "100%",
   },
-  songIconFocused: {
-    backgroundColor: "rgba(0,230,168,0.28)",
+  posterFallback: {
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 4,
+  },
+  posterInitial: {
+    color: Colors.text.primary,
+    fontSize: 30,
+    fontWeight: "900",
+    opacity: 0.9,
+  },
+  posterInitialCompact: {
+    fontSize: 18,
+  },
+  posterWrap: {
+    position: "relative",
+    flexShrink: 0,
+  },
+  posterWrapPoster: {
+    width: "100%",
+  },
+  posterIndexBadge: {
+    position: "absolute",
+    top: 6,
+    left: 6,
+    minWidth: 22,
+    height: 22,
+    paddingHorizontal: 5,
+    borderRadius: 11,
+    backgroundColor: "rgba(0,0,0,0.66)",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  posterIndexText: {
+    color: "#FFFFFF",
+    fontSize: 11,
+    fontWeight: "800",
+  },
+  posterDurationBadge: {
+    position: "absolute",
+    top: 6,
+    right: 6,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 6,
+    backgroundColor: "rgba(0,0,0,0.66)",
+  },
+  posterDurationText: {
+    color: "#FFFFFF",
+    fontSize: 11,
+    fontWeight: "700",
+  },
+  posterModeBadge: {
+    position: "absolute",
+    bottom: 6,
+    left: 6,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 6,
+    backgroundColor: "rgba(0,230,168,0.92)",
+  },
+  posterModeBadgeMv: {
+    backgroundColor: "rgba(124,196,255,0.92)",
+  },
+  posterModeBadgeText: {
+    color: "#04140F",
+    fontSize: 11,
+    fontWeight: "800",
   },
   songInfo: {
     flex: 1,
     minWidth: 0,
+  },
+  songInfoPoster: {
+    flexGrow: 0,
+    flexShrink: 1,
+    flexBasis: "auto",
+    width: "100%",
   },
   songTitle: {
     color: Colors.text.primary,
@@ -1251,8 +1475,8 @@ const styles = StyleSheet.create({
     gap: 6,
     alignItems: "center",
   },
-  rowActionsTv: {
-    alignItems: "flex-start",
+  rowActionsPoster: {
+    justifyContent: "space-between",
   },
   miniBtn: {
     minWidth: 56,
@@ -1268,6 +1492,9 @@ const styles = StyleSheet.create({
   miniBtnTv: {
     minWidth: 64,
     minHeight: 48,
+  },
+  miniBtnPoster: {
+    flex: 1,
   },
   miniBtnAccent: {
     borderColor: "rgba(0,230,168,0.45)",
