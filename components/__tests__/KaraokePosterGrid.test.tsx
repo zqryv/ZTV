@@ -123,17 +123,18 @@ describe("K歌搜索结果海报网格", () => {
     const spy = jest.spyOn(console, "error").mockImplementation(() => undefined);
     let tree: renderer.ReactTestRenderer | null = null;
     try {
-      tree = await renderSearched();
+      const mounted = await renderSearched();
+      tree = mounted;
 
-      const list = tree.root.findAll((n) => typeof n.props?.numColumns === "number")[0];
+      const list = mounted.root.findAll((n) => typeof n.props?.numColumns === "number")[0];
       expect(list.props.numColumns).toBe(3);
 
       // 有封面的曲目渲染真实海报图
-      const images = tree.root.findAll((n) => typeof n.props?.source?.uri === "string");
+      const images = mounted.root.findAll((n) => typeof n.props?.source?.uri === "string");
       expect(images.some((n) => n.props.source.uri === coverTrack.cover)).toBe(true);
 
       // 无封面曲目使用占位海报（歌名首字）
-      const plainRow = tree.root.findByProps({ testID: `karaoke-song-row-${plainTrack.id}` });
+      const plainRow = mounted.root.findByProps({ testID: `karaoke-song-row-${plainTrack.id}` });
       const plainText = collectTexts(plainRow).join(" ").replace(/\s+/g, "");
       expect(plainText).toContain("晴");
       expect(plainText).toContain("歌手：周杰伦");
@@ -141,21 +142,22 @@ describe("K歌搜索结果海报网格", () => {
       expect(plainText).toContain("专辑：叶惠美");
 
       // 序号与时长角标
-      const coverRow = tree.root.findByProps({ testID: `karaoke-song-row-${coverTrack.id}` });
+      const coverRow = mounted.root.findByProps({ testID: `karaoke-song-row-${coverTrack.id}` });
       const coverText = collectTexts(coverRow).join(" ").replace(/\s+/g, "");
       expect(coverText).toContain("1");
       expect(coverText).toContain("3:43");
       expect(coverRow.props.accessibilityHint).toBe(describeKaraokeTrack(coverTrack));
 
       // 直达按钮与详情面板保持不变
-      expect(tree.root.findAllByProps({ testID: `karaoke-play-acc-${coverTrack.id}` }).length).toBeGreaterThan(0);
-      expect(tree.root.findAllByProps({ testID: `karaoke-play-mv-${coverTrack.id}` }).length).toBeGreaterThan(0);
-      const detail = tree.root.findByProps({ testID: "karaoke-focused-detail" });
+      expect(mounted.root.findAllByProps({ testID: `karaoke-play-acc-${coverTrack.id}` }).length).toBeGreaterThan(0);
+      expect(mounted.root.findAllByProps({ testID: `karaoke-play-mv-${coverTrack.id}` }).length).toBeGreaterThan(0);
+      const detail = mounted.root.findByProps({ testID: "karaoke-focused-detail" });
       expect(collectTexts(detail).join(" ").replace(/\s+/g, "")).toContain(
         describeKaraokeTrack(coverTrack).replace(/\s+/g, ""),
       );
     } finally {
-      if (tree) await act(async () => { tree.unmount(); });
+      const mounted = tree;
+      if (mounted) await act(async () => { mounted.unmount(); });
       spy.mockRestore();
     }
   });
@@ -177,18 +179,20 @@ describe("K歌搜索结果海报网格", () => {
     const spy = jest.spyOn(console, "error").mockImplementation(() => undefined);
     let tree: renderer.ReactTestRenderer | null = null;
     try {
-      tree = await renderSearched();
-      const list = tree.root.findAll((n) => typeof n.props?.numColumns === "number")[0];
+      const mounted = await renderSearched();
+      tree = mounted;
+      const list = mounted.root.findAll((n) => typeof n.props?.numColumns === "number")[0];
       expect(list.props.numColumns).toBe(1);
 
-      const row = tree.root.findByProps({ testID: `karaoke-song-row-${coverTrack.id}` });
+      const row = mounted.root.findByProps({ testID: `karaoke-song-row-${coverTrack.id}` });
       const text = collectTexts(row).join(" ").replace(/\s+/g, "");
       expect(text).toContain("稻香(伴奏)");
       expect(text).toContain("来源：酷我伴奏");
       expect(text).toContain("支持原唱MV");
-      expect(tree.root.findAllByProps({ testID: `karaoke-play-mv-${plainTrack.id}` }).length).toBeGreaterThan(0);
+      expect(mounted.root.findAllByProps({ testID: `karaoke-play-mv-${plainTrack.id}` }).length).toBeGreaterThan(0);
     } finally {
-      if (tree) await act(async () => { tree.unmount(); });
+      const mounted = tree;
+      if (mounted) await act(async () => { mounted.unmount(); });
       spy.mockRestore();
     }
   });
